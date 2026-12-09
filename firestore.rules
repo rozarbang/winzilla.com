@@ -1,0 +1,815 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Safety Net (Default Deny Catch-All)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Hardened Global Helpers
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrappedOwner() {
+      return isVerifiedUser() && request.auth.token.email == 'rozarbang@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedOwner() ||
+        (isVerifiedUser() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    function isWorkspaceOwner(workspaceId) {
+      return exists(/databases/$(database)/documents/workspaces/$(workspaceId)) &&
+        get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.ownerUid == request.auth.uid;
+    }
+
+    function optStr(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function optNullableStr(data, key, maxLen) {
+      return !(key in data) || data[key] == null || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function optNum(data, key) {
+      return !(key in data) || (data[key] is number);
+    }
+
+    function optBool(data, key) {
+      return !(key in data) || (data[key] is bool);
+    }
+
+    // 3. Entity Validation Blueprints
+    function isValidAdminUser(data) {
+      return data.keys().hasAll(['uid', 'email', 'fbCreatedAt', 'fbUpdatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'fbCreatedAt', 'fbUpdatedAt']) &&
+        isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 254 &&
+        data.fbCreatedAt is timestamp &&
+        data.fbUpdatedAt is timestamp;
+    }
+
+    function isValidWorkspaceMeta(data) {
+      return data.keys().hasAll([
+          'ownerUid', 'ownerEmail', 'siteName', 'newsTicker', 'sdmClaimed',
+          'openBucketCursor', 'accountCount', 'dwCount', 'fbCreatedAt', 'fbUpdatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerUid', 'ownerEmail', 'siteName', 'newsTicker', 'sdmClaimed',
+          'openBucketCursor', 'defaultSessionExpiryMinutes', 'sdmRecoveryHash',
+          'accountCount', 'dwCount', 'supportPhone', 'supportWhatsapp', 'apkDownloadUrl',
+          'fbCreatedAt', 'fbUpdatedAt'
+        ]) &&
+        isValidId(data.ownerUid) &&
+        data.ownerUid == request.auth.uid &&
+        data.ownerEmail is string && data.ownerEmail.size() >= 3 && data.ownerEmail.size() <= 254 &&
+        data.siteName is string && data.siteName.size() <= 120 &&
+        data.newsTicker is string && data.newsTicker.size() <= 1000 &&
+        data.sdmClaimed is bool &&
+        data.openBucketCursor is number &&
+        optNum(data, 'defaultSessionExpiryMinutes') &&
+        optStr(data, 'sdmRecoveryHash', 512) &&
+        data.accountCount is number && data.accountCount >= 0 &&
+        data.dwCount is number && data.dwCount >= 0 &&
+        optStr(data, 'supportPhone', 32) &&
+        optStr(data, 'supportWhatsapp', 500) &&
+        optStr(data, 'apkDownloadUrl', 500) &&
+        data.fbCreatedAt is timestamp &&
+        data.fbUpdatedAt is timestamp;
+    }
+
+    function isValidWorkspaceAccount(data) {
+      return data.keys().hasAll([
+          'ownerUid', 'id', 'username', 'displayName', 'role', 'branchName', 'branchCode',
+          'bucketStatus', 'chips', 'creditLimit', 'exposure', 'uplinkPL', 'myPL',
+          'settlementBalance', 'commissionPct', 'partnershipPct', 'betLocked', 'userLocked',
+          'enabledSports', 'createdAt', 'passwordHash', 'fbCreatedAt', 'fbUpdatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerUid', 'id', 'username', 'displayName', 'role', 'parentId',
+          'branchName', 'branchCode', 'bucketStatus', 'signupType', 'isMultiLogin',
+          'multiLoginParentId', 'ownerMasterId', 'twoFactorEnabled', 'sessionExpiryMinutes',
+          'sessionVersion', 'chips', 'creditLimit', 'exposure', 'uplinkPL', 'myPL',
+          'settlementBalance', 'bonusRedeemed', 'affComm', 'commissionPct', 'partnershipPct',
+          'betLocked', 'userLocked', 'enabledSports', 'vipLevel', 'notes', 'phone',
+          'otpChannel', 'mustChangePassword', 'buttonValues', 'savedWithdrawAccounts', 'supportPhone', 'supportWhatsapp',
+          'createdAt', 'passwordHash', 'twoFactorSecret',
+          'twoFactorPendingSecret', 'twoFactorEnabledAt', 'fbCreatedAt', 'fbUpdatedAt'
+        ]) &&
+        isValidId(data.ownerUid) &&
+        data.ownerUid == request.auth.uid &&
+        isValidId(data.id) &&
+        data.username is string && data.username.size() >= 1 && data.username.size() <= 64 &&
+        data.displayName is string && data.displayName.size() <= 120 &&
+        data.role in ['SDM', 'SM', 'M', 'BR', 'DASHBOARD', 'CLIENT'] &&
+        optNullableStr(data, 'parentId', 128) &&
+        data.branchName is string && data.branchName.size() <= 160 &&
+        data.branchCode is string && data.branchCode.size() <= 64 &&
+        data.bucketStatus in ['OPEN', 'CLOSED'] &&
+        (!('signupType' in data) || data.signupType in ['MANUAL', 'SIGNUP']) &&
+        optBool(data, 'isMultiLogin') &&
+        optNullableStr(data, 'multiLoginParentId', 128) &&
+        optNullableStr(data, 'ownerMasterId', 128) &&
+        optBool(data, 'twoFactorEnabled') &&
+        optNum(data, 'sessionExpiryMinutes') &&
+        optNum(data, 'sessionVersion') &&
+        data.chips is number &&
+        data.creditLimit is number &&
+        data.exposure is number &&
+        data.uplinkPL is number &&
+        data.myPL is number &&
+        data.settlementBalance is number &&
+        optNum(data, 'bonusRedeemed') &&
+        optNum(data, 'affComm') &&
+        data.commissionPct is number &&
+        data.partnershipPct is number &&
+        data.betLocked is bool &&
+        data.userLocked is bool &&
+        data.enabledSports is list && data.enabledSports.size() <= 20 &&
+        (data.enabledSports.size() == 0 || data.enabledSports[0] is string) &&
+        optStr(data, 'vipLevel', 64) &&
+        optStr(data, 'notes', 1000) &&
+        optStr(data, 'phone', 32) &&
+        (!('otpChannel' in data) || data.otpChannel in ['WHATSAPP', 'SMS']) &&
+        optBool(data, 'mustChangePassword') &&
+        (!('buttonValues' in data) || (data.buttonValues is list && data.buttonValues.size() <= 10 && (data.buttonValues.size() == 0 || data.buttonValues[0] is number))) &&
+        (!('savedWithdrawAccounts' in data) || (
+          data.savedWithdrawAccounts is list &&
+          data.savedWithdrawAccounts.size() <= 15 &&
+          (
+            data.savedWithdrawAccounts.size() == 0 ||
+            (
+              data.savedWithdrawAccounts[0] is map &&
+              data.savedWithdrawAccounts[0].keys().hasAll(['id', 'accountNumber', 'ifscCode', 'accountHolder', 'bankName', 'createdAt']) &&
+              data.savedWithdrawAccounts[0].keys().hasOnly(['id', 'accountNumber', 'ifscCode', 'accountHolder', 'bankName', 'createdAt']) &&
+              data.savedWithdrawAccounts[0].id is string && data.savedWithdrawAccounts[0].id.size() <= 128 &&
+              data.savedWithdrawAccounts[0].accountNumber is string && data.savedWithdrawAccounts[0].accountNumber.size() <= 40 &&
+              data.savedWithdrawAccounts[0].ifscCode is string && data.savedWithdrawAccounts[0].ifscCode.size() <= 20 &&
+              data.savedWithdrawAccounts[0].accountHolder is string && data.savedWithdrawAccounts[0].accountHolder.size() <= 120 &&
+              data.savedWithdrawAccounts[0].bankName is string && data.savedWithdrawAccounts[0].bankName.size() <= 120 &&
+              data.savedWithdrawAccounts[0].createdAt is string && data.savedWithdrawAccounts[0].createdAt.size() <= 64
+            )
+          )
+        )) &&
+        optStr(data, 'supportPhone', 32) &&
+        optStr(data, 'supportWhatsapp', 500) &&
+        data.createdAt is string && data.createdAt.size() <= 64 &&
+        data.passwordHash is string && data.passwordHash.size() >= 1 && data.passwordHash.size() <= 512 &&
+        optStr(data, 'twoFactorSecret', 256) &&
+        optStr(data, 'twoFactorPendingSecret', 256) &&
+        optStr(data, 'twoFactorEnabledAt', 64) &&
+        data.fbCreatedAt is timestamp &&
+        data.fbUpdatedAt is timestamp;
+    }
+
+    function isValidPaymentAccount(data) {
+      return data.keys().hasAll([
+          'ownerUid', 'accountId', 'id', 'upiId', 'upiName', 'bankName',
+          'accountHolder', 'accountNumber', 'ifscCode', 'note', 'isActive',
+          'fbCreatedAt', 'fbUpdatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerUid', 'accountId', 'id', 'upiId', 'upiName', 'bankName',
+          'accountHolder', 'accountNumber', 'ifscCode', 'note', 'scannerImage',
+          'minAmount', 'maxAmount', 'isActive', 'updatedAt', 'fbCreatedAt', 'fbUpdatedAt'
+        ]) &&
+        isValidId(data.ownerUid) &&
+        data.ownerUid == request.auth.uid &&
+        isValidId(data.accountId) &&
+        isValidId(data.id) &&
+        data.upiId is string && data.upiId.size() <= 160 &&
+        data.upiName is string && data.upiName.size() <= 160 &&
+        data.bankName is string && data.bankName.size() <= 160 &&
+        data.accountHolder is string && data.accountHolder.size() <= 160 &&
+        data.accountNumber is string && data.accountNumber.size() <= 64 &&
+        data.ifscCode is string && data.ifscCode.size() <= 32 &&
+        data.note is string && data.note.size() <= 500 &&
+        optStr(data, 'scannerImage', 750000) &&
+        optNum(data, 'minAmount') &&
+        optNum(data, 'maxAmount') &&
+        data.isActive is bool &&
+        optStr(data, 'updatedAt', 64) &&
+        data.fbCreatedAt is timestamp &&
+        data.fbUpdatedAt is timestamp;
+    }
+
+    function isValidDwRequest(data) {
+      return data.keys().hasAll([
+          'ownerUid', 'id', 'userId', 'username', 'branchId', 'branchName',
+          'type', 'amount', 'method', 'reference', 'status', 'createdAt',
+          'fbCreatedAt', 'fbUpdatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerUid', 'id', 'userId', 'username', 'branchId', 'branchName',
+          'type', 'amount', 'method', 'reference', 'accountDetails', 'payoutUtr',
+          'sourceMode', 'addedBy', 'removedBy', 'removedAt', 'slipImage',
+          'paymentAccountId', 'status', 'decisionReason', 'processedBy',
+          'createdAt', 'processedAt', 'fbCreatedAt', 'fbUpdatedAt'
+        ]) &&
+        isValidId(data.ownerUid) &&
+        data.ownerUid == request.auth.uid &&
+        isValidId(data.id) &&
+        data.userId is string && data.userId.size() <= 128 &&
+        data.username is string && data.username.size() <= 64 &&
+        data.branchId is string && data.branchId.size() <= 128 &&
+        data.branchName is string && data.branchName.size() <= 160 &&
+        data.type in ['DEPOSIT', 'WITHDRAW'] &&
+        data.amount is number && data.amount > 0 &&
+        data.method in ['UPI', 'BANK', 'CASH'] &&
+        data.reference is string && data.reference.size() <= 200 &&
+        optStr(data, 'accountDetails', 500) &&
+        optStr(data, 'payoutUtr', 200) &&
+        (!('sourceMode' in data) || data.sourceMode in ['CLIENT', 'MANUAL', 'UTR_FORM']) &&
+        optStr(data, 'addedBy', 64) &&
+        optStr(data, 'removedBy', 64) &&
+        optStr(data, 'removedAt', 64) &&
+        optStr(data, 'slipImage', 750000) &&
+        optStr(data, 'paymentAccountId', 128) &&
+        data.status in ['PENDING', 'APPROVED', 'REJECTED'] &&
+        optStr(data, 'decisionReason', 500) &&
+        optStr(data, 'processedBy', 64) &&
+        data.createdAt is string && data.createdAt.size() <= 64 &&
+        optStr(data, 'processedAt', 64) &&
+        data.fbCreatedAt is timestamp &&
+        data.fbUpdatedAt is timestamp;
+    }
+
+    function isValidBet(data) {
+      return data.keys().hasAll([
+          'ownerUid', 'id', 'userId', 'username', 'branchName', 'sport',
+          'matchId', 'matchTitle', 'marketType', 'runnerName', 'side',
+          'odds', 'stake', 'potentialProfit', 'liability', 'status', 'pnl',
+          'placedAt', 'fbCreatedAt', 'fbUpdatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerUid', 'id', 'userId', 'username', 'branchName', 'sport',
+          'matchId', 'matchTitle', 'marketType', 'runnerName', 'side',
+          'odds', 'stake', 'potentialProfit', 'liability', 'status', 'pnl',
+          'placedAt', 'fbCreatedAt', 'fbUpdatedAt'
+        ]) &&
+        isValidId(data.ownerUid) &&
+        data.ownerUid == request.auth.uid &&
+        isValidId(data.id) &&
+        data.userId is string && data.userId.size() <= 128 &&
+        data.username is string && data.username.size() <= 64 &&
+        data.branchName is string && data.branchName.size() <= 160 &&
+        data.sport is string && data.sport.size() <= 32 &&
+        data.matchId is string && data.matchId.size() <= 128 &&
+        data.matchTitle is string && data.matchTitle.size() <= 200 &&
+        data.marketType in ['MO', 'BM', 'FANCY', 'CASINO'] &&
+        data.runnerName is string && data.runnerName.size() <= 200 &&
+        data.side in ['BACK', 'LAY'] &&
+        data.odds is number &&
+        data.stake is number &&
+        data.potentialProfit is number &&
+        data.liability is number &&
+        data.status in ['MATCHED', 'SETTLED_WON', 'SETTLED_LOST', 'VOID'] &&
+        data.pnl is number &&
+        data.placedAt is string && data.placedAt.size() <= 64 &&
+        data.fbCreatedAt is timestamp &&
+        data.fbUpdatedAt is timestamp;
+    }
+
+    function isValidLedgerEntry(data) {
+      return data.keys().hasAll([
+          'ownerUid', 'id', 'accountId', 'username', 'type', 'credit', 'debit',
+          'balanceAfter', 'remark', 'counterparty', 'createdAt',
+          'fbCreatedAt', 'fbUpdatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerUid', 'id', 'accountId', 'username', 'type', 'credit', 'debit',
+          'balanceAfter', 'remark', 'counterparty', 'createdAt',
+          'fbCreatedAt', 'fbUpdatedAt'
+        ]) &&
+        isValidId(data.ownerUid) &&
+        data.ownerUid == request.auth.uid &&
+        isValidId(data.id) &&
+        data.accountId is string && data.accountId.size() <= 128 &&
+        data.username is string && data.username.size() <= 64 &&
+        data.type is string && data.type.size() <= 32 &&
+        data.credit is number &&
+        data.debit is number &&
+        data.balanceAfter is number &&
+        data.remark is string && data.remark.size() <= 500 &&
+        data.counterparty is string && data.counterparty.size() <= 120 &&
+        data.createdAt is string && data.createdAt.size() <= 64 &&
+        data.fbCreatedAt is timestamp &&
+        data.fbUpdatedAt is timestamp;
+    }
+
+    function isValidSettlement(data) {
+      return data.keys().hasAll([
+          'ownerUid', 'id', 'accountId', 'username', 'role', 'amount', 'direction',
+          'method', 'remark', 'settledBy', 'createdAt', 'fbCreatedAt', 'fbUpdatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerUid', 'id', 'accountId', 'username', 'role', 'amount', 'direction',
+          'reportSign', 'method', 'remark', 'settledBy', 'createdAt',
+          'fbCreatedAt', 'fbUpdatedAt'
+        ]) &&
+        isValidId(data.ownerUid) &&
+        data.ownerUid == request.auth.uid &&
+        isValidId(data.id) &&
+        data.accountId is string && data.accountId.size() <= 128 &&
+        data.username is string && data.username.size() <= 64 &&
+        data.role is string && data.role.size() <= 20 &&
+        data.amount is number &&
+        data.direction is string && data.direction.size() <= 32 &&
+        optStr(data, 'reportSign', 16) &&
+        data.method is string && data.method.size() <= 32 &&
+        data.remark is string && data.remark.size() <= 500 &&
+        data.settledBy is string && data.settledBy.size() <= 64 &&
+        data.createdAt is string && data.createdAt.size() <= 64 &&
+        data.fbCreatedAt is timestamp &&
+        data.fbUpdatedAt is timestamp;
+    }
+
+    function isValidMatch(data) {
+      return data.keys().hasAll([
+          'ownerUid', 'id', 'sport', 'league', 'title', 'startTime', 'isLive',
+          'hasMO', 'hasBM', 'hasFancy', 'betLocked', 'source', 'runners',
+          'fbCreatedAt', 'fbUpdatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerUid', 'id', 'sport', 'league', 'title', 'startTime', 'scoreText',
+          'isLive', 'hasMO', 'hasBM', 'hasFancy', 'betLocked', 'source',
+          'runners', 'bmRunners', 'fancyLines', 'fbCreatedAt', 'fbUpdatedAt'
+        ]) &&
+        isValidId(data.ownerUid) &&
+        data.ownerUid == request.auth.uid &&
+        isValidId(data.id) &&
+        data.sport is string && data.sport.size() <= 32 &&
+        data.league is string && data.league.size() <= 120 &&
+        data.title is string && data.title.size() <= 200 &&
+        data.startTime is string && data.startTime.size() <= 80 &&
+        optStr(data, 'scoreText', 200) &&
+        data.isLive is bool &&
+        data.hasMO is bool &&
+        data.hasBM is bool &&
+        data.hasFancy is bool &&
+        data.betLocked is bool &&
+        data.source in ['api', 'managed'] &&
+        data.runners is list && data.runners.size() <= 25 &&
+        (data.runners.size() == 0 || data.runners[0] is map) &&
+        (!('bmRunners' in data) || (data.bmRunners is list && data.bmRunners.size() <= 25 && (data.bmRunners.size() == 0 || data.bmRunners[0] is map))) &&
+        (!('fancyLines' in data) || (data.fancyLines is list && data.fancyLines.size() <= 50 && (data.fancyLines.size() == 0 || data.fancyLines[0] is map))) &&
+        data.fbCreatedAt is timestamp &&
+        data.fbUpdatedAt is timestamp;
+    }
+
+    function isValidGameApi(data) {
+      return data.keys().hasAll([
+          'ownerUid', 'sport', 'label', 'enabled', 'endpointUrl', 'authType',
+          'authHeaderName', 'apiKey', 'pollIntervalSec', 'dataPath',
+          'lastStatus', 'lastMessage', 'fbCreatedAt', 'fbUpdatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerUid', 'sport', 'label', 'enabled', 'endpointUrl', 'authType',
+          'authHeaderName', 'apiKey', 'pollIntervalSec', 'dataPath', 'lastSyncAt',
+          'lastStatus', 'lastMessage', 'fbCreatedAt', 'fbUpdatedAt'
+        ]) &&
+        isValidId(data.ownerUid) &&
+        data.ownerUid == request.auth.uid &&
+        data.sport is string && data.sport.size() <= 32 &&
+        data.label is string && data.label.size() <= 64 &&
+        data.enabled is bool &&
+        data.endpointUrl is string && data.endpointUrl.size() <= 500 &&
+        data.authType in ['none', 'bearer', 'header', 'query'] &&
+        data.authHeaderName is string && data.authHeaderName.size() <= 80 &&
+        data.apiKey is string && data.apiKey.size() <= 512 &&
+        data.pollIntervalSec is number &&
+        data.dataPath is string && data.dataPath.size() <= 120 &&
+        optNullableStr(data, 'lastSyncAt', 64) &&
+        data.lastStatus in ['unconfigured', 'connected', 'error'] &&
+        data.lastMessage is string && data.lastMessage.size() <= 500 &&
+        data.fbCreatedAt is timestamp &&
+        data.fbUpdatedAt is timestamp;
+    }
+
+    function isValidCasinoGame(data) {
+      return data.keys().hasAll([
+          'ownerUid', 'id', 'slug', 'title', 'subtitle', 'enabled',
+          'freePlayEnabled', 'minBet', 'maxBet', 'options',
+          'fbCreatedAt', 'fbUpdatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerUid', 'id', 'slug', 'title', 'subtitle', 'enabled',
+          'freePlayEnabled', 'minBet', 'maxBet', 'source', 'launchUrl',
+          'options', 'fbCreatedAt', 'fbUpdatedAt'
+        ]) &&
+        isValidId(data.ownerUid) &&
+        data.ownerUid == request.auth.uid &&
+        isValidId(data.id) &&
+        data.slug is string && data.slug.size() <= 64 &&
+        data.title is string && data.title.size() <= 160 &&
+        data.subtitle is string && data.subtitle.size() <= 240 &&
+        data.enabled is bool &&
+        data.freePlayEnabled is bool &&
+        data.minBet is number &&
+        data.maxBet is number &&
+        optStr(data, 'source', 24) &&
+        optStr(data, 'launchUrl', 500) &&
+        data.options is list && data.options.size() <= 25 &&
+        (data.options.size() == 0 || data.options[0] is map) &&
+        data.fbCreatedAt is timestamp &&
+        data.fbUpdatedAt is timestamp;
+    }
+
+    function isValidHistoryEntry(data) {
+      return data.keys().hasAll([
+          'ownerUid', 'id', 'accountId', 'username', 'action', 'detail', 'ip',
+          'createdAt', 'fbCreatedAt', 'fbUpdatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerUid', 'id', 'accountId', 'username', 'action', 'detail', 'ip',
+          'createdAt', 'fbCreatedAt', 'fbUpdatedAt'
+        ]) &&
+        isValidId(data.ownerUid) &&
+        data.ownerUid == request.auth.uid &&
+        isValidId(data.id) &&
+        data.accountId is string && data.accountId.size() <= 128 &&
+        data.username is string && data.username.size() <= 64 &&
+        data.action is string && data.action.size() <= 64 &&
+        data.detail is string && data.detail.size() <= 500 &&
+        data.ip is string && data.ip.size() <= 64 &&
+        data.createdAt is string && data.createdAt.size() <= 64 &&
+        data.fbCreatedAt is timestamp &&
+        data.fbUpdatedAt is timestamp;
+    }
+
+    function isValidDailyBranchPL(data) {
+      return data.keys().hasAll(['ownerUid', 'date', 'branchId', 'pnl', 'fbCreatedAt', 'fbUpdatedAt']) &&
+        data.keys().hasOnly(['ownerUid', 'date', 'branchId', 'pnl', 'fbCreatedAt', 'fbUpdatedAt']) &&
+        isValidId(data.ownerUid) &&
+        data.ownerUid == request.auth.uid &&
+        data.date is string && data.date.size() <= 32 &&
+        data.branchId is string && data.branchId.size() <= 128 &&
+        data.pnl is number &&
+        data.fbCreatedAt is timestamp &&
+        data.fbUpdatedAt is timestamp;
+    }
+
+    // 4. Collection Rules
+    match /admins/{userId} {
+      allow get: if isValidId(userId) && isVerifiedUser() && (userId == request.auth.uid || isBootstrappedOwner());
+      allow create: if isValidId(userId) && isBootstrappedOwner() &&
+        isValidAdminUser(incoming()) &&
+        incoming().uid == userId &&
+        incoming().fbCreatedAt == request.time &&
+        incoming().fbUpdatedAt == request.time;
+      allow update: if isValidId(userId) && isBootstrappedOwner() &&
+        isValidAdminUser(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().fbCreatedAt == existing().fbCreatedAt &&
+        incoming().fbUpdatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['email', 'fbUpdatedAt']);
+      allow delete: if isValidId(userId) && isBootstrappedOwner();
+    }
+
+    match /workspaces/{workspaceId} {
+      allow get: if isValidId(workspaceId) && isVerifiedUser() && workspaceId == request.auth.uid && isAdmin();
+      allow list: if isBootstrappedOwner() && resource.data.ownerUid == request.auth.uid;
+      allow create: if isValidId(workspaceId) && isBootstrappedOwner() &&
+        workspaceId == request.auth.uid &&
+        isValidWorkspaceMeta(incoming()) &&
+        incoming().fbCreatedAt == request.time &&
+        incoming().fbUpdatedAt == request.time;
+      allow update: if isValidId(workspaceId) && isBootstrappedOwner() &&
+        workspaceId == request.auth.uid &&
+        isValidWorkspaceMeta(incoming()) &&
+        existing().ownerUid == request.auth.uid &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().fbCreatedAt == existing().fbCreatedAt &&
+        incoming().fbUpdatedAt == request.time &&
+        (
+          isAdmin() &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'ownerEmail', 'siteName', 'newsTicker', 'sdmClaimed',
+            'openBucketCursor', 'defaultSessionExpiryMinutes', 'sdmRecoveryHash',
+            'accountCount', 'dwCount', 'supportPhone', 'supportWhatsapp', 'apkDownloadUrl', 'fbUpdatedAt'
+          ])
+        );
+      allow delete: if isValidId(workspaceId) && isBootstrappedOwner() &&
+        workspaceId == request.auth.uid && existing().ownerUid == request.auth.uid;
+
+      match /accounts/{accountDocId} {
+        allow list: if isBootstrappedOwner() && resource.data.ownerUid == request.auth.uid;
+        allow get: if isValidId(workspaceId) && isValidId(accountDocId) &&
+          isBootstrappedOwner() && existing().ownerUid == request.auth.uid && isWorkspaceOwner(workspaceId);
+        allow create: if isValidId(workspaceId) && isValidId(accountDocId) &&
+          isBootstrappedOwner() && isValidWorkspaceAccount(incoming()) &&
+          isWorkspaceOwner(workspaceId) &&
+          incoming().fbCreatedAt == request.time &&
+          incoming().fbUpdatedAt == request.time;
+        allow update: if isValidId(workspaceId) && isValidId(accountDocId) &&
+          isBootstrappedOwner() && isValidWorkspaceAccount(incoming()) &&
+          isWorkspaceOwner(workspaceId) &&
+          existing().ownerUid == request.auth.uid &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().id == existing().id &&
+          incoming().fbCreatedAt == existing().fbCreatedAt &&
+          incoming().fbUpdatedAt == request.time &&
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'username', 'displayName', 'role', 'parentId', 'branchName', 'branchCode',
+              'bucketStatus', 'signupType', 'isMultiLogin', 'multiLoginParentId',
+              'ownerMasterId', 'twoFactorEnabled', 'sessionExpiryMinutes', 'sessionVersion',
+              'chips', 'creditLimit', 'exposure', 'uplinkPL', 'myPL', 'settlementBalance',
+              'bonusRedeemed', 'affComm', 'commissionPct', 'partnershipPct', 'betLocked',
+              'userLocked', 'enabledSports', 'vipLevel', 'notes', 'phone', 'otpChannel',
+              'mustChangePassword', 'buttonValues', 'savedWithdrawAccounts', 'supportPhone', 'supportWhatsapp',
+              'createdAt', 'passwordHash', 'twoFactorSecret', 'twoFactorPendingSecret',
+              'twoFactorEnabledAt', 'fbUpdatedAt'
+            ])
+          );
+        allow delete: if isValidId(workspaceId) && isValidId(accountDocId) &&
+          isBootstrappedOwner() && existing().ownerUid == request.auth.uid && isWorkspaceOwner(workspaceId);
+      }
+
+      match /paymentAccounts/{paymentDocId} {
+        allow list: if isBootstrappedOwner() && resource.data.ownerUid == request.auth.uid;
+        allow get: if isValidId(workspaceId) && isValidId(paymentDocId) &&
+          isBootstrappedOwner() && existing().ownerUid == request.auth.uid && isWorkspaceOwner(workspaceId);
+        allow create: if isValidId(workspaceId) && isValidId(paymentDocId) &&
+          isBootstrappedOwner() && isValidPaymentAccount(incoming()) &&
+          isWorkspaceOwner(workspaceId) &&
+          incoming().fbCreatedAt == request.time &&
+          incoming().fbUpdatedAt == request.time;
+        allow update: if isValidId(workspaceId) && isValidId(paymentDocId) &&
+          isBootstrappedOwner() && isValidPaymentAccount(incoming()) &&
+          isWorkspaceOwner(workspaceId) &&
+          existing().ownerUid == request.auth.uid &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().id == existing().id &&
+          incoming().fbCreatedAt == existing().fbCreatedAt &&
+          incoming().fbUpdatedAt == request.time &&
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'accountId', 'upiId', 'upiName', 'bankName', 'accountHolder',
+              'accountNumber', 'ifscCode', 'note', 'scannerImage', 'minAmount',
+              'maxAmount', 'isActive', 'updatedAt', 'fbUpdatedAt'
+            ])
+          );
+        allow delete: if isValidId(workspaceId) && isValidId(paymentDocId) &&
+          isBootstrappedOwner() && existing().ownerUid == request.auth.uid && isWorkspaceOwner(workspaceId);
+      }
+
+      match /dwRequests/{dwDocId} {
+        allow list: if isBootstrappedOwner() && resource.data.ownerUid == request.auth.uid;
+        allow get: if isValidId(workspaceId) && isValidId(dwDocId) &&
+          isBootstrappedOwner() && existing().ownerUid == request.auth.uid && isWorkspaceOwner(workspaceId);
+        allow create: if isValidId(workspaceId) && isValidId(dwDocId) &&
+          isBootstrappedOwner() && isValidDwRequest(incoming()) &&
+          isWorkspaceOwner(workspaceId) &&
+          incoming().fbCreatedAt == request.time &&
+          incoming().fbUpdatedAt == request.time;
+        allow update: if isValidId(workspaceId) && isValidId(dwDocId) &&
+          isBootstrappedOwner() && isValidDwRequest(incoming()) &&
+          isWorkspaceOwner(workspaceId) &&
+          existing().ownerUid == request.auth.uid &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().id == existing().id &&
+          incoming().fbCreatedAt == existing().fbCreatedAt &&
+          incoming().fbUpdatedAt == request.time &&
+          (existing().status == 'PENDING' || isAdmin()) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'userId', 'username', 'branchId', 'branchName', 'type', 'amount', 'method',
+            'reference', 'accountDetails', 'payoutUtr', 'sourceMode', 'addedBy',
+            'removedBy', 'removedAt', 'slipImage', 'paymentAccountId', 'status',
+            'decisionReason', 'processedBy', 'createdAt', 'processedAt', 'fbUpdatedAt'
+          ]);
+        allow delete: if isValidId(workspaceId) && isValidId(dwDocId) &&
+          isBootstrappedOwner() && existing().ownerUid == request.auth.uid && isWorkspaceOwner(workspaceId);
+      }
+
+      match /bets/{betDocId} {
+        allow list: if isBootstrappedOwner() && resource.data.ownerUid == request.auth.uid;
+        allow get: if isValidId(workspaceId) && isValidId(betDocId) &&
+          isBootstrappedOwner() && existing().ownerUid == request.auth.uid && isWorkspaceOwner(workspaceId);
+        allow create: if isValidId(workspaceId) && isValidId(betDocId) &&
+          isBootstrappedOwner() && isValidBet(incoming()) &&
+          isWorkspaceOwner(workspaceId) &&
+          incoming().fbCreatedAt == request.time &&
+          incoming().fbUpdatedAt == request.time;
+        allow update: if isValidId(workspaceId) && isValidId(betDocId) &&
+          isBootstrappedOwner() && isValidBet(incoming()) &&
+          isWorkspaceOwner(workspaceId) &&
+          existing().ownerUid == request.auth.uid &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().id == existing().id &&
+          incoming().fbCreatedAt == existing().fbCreatedAt &&
+          incoming().fbUpdatedAt == request.time &&
+          (existing().status == 'MATCHED' || isAdmin()) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'userId', 'username', 'branchName', 'sport', 'matchId', 'matchTitle',
+            'marketType', 'runnerName', 'side', 'odds', 'stake', 'potentialProfit',
+            'liability', 'status', 'pnl', 'placedAt', 'fbUpdatedAt'
+          ]);
+        allow delete: if isValidId(workspaceId) && isValidId(betDocId) &&
+          isBootstrappedOwner() && existing().ownerUid == request.auth.uid && isWorkspaceOwner(workspaceId);
+      }
+
+      match /ledger/{ledgerDocId} {
+        allow list: if isBootstrappedOwner() && resource.data.ownerUid == request.auth.uid;
+        allow get: if isValidId(workspaceId) && isValidId(ledgerDocId) &&
+          isBootstrappedOwner() && existing().ownerUid == request.auth.uid && isWorkspaceOwner(workspaceId);
+        allow create: if isValidId(workspaceId) && isValidId(ledgerDocId) &&
+          isBootstrappedOwner() && isValidLedgerEntry(incoming()) &&
+          isWorkspaceOwner(workspaceId) &&
+          incoming().fbCreatedAt == request.time &&
+          incoming().fbUpdatedAt == request.time;
+        allow update: if isValidId(workspaceId) && isValidId(ledgerDocId) &&
+          isBootstrappedOwner() && isValidLedgerEntry(incoming()) &&
+          isWorkspaceOwner(workspaceId) &&
+          existing().ownerUid == request.auth.uid &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().id == existing().id &&
+          incoming().fbCreatedAt == existing().fbCreatedAt &&
+          incoming().fbUpdatedAt == request.time &&
+          isAdmin() &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'accountId', 'username', 'type', 'credit', 'debit', 'balanceAfter',
+            'remark', 'counterparty', 'createdAt', 'fbUpdatedAt'
+          ]);
+        allow delete: if isValidId(workspaceId) && isValidId(ledgerDocId) &&
+          isBootstrappedOwner() && existing().ownerUid == request.auth.uid && isWorkspaceOwner(workspaceId);
+      }
+
+      match /settlements/{settlementDocId} {
+        allow list: if isBootstrappedOwner() && resource.data.ownerUid == request.auth.uid;
+        allow get: if isValidId(workspaceId) && isValidId(settlementDocId) &&
+          isBootstrappedOwner() && existing().ownerUid == request.auth.uid && isWorkspaceOwner(workspaceId);
+        allow create: if isValidId(workspaceId) && isValidId(settlementDocId) &&
+          isBootstrappedOwner() && isValidSettlement(incoming()) &&
+          isWorkspaceOwner(workspaceId) &&
+          incoming().fbCreatedAt == request.time &&
+          incoming().fbUpdatedAt == request.time;
+        allow update: if isValidId(workspaceId) && isValidId(settlementDocId) &&
+          isBootstrappedOwner() && isValidSettlement(incoming()) &&
+          isWorkspaceOwner(workspaceId) &&
+          existing().ownerUid == request.auth.uid &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().id == existing().id &&
+          incoming().fbCreatedAt == existing().fbCreatedAt &&
+          incoming().fbUpdatedAt == request.time &&
+          isAdmin() &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'accountId', 'username', 'role', 'amount', 'direction', 'reportSign',
+            'method', 'remark', 'settledBy', 'createdAt', 'fbUpdatedAt'
+          ]);
+        allow delete: if isValidId(workspaceId) && isValidId(settlementDocId) &&
+          isBootstrappedOwner() && existing().ownerUid == request.auth.uid && isWorkspaceOwner(workspaceId);
+      }
+
+      match /matches/{matchDocId} {
+        allow list: if isBootstrappedOwner() && resource.data.ownerUid == request.auth.uid;
+        allow get: if isValidId(workspaceId) && isValidId(matchDocId) &&
+          isBootstrappedOwner() && existing().ownerUid == request.auth.uid && isWorkspaceOwner(workspaceId);
+        allow create: if isValidId(workspaceId) && isValidId(matchDocId) &&
+          isBootstrappedOwner() && isValidMatch(incoming()) &&
+          isWorkspaceOwner(workspaceId) &&
+          incoming().fbCreatedAt == request.time &&
+          incoming().fbUpdatedAt == request.time;
+        allow update: if isValidId(workspaceId) && isValidId(matchDocId) &&
+          isBootstrappedOwner() && isValidMatch(incoming()) &&
+          isWorkspaceOwner(workspaceId) &&
+          existing().ownerUid == request.auth.uid &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().id == existing().id &&
+          incoming().fbCreatedAt == existing().fbCreatedAt &&
+          incoming().fbUpdatedAt == request.time &&
+          isAdmin() &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'sport', 'league', 'title', 'startTime', 'scoreText', 'isLive',
+            'hasMO', 'hasBM', 'hasFancy', 'betLocked', 'source',
+            'runners', 'bmRunners', 'fancyLines', 'fbUpdatedAt'
+          ]);
+        allow delete: if isValidId(workspaceId) && isValidId(matchDocId) &&
+          isBootstrappedOwner() && existing().ownerUid == request.auth.uid && isWorkspaceOwner(workspaceId);
+      }
+
+      match /gameApis/{apiDocId} {
+        allow list: if isBootstrappedOwner() && resource.data.ownerUid == request.auth.uid;
+        allow get: if isValidId(workspaceId) && isValidId(apiDocId) &&
+          isBootstrappedOwner() && existing().ownerUid == request.auth.uid && isWorkspaceOwner(workspaceId);
+        allow create: if isValidId(workspaceId) && isValidId(apiDocId) &&
+          isBootstrappedOwner() && isValidGameApi(incoming()) &&
+          isWorkspaceOwner(workspaceId) &&
+          incoming().fbCreatedAt == request.time &&
+          incoming().fbUpdatedAt == request.time;
+        allow update: if isValidId(workspaceId) && isValidId(apiDocId) &&
+          isBootstrappedOwner() && isValidGameApi(incoming()) &&
+          isWorkspaceOwner(workspaceId) &&
+          existing().ownerUid == request.auth.uid &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().sport == existing().sport &&
+          incoming().fbCreatedAt == existing().fbCreatedAt &&
+          incoming().fbUpdatedAt == request.time &&
+          isAdmin() &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'label', 'enabled', 'endpointUrl', 'authType', 'authHeaderName',
+            'apiKey', 'pollIntervalSec', 'dataPath', 'lastSyncAt', 'lastStatus',
+            'lastMessage', 'fbUpdatedAt'
+          ]);
+        allow delete: if isValidId(workspaceId) && isValidId(apiDocId) &&
+          isBootstrappedOwner() && existing().ownerUid == request.auth.uid && isWorkspaceOwner(workspaceId);
+      }
+
+      match /casinoGames/{gameDocId} {
+        allow list: if isBootstrappedOwner() && resource.data.ownerUid == request.auth.uid;
+        allow get: if isValidId(workspaceId) && isValidId(gameDocId) &&
+          isBootstrappedOwner() && existing().ownerUid == request.auth.uid && isWorkspaceOwner(workspaceId);
+        allow create: if isValidId(workspaceId) && isValidId(gameDocId) &&
+          isBootstrappedOwner() && isValidCasinoGame(incoming()) &&
+          isWorkspaceOwner(workspaceId) &&
+          incoming().fbCreatedAt == request.time &&
+          incoming().fbUpdatedAt == request.time;
+        allow update: if isValidId(workspaceId) && isValidId(gameDocId) &&
+          isBootstrappedOwner() && isValidCasinoGame(incoming()) &&
+          isWorkspaceOwner(workspaceId) &&
+          existing().ownerUid == request.auth.uid &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().id == existing().id &&
+          incoming().fbCreatedAt == existing().fbCreatedAt &&
+          incoming().fbUpdatedAt == request.time &&
+          isAdmin() &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'slug', 'title', 'subtitle', 'enabled', 'freePlayEnabled',
+            'minBet', 'maxBet', 'source', 'launchUrl', 'options', 'fbUpdatedAt'
+          ]);
+        allow delete: if isValidId(workspaceId) && isValidId(gameDocId) &&
+          isBootstrappedOwner() && existing().ownerUid == request.auth.uid && isWorkspaceOwner(workspaceId);
+      }
+
+      match /history/{historyDocId} {
+        allow list: if isBootstrappedOwner() && resource.data.ownerUid == request.auth.uid;
+        allow get: if isValidId(workspaceId) && isValidId(historyDocId) &&
+          isBootstrappedOwner() && existing().ownerUid == request.auth.uid && isWorkspaceOwner(workspaceId);
+        allow create: if isValidId(workspaceId) && isValidId(historyDocId) &&
+          isBootstrappedOwner() && isValidHistoryEntry(incoming()) &&
+          isWorkspaceOwner(workspaceId) &&
+          incoming().fbCreatedAt == request.time &&
+          incoming().fbUpdatedAt == request.time;
+        allow update: if isValidId(workspaceId) && isValidId(historyDocId) &&
+          isBootstrappedOwner() && isValidHistoryEntry(incoming()) &&
+          isWorkspaceOwner(workspaceId) &&
+          existing().ownerUid == request.auth.uid &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().id == existing().id &&
+          incoming().fbCreatedAt == existing().fbCreatedAt &&
+          incoming().fbUpdatedAt == request.time &&
+          isAdmin() &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'accountId', 'username', 'action', 'detail', 'ip', 'createdAt', 'fbUpdatedAt'
+          ]);
+        allow delete: if isValidId(workspaceId) && isValidId(historyDocId) &&
+          isBootstrappedOwner() && existing().ownerUid == request.auth.uid && isWorkspaceOwner(workspaceId);
+      }
+
+      match /dailyBranchHistory/{dailyDocId} {
+        allow list: if isBootstrappedOwner() && resource.data.ownerUid == request.auth.uid;
+        allow get: if isValidId(workspaceId) && isValidId(dailyDocId) &&
+          isBootstrappedOwner() && existing().ownerUid == request.auth.uid && isWorkspaceOwner(workspaceId);
+        allow create: if isValidId(workspaceId) && isValidId(dailyDocId) &&
+          isBootstrappedOwner() && isValidDailyBranchPL(incoming()) &&
+          isWorkspaceOwner(workspaceId) &&
+          incoming().fbCreatedAt == request.time &&
+          incoming().fbUpdatedAt == request.time;
+        allow update: if isValidId(workspaceId) && isValidId(dailyDocId) &&
+          isBootstrappedOwner() && isValidDailyBranchPL(incoming()) &&
+          isWorkspaceOwner(workspaceId) &&
+          existing().ownerUid == request.auth.uid &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().fbCreatedAt == existing().fbCreatedAt &&
+          incoming().fbUpdatedAt == request.time &&
+          isAdmin() &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'date', 'branchId', 'pnl', 'fbUpdatedAt'
+          ]);
+        allow delete: if isValidId(workspaceId) && isValidId(dailyDocId) &&
+          isBootstrappedOwner() && existing().ownerUid == request.auth.uid && isWorkspaceOwner(workspaceId);
+      }
+    }
+  }
+}

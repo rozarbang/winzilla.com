@@ -1,0 +1,6605 @@
+import crypto from 'node:crypto';
+import dns from 'node:dns/promises';
+import fs from 'node:fs';
+import http from 'node:http';
+import net from 'node:net';
+import path from 'node:path';
+import dotenv from 'dotenv';
+import express, { type NextFunction, type Request, type Response } from 'express';
+import {
+  getApp as getFbAdminApp,
+  getApps as getFbAdminApps,
+  initializeApp as initFbAdminApp,
+} from 'firebase-admin/app';
+import { getAuth as getFbAdminAuth } from 'firebase-admin/auth';
+import QRCode from 'qrcode';
+import { createServer as createViteServer } from 'vite';
+import type {
+  AccountPublic,
+  ApilxCatalogGame,
+  ApilxIntegrationStatus,
+  ApilxProviderId,
+  BetRecord,
+  BranchTrendSeriesMeta,
+  BucketStatus,
+  CasinoGameItem,
+  ClientWithdrawBankAccount,
+  DailyBranchPLEntry,
+  DepositWithdrawRequest,
+  FancyLine,
+  GameApiConfigPublic,
+  LedgerEntry,
+  MatchMarket,
+  OddsRunner,
+  PaymentAccountDetails,
+  PLTrends30d,
+  SettlementRecord,
+  SportKey,
+  UserHistoryEntry,
+  UserRole,
+} from './src/types.ts';
+
+dotenv.config();
+
+const PORT = Number(process.env.PORT) || 3000;
+const LEGACY_DATA_DIR = path.resolve(process.cwd(), 'data');
+const LEGACY_DB_PATH = path.join(LEGACY_DATA_DIR, 'winzill-db.json');
+
+function resolvePersistentDataDir(): string {
+  const envDir = process.env.WINZILLA_DATA_DIR?.trim();
+  if (envDir) {
+    fs.mkdirSync(envDir, { recursive: true });
+    return envDir;
+  }
+  if (process.env.NODE_ENV === 'production') {
+    const sysDir = '/var/lib/winzilla-book';
+    try {
+      fs.mkdirSync(sysDir, { recursive: true });
+      fs.accessSync(sysDir, fs.constants.W_OK);
+      return sysDir;
+    } catch {
+      // Fallback to workspace/app data directory if /var/lib is read-only
+    }
+  }
+  fs.mkdirSync(LEGACY_DATA_DIR, { recursive: true });
+  return LEGACY_DATA_DIR;
+}
+
+const DATA_DIR = resolvePersistentDataDir();
+const DB_PATH = path.join(DATA_DIR, 'winzill-db.json');
+const DB_BACKUP_PATH = path.join(DATA_DIR, 'winzill-db.backup.json');
+const SECRET_PATH = path.join(DATA_DIR, '.session-secret');
+
+function resolvePersistentSessionSecret(): string {
+  const fromEnv = process.env.SESSION_SECRET?.trim();
+  if (fromEnv) return fromEnv;
+  try {
+    if (fs.existsSync(SECRET_PATH)) {
+      const existing = fs.readFileSync(SECRET_PATH, 'utf8').trim();
+      if (existing.length >= 32) return existing;
+    }
+    const generated = crypto.randomBytes(32).toString('hex');
+    fs.writeFileSync(SECRET_PATH, generated, { encoding: 'utf8', mode: 0o600 });
+    return generated;
+  } catch {
+    return crypto.randomBytes(32).toString('hex');
+  }
+}
+
+const SESSION_SECRET = resolvePersistentSessionSecret();
+
+interface StoredAccount extends AccountPublic {
+  passwordHash: string;
+  twoFactorSecret?: string;
+  twoFactorPendingSecret?: string;
+  twoFactorEnabledAt?: string;
+}
+
+interface StoredGameApiConfig {
+  sport: SportKey;
+  label: string;
+  enabled: boolean;
+  endpointUrl: string;
+  authType: 'none' | 'bearer' | 'header' | 'query';
+  authHeaderName: string;
+  apiKey: string;
+  pollIntervalSec: number;
+  dataPath: string;
+  lastSyncAt: string | null;
+  lastStatus: 'unconfigured' | 'connected' | 'error';
+  lastMessage: string;
+}
+
+interface ApilxTransactionRecord {
+  transactionID: string;
+  platformTransactionID: string;
+  type: 'WITHDRAW' | 'DEPOSIT' | 'BETWIN';
+  userId: string;
+  username: string;
+  gameID: number;
+  roundID: string;
+  refTransactionID?: string;
+  amount: number;
+  betAmount?: number;
+  winAmount?: number;
+  netChipsDelta: number;
+  netPLDelta: number;
+  rolledBack: boolean;
+  rolledBackAt?: string;
+  freeSpinID?: string;
+  isBonusWin?: number;
+  createdAt: string;
+}
+
+interface WinzillDatabase {
+  siteName: string;
+  newsTicker: string;
+  sdmClaimed: boolean;
+  openBucketCursor: number;
+  defaultSessionExpiryMinutes?: number;
+  sdmRecoveryHash?: string;
+  supportPhone?: string;
+  supportWhatsapp?: string;
+  apkDownloadUrl?: string;
+  accounts: StoredAccount[];
+  gameApis: StoredGameApiConfig[];
+  casinoGames: CasinoGameItem[];
+  matches: MatchMarket[];
+  bets: BetRecord[];
+  ledger: LedgerEntry[];
+  settlements: SettlementRecord[];
+  dwRequests: DepositWithdrawRequest[];
+  history: UserHistoryEntry[];
+  dailyBranchHistory: DailyBranchPLEntry[];
+  apilxTransactions?: ApilxTransactionRecord[];
+}
+
+const DEFAULT_SDM_PASSWORD = process.env.ADMIN_DEFAULT_PASSWORD || 'Winzilla@2026';
+
+function validateStrongPassword(pw: string): string | null {
+  if (pw.length < 8 || pw.length > 128) {
+    return 'Strong password must be 8-128 characters.';
+  }
+  if (!/[A-Z]/.test(pw)) {
+    return 'Strong password must include at least 1 uppercase letter (A-Z).';
+  }
+  if (!/[a-z]/.test(pw)) {
+    return 'Strong password must include at least 1 lowercase letter (a-z).';
+  }
+  if (!/[0-9]/.test(pw)) {
+    return 'Strong password must include at least 1 number (0-9).';
+  }
+  if (!/[^A-Za-z0-9]/.test(pw)) {
+    return 'Strong password must include at least 1 special character (@#$!%&*).';
+  }
+  return null;
+}
+
+function sanitizePhoneValue(raw: unknown): string {
+  const str = String(raw ?? '').trim();
+  if (!str) return '';
+  const cleaned = str.replace(/[^\d+]/g, '');
+  return cleaned.slice(0, 24);
+}
+
+function sanitizeSafeLink(raw: unknown, allowRelativePath = false): { ok: true; value: string } | { ok: false; error: string } {
+  const trimmed = String(raw ?? '').trim();
+  if (!trimmed) return { ok: true, value: '' };
+  if (trimmed.length > 480) {
+    return { ok: false, error: 'URL is too long (max 480 characters).' };
+  }
+  if (allowRelativePath && trimmed.startsWith('/') && !trimmed.startsWith('//')) {
+    return { ok: true, value: trimmed };
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return { ok: false, error: 'Only http:// or https:// links are allowed.' };
+    }
+    if (parsed.username || parsed.password) {
+      return { ok: false, error: 'Embedded credentials in links are not allowed.' };
+    }
+    return { ok: true, value: parsed.toString() };
+  } catch {
+    return { ok: false, error: 'Invalid URL format. Include https://...' };
+  }
+}
+
+function sanitizeWhatsappOrPhoneLink(raw: unknown, fallbackPhone?: string): { ok: true; value: string } | { ok: false; error: string } {
+  const trimmed = String(raw ?? '').trim();
+  if (!trimmed) {
+    const digits = sanitizePhoneValue(fallbackPhone).replace(/\D/g, '');
+    return { ok: true, value: digits.length >= 8 ? `https://wa.me/${digits}` : '' };
+  }
+  if (/^[+\d\s()-]{8,24}$/.test(trimmed)) {
+    const digits = trimmed.replace(/\D/g, '');
+    if (digits.length < 8 || digits.length > 15) {
+      return { ok: false, error: 'Enter a valid WhatsApp link (https://...) or 8-15 digit phone number.' };
+    }
+    return { ok: true, value: `https://wa.me/${digits}` };
+  }
+  return sanitizeSafeLink(trimmed, false);
+}
+
+function requirePasswordChangeComplete(acc: StoredAccount, res: Response): boolean {
+  if (acc.mustChangePassword) {
+    res.status(403).json({
+      error: 'Please change your temporary password before continuing.',
+      mustChangePassword: true,
+    });
+    return false;
+  }
+  return true;
+}
+
+function sanitizeClientWithdrawBankInput(raw: unknown):
+  | {
+      ok: true;
+      data: {
+        accountNumber: string;
+        ifscCode: string;
+        accountHolder: string;
+        bankName: string;
+      };
+    }
+  | { ok: false; error: string } {
+  const body = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const accountNumber = String(body.accountNumber || '').replace(/\s+/g, '').trim().slice(0, 40);
+  const ifscCode = String(body.ifscCode || '').replace(/\s+/g, '').toUpperCase().trim().slice(0, 20);
+  const accountHolder = String(body.accountHolder || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+  const bankName = String(body.bankName || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+
+  if (accountNumber.length < 4 || !/^[a-zA-Z0-9\-]+$/.test(accountNumber)) {
+    return { ok: false, error: 'Enter a valid Bank Account Number (minimum 4 characters).' };
+  }
+  if (ifscCode.length < 4 || !/^[A-Z0-9]+$/.test(ifscCode)) {
+    return { ok: false, error: 'Enter a valid IFSC Code.' };
+  }
+  if (accountHolder.length < 2) {
+    return { ok: false, error: 'Enter Account Holder Name.' };
+  }
+  if (bankName.length < 2) {
+    return { ok: false, error: 'Enter Bank Name.' };
+  }
+  return {
+    ok: true,
+    data: { accountNumber, ifscCode, accountHolder, bankName },
+  };
+}
+
+function upsertClientWithdrawBankAccount(
+  acc: StoredAccount,
+  bank: { accountNumber: string; ifscCode: string; accountHolder: string; bankName: string }
+): ClientWithdrawBankAccount {
+  const current = Array.isArray(acc.savedWithdrawAccounts) ? [...acc.savedWithdrawAccounts] : [];
+  const normAcc = bank.accountNumber.toLowerCase();
+  const normIfsc = bank.ifscCode.toUpperCase();
+  const existingIdx = current.findIndex(
+    (item) => item.accountNumber.toLowerCase() === normAcc && item.ifscCode.toUpperCase() === normIfsc
+  );
+  const now = new Date().toISOString();
+  if (existingIdx >= 0) {
+    const updated: ClientWithdrawBankAccount = {
+      ...current[existingIdx],
+      accountHolder: bank.accountHolder,
+      bankName: bank.bankName,
+    };
+    current.splice(existingIdx, 1);
+    current.unshift(updated);
+    acc.savedWithdrawAccounts = current.slice(0, 15);
+    return updated;
+  }
+  const created: ClientWithdrawBankAccount = {
+    id: `wb-${Date.now()}-${Math.floor(Math.random() * 900 + 100)}`,
+    accountNumber: bank.accountNumber,
+    ifscCode: bank.ifscCode,
+    accountHolder: bank.accountHolder,
+    bankName: bank.bankName,
+    createdAt: now,
+  };
+  current.unshift(created);
+  acc.savedWithdrawAccounts = current.slice(0, 15);
+  return created;
+}
+
+function hashPassword(password: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
+  return `${salt}:${derived}`;
+}
+
+function verifyPassword(password: string, storedHash: string): boolean {
+  const parts = storedHash.split(':');
+  if (parts.length !== 2) return false;
+  const [salt, keyHex] = parts;
+  const keyBuf = Buffer.from(keyHex, 'hex');
+  const derivedBuf = crypto.scryptSync(password, salt, 64);
+  if (keyBuf.length !== derivedBuf.length) return false;
+  return crypto.timingSafeEqual(keyBuf, derivedBuf);
+}
+
+interface TokenPayload {
+  sub: string;
+  username: string;
+  role: UserRole;
+  sv?: number;
+  exp: number;
+}
+
+interface ChallengeTokenPayload {
+  sub: string;
+  purpose: '2fa_challenge';
+  portal: string;
+  sv: number;
+  exp: number;
+}
+
+function signToken(payload: TokenPayload): string {
+  const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sig = crypto.createHmac('sha256', SESSION_SECRET).update(encoded).digest('base64url');
+  return `${encoded}.${sig}`;
+}
+
+function verifyToken(token: string): TokenPayload | null {
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [encoded, sig] = parts;
+  const expected = crypto.createHmac('sha256', SESSION_SECRET).update(encoded).digest('base64url');
+  const sigBuf = Buffer.from(sig);
+  const expBuf = Buffer.from(expected);
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as TokenPayload & {
+      purpose?: string;
+    };
+    if (parsed.purpose || !parsed.sub || !parsed.exp || Date.now() > parsed.exp) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function signChallengeToken(payload: ChallengeTokenPayload): string {
+  const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sig = crypto.createHmac('sha256', SESSION_SECRET).update(encoded).digest('base64url');
+  return `${encoded}.${sig}`;
+}
+
+function verifyChallengeToken(token: string): ChallengeTokenPayload | null {
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [encoded, sig] = parts;
+  const expected = crypto.createHmac('sha256', SESSION_SECRET).update(encoded).digest('base64url');
+  const sigBuf = Buffer.from(sig);
+  const expBuf = Buffer.from(expected);
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as ChallengeTokenPayload;
+    if (parsed.purpose !== '2fa_challenge' || !parsed.sub || !parsed.exp || Date.now() > parsed.exp) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+const BASE32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+
+function generateBase32Secret(byteLength = 20): string {
+  const bytes = crypto.randomBytes(byteLength);
+  let bits = 0;
+  let value = 0;
+  let output = '';
+  for (let i = 0; i < bytes.length; i++) {
+    value = (value << 8) | bytes[i];
+    bits += 8;
+    while (bits >= 5) {
+      output += BASE32_ALPHABET[(value >>> (bits - 5)) & 31];
+      bits -= 5;
+    }
+  }
+  if (bits > 0) {
+    output += BASE32_ALPHABET[(value << (5 - bits)) & 31];
+  }
+  return output;
+}
+
+function decodeBase32(secret: string): Buffer {
+  const clean = secret.toUpperCase().replace(/[^A-Z2-7]/g, '');
+  let bits = 0;
+  let value = 0;
+  const out: number[] = [];
+  for (let i = 0; i < clean.length; i++) {
+    const idx = BASE32_ALPHABET.indexOf(clean[i]);
+    if (idx === -1) continue;
+    value = (value << 5) | idx;
+    bits += 5;
+    if (bits >= 8) {
+      out.push((value >>> (bits - 8)) & 255);
+      bits -= 8;
+    }
+  }
+  return Buffer.from(out);
+}
+
+function generateTotpToken(secret: string, counter: number): string {
+  const key = decodeBase32(secret);
+  const buf = Buffer.alloc(8);
+  buf.writeUInt32BE(Math.floor(counter / 0x100000000), 0);
+  buf.writeUInt32BE(counter >>> 0, 4);
+  const hmac = crypto.createHmac('sha1', key).update(buf).digest();
+  const offset = hmac[hmac.length - 1] & 0x0f;
+  const code =
+    ((hmac[offset] & 0x7f) << 24) |
+    ((hmac[offset + 1] & 0xff) << 16) |
+    ((hmac[offset + 2] & 0xff) << 8) |
+    (hmac[offset + 3] & 0xff);
+  return String(code % 1_000_000).padStart(6, '0');
+}
+
+function verifyTotpCode(secret: string, rawCode: string): boolean {
+  const clean = rawCode.replace(/\s|-/g, '').trim();
+  if (!/^\d{6}$/.test(clean)) return false;
+  const step = Math.floor(Date.now() / 30000);
+  const inputBuf = Buffer.from(clean);
+  for (const offset of [-1, 0, 1]) {
+    const expected = generateTotpToken(secret, step + offset);
+    const expBuf = Buffer.from(expected);
+    if (inputBuf.length === expBuf.length && crypto.timingSafeEqual(inputBuf, expBuf)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isPrivateIp(ip: string): boolean {
+  if (net.isIPv4(ip)) {
+    const octets = ip.split('.').map(Number);
+    if (octets.length !== 4 || octets.some((n) => Number.isNaN(n))) return true;
+    const [a, b] = octets;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a >= 224) return true;
+    return false;
+  }
+  if (net.isIPv6(ip)) {
+    const norm = ip.toLowerCase();
+    if (norm === '::1' || norm === '::') return true;
+    if (norm.startsWith('fe80:') || norm.startsWith('fc') || norm.startsWith('fd')) return true;
+    if (norm.startsWith('::ffff:')) {
+      return isPrivateIp(norm.replace('::ffff:', ''));
+    }
+    return false;
+  }
+  return true;
+}
+
+async function assertSafePublicUrl(rawUrl: string): Promise<URL> {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    throw new Error('Invalid API URL format.');
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    throw new Error('Only http:// or https:// API endpoints are permitted.');
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error('Embedded credentials in URL are not allowed.');
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal')
+  ) {
+    throw new Error('Local or internal hostnames are blocked.');
+  }
+  if (net.isIP(host)) {
+    if (isPrivateIp(host)) {
+      throw new Error('Private or loopback IP addresses are blocked.');
+    }
+    return parsed;
+  }
+  const records = await dns.lookup(host, { all: true });
+  if (!records.length) {
+    throw new Error('Unable to resolve API hostname.');
+  }
+  for (const rec of records) {
+    if (isPrivateIp(rec.address)) {
+      throw new Error('Resolved IP address belongs to a restricted network.');
+    }
+  }
+  return parsed;
+}
+
+const ALL_SPORTS: SportKey[] = [
+  'cricket',
+  'football',
+  'tennis',
+  'horserace',
+  'greyhound',
+  'baseball',
+  'basketball',
+  'binary',
+  'casino',
+  'fantasy',
+];
+
+function createDefaultCasinoGames(): CasinoGameItem[] {
+  return [
+    {
+      id: 'cas-teen-patti',
+      slug: 'teen_patti',
+      title: 'Teen Patti 20-20',
+      subtitle: 'Free Watch & Instant Bet · Player A vs Player B',
+      enabled: true,
+      freePlayEnabled: true,
+      minBet: 100,
+      maxBet: 100000,
+      options: [
+        { label: 'Player A', odds: 1.96 },
+        { label: 'Player B', odds: 1.96 },
+      ],
+    },
+    {
+      id: 'cas-dragon-tiger',
+      slug: 'dragon_tiger',
+      title: 'Dragon Tiger Live',
+      subtitle: 'High Card Showdown · Fast 1-Card Deal',
+      enabled: true,
+      freePlayEnabled: true,
+      minBet: 100,
+      maxBet: 100000,
+      options: [
+        { label: 'Dragon', odds: 1.98 },
+        { label: 'Tiger', odds: 1.98 },
+        { label: 'Tie', odds: 8.5 },
+      ],
+    },
+    {
+      id: 'cas-lucky-7',
+      slug: 'lucky_7',
+      title: 'Lucky 7 (7 Up / Down)',
+      subtitle: 'Watch Card Reveal & Bet Low / 7 / High',
+      enabled: true,
+      freePlayEnabled: true,
+      minBet: 100,
+      maxBet: 50000,
+      options: [
+        { label: '7 Down (A-6)', odds: 1.98 },
+        { label: 'Lucky 7', odds: 11.0 },
+        { label: '7 Up (8-K)', odds: 1.98 },
+      ],
+    },
+    {
+      id: 'cas-andar-bahar',
+      slug: 'andar_bahar',
+      title: 'Andar Bahar Express',
+      subtitle: 'Classic Indian Card Exchange Table',
+      enabled: true,
+      freePlayEnabled: true,
+      minBet: 100,
+      maxBet: 100000,
+      options: [
+        { label: 'Andar', odds: 1.95 },
+        { label: 'Bahar', odds: 1.98 },
+      ],
+    },
+    {
+      id: 'cas-rooster',
+      slug: 'rooster_knockout',
+      title: 'Rooster Knockout',
+      subtitle: 'Instant Arcade Clash · Red vs Gold',
+      enabled: true,
+      freePlayEnabled: true,
+      minBet: 100,
+      maxBet: 50000,
+      options: [
+        { label: 'Red Corner', odds: 1.95 },
+        { label: 'Gold Corner', odds: 1.95 },
+      ],
+    },
+  ];
+}
+
+function createSeedDatabase(): WinzillDatabase {
+  const now = new Date().toISOString();
+  const sdmId = 'acc-sdm-root';
+
+  return {
+    siteName: 'WINZILLA BOOK',
+    newsTicker: 'WELCOME TO WINZILLA BOOK · INSTANT DEPOSIT & WITHDRAW · LIVE CASINO & SPORTS EXCHANGE',
+    sdmClaimed: true,
+    openBucketCursor: 0,
+    defaultSessionExpiryMinutes: 720,
+    supportPhone: '',
+    supportWhatsapp: 'https://wa.me/919999999999',
+    apkDownloadUrl: '',
+    accounts: [
+      {
+        id: sdmId,
+        username: 'sdmwinzilla',
+        displayName: 'Winzilla Admin (SDM)',
+        role: 'SDM',
+        parentId: null,
+        branchName: 'Head Office · Super Duper Master',
+        branchCode: 'SDM-HO-01',
+        bucketStatus: 'CLOSED',
+        chips: 1000000000,
+        creditLimit: 1000000000,
+        exposure: 0,
+        uplinkPL: 0,
+        myPL: 0,
+        settlementBalance: 0,
+        commissionPct: 0,
+        partnershipPct: 100,
+        betLocked: false,
+        userLocked: false,
+        sessionVersion: 1,
+        enabledSports: [...ALL_SPORTS],
+        createdAt: now,
+        passwordHash: hashPassword(DEFAULT_SDM_PASSWORD),
+      },
+    ],
+    gameApis: [
+      { sport: 'cricket', label: 'Cricket', enabled: true, endpointUrl: '', authType: 'bearer', authHeaderName: 'Authorization', apiKey: '', pollIntervalSec: 5, dataPath: 'data', lastSyncAt: null, lastStatus: 'unconfigured', lastMessage: 'Ready for your Cricket API endpoint' },
+      { sport: 'football', label: 'Football', enabled: true, endpointUrl: '', authType: 'bearer', authHeaderName: 'Authorization', apiKey: '', pollIntervalSec: 5, dataPath: 'data', lastSyncAt: null, lastStatus: 'unconfigured', lastMessage: 'Ready for your Football API endpoint' },
+      { sport: 'tennis', label: 'Tennis', enabled: true, endpointUrl: '', authType: 'bearer', authHeaderName: 'Authorization', apiKey: '', pollIntervalSec: 5, dataPath: 'data', lastSyncAt: null, lastStatus: 'unconfigured', lastMessage: 'Ready for your Tennis API endpoint' },
+      { sport: 'horserace', label: 'Horserace', enabled: true, endpointUrl: '', authType: 'bearer', authHeaderName: 'Authorization', apiKey: '', pollIntervalSec: 10, dataPath: 'races', lastSyncAt: null, lastStatus: 'unconfigured', lastMessage: 'Ready for your Horserace API endpoint' },
+      { sport: 'greyhound', label: 'Greyhound', enabled: true, endpointUrl: '', authType: 'bearer', authHeaderName: 'Authorization', apiKey: '', pollIntervalSec: 10, dataPath: 'races', lastSyncAt: null, lastStatus: 'unconfigured', lastMessage: 'Ready for your Greyhound API endpoint' },
+      { sport: 'baseball', label: 'Baseball', enabled: true, endpointUrl: '', authType: 'bearer', authHeaderName: 'Authorization', apiKey: '', pollIntervalSec: 15, dataPath: 'games', lastSyncAt: null, lastStatus: 'unconfigured', lastMessage: 'Ready for your Baseball API endpoint' },
+      { sport: 'basketball', label: 'Basketball', enabled: true, endpointUrl: '', authType: 'bearer', authHeaderName: 'Authorization', apiKey: '', pollIntervalSec: 10, dataPath: 'games', lastSyncAt: null, lastStatus: 'unconfigured', lastMessage: 'Ready for your Basketball API endpoint' },
+      { sport: 'binary', label: 'Binary', enabled: true, endpointUrl: '', authType: 'bearer', authHeaderName: 'Authorization', apiKey: '', pollIntervalSec: 3, dataPath: 'ticks', lastSyncAt: null, lastStatus: 'unconfigured', lastMessage: 'Ready for your Binary Market API endpoint' },
+      { sport: 'casino', label: 'Live Casino', enabled: true, endpointUrl: '', authType: 'header', authHeaderName: 'x-api-key', apiKey: '', pollIntervalSec: 10, dataPath: 'tables', lastSyncAt: null, lastStatus: 'unconfigured', lastMessage: 'Ready for your Casino Provider API endpoint' },
+      { sport: 'fantasy', label: 'Fantasy Sports', enabled: true, endpointUrl: '', authType: 'bearer', authHeaderName: 'Authorization', apiKey: '', pollIntervalSec: 15, dataPath: 'contests', lastSyncAt: null, lastStatus: 'unconfigured', lastMessage: 'Ready for your Fantasy Sports API endpoint' },
+    ],
+    casinoGames: createDefaultCasinoGames(),
+    matches: [
+      {
+        id: 'match-nz-ind-test',
+        sport: 'cricket',
+        league: 'Test Matches',
+        title: 'New Zealand V India',
+        startTime: 'Today 02:00 AM',
+        isLive: true,
+        hasMO: true,
+        hasBM: true,
+        hasFancy: true,
+        betLocked: false,
+        source: 'managed',
+        runners: [
+          { name: 'New Zealand', backPrice: 1.87, backSize: '22K', layPrice: 1.88, laySize: '22K' },
+          { name: 'India', backPrice: 2.42, backSize: '44K', layPrice: 2.46, laySize: '220K' },
+          { name: 'The Draw', backPrice: 17.0, backSize: '243K', layPrice: 17.5, laySize: '831K' },
+        ],
+        fancyLines: [
+          { id: 'f-1', title: '1st Session NZ Runs', noRun: 82, noPrice: 100, yesRun: 84, yesPrice: 100 },
+          { id: 'f-2', title: 'IND 20 Over Runs', noRun: 74, noPrice: 95, yesRun: 76, yesPrice: 105 },
+        ],
+      },
+      {
+        id: 'match-wbbl-bris',
+        sport: 'cricket',
+        league: 'WBBL',
+        title: 'Brisbane Heat W V Sydney Sixers W',
+        startTime: 'Today 05:00 AM',
+        isLive: false,
+        hasMO: true,
+        hasBM: true,
+        hasFancy: false,
+        betLocked: false,
+        source: 'managed',
+        runners: [
+          { name: 'Brisbane Heat W', backPrice: 1.94, backSize: '18K', layPrice: 1.97, laySize: '15K' },
+          { name: 'Sydney Sixers W', backPrice: 2.02, backSize: '14K', layPrice: 2.06, laySize: '19K' },
+        ],
+      },
+      {
+        id: 'match-epl-ars-liv',
+        sport: 'football',
+        league: 'Premier League',
+        title: 'Arsenal V Liverpool',
+        startTime: 'Today 09:30 PM',
+        isLive: true,
+        hasMO: true,
+        hasBM: false,
+        hasFancy: false,
+        betLocked: false,
+        source: 'managed',
+        runners: [
+          { name: 'Arsenal', backPrice: 2.34, backSize: '95K', layPrice: 2.38, laySize: '88K' },
+          { name: 'Liverpool', backPrice: 3.15, backSize: '74K', layPrice: 3.22, laySize: '61K' },
+          { name: 'The Draw', backPrice: 3.45, backSize: '52K', layPrice: 3.55, laySize: '49K' },
+        ],
+      },
+      {
+        id: 'match-atp-sin-alc',
+        sport: 'tennis',
+        league: 'ATP Tour Finals',
+        title: 'Jannik Sinner V Carlos Alcaraz',
+        startTime: 'Today 07:15 PM',
+        isLive: true,
+        hasMO: true,
+        hasBM: false,
+        hasFancy: false,
+        betLocked: false,
+        source: 'managed',
+        runners: [
+          { name: 'Jannik Sinner', backPrice: 1.72, backSize: '64K', layPrice: 1.75, laySize: '58K' },
+          { name: 'Carlos Alcaraz', backPrice: 2.28, backSize: '51K', layPrice: 2.32, laySize: '47K' },
+        ],
+      },
+      {
+        id: 'match-ascot-r4',
+        sport: 'horserace',
+        league: 'Royal Ascot R4',
+        title: 'Gold Cup 2m4f Sprint',
+        startTime: 'Today 06:40 PM',
+        isLive: false,
+        hasMO: true,
+        hasBM: false,
+        hasFancy: false,
+        betLocked: false,
+        source: 'managed',
+        runners: [
+          { name: 'Royal Sovereign', backPrice: 3.2, backSize: '12K', layPrice: 3.35, laySize: '10K' },
+          { name: 'Thunderbolt', backPrice: 4.5, backSize: '9K', layPrice: 4.8, laySize: '8K' },
+        ],
+      },
+      {
+        id: 'match-bin-nifty',
+        sport: 'binary',
+        league: 'Index Binary',
+        title: 'NIFTY 50 · Hourly Over/Under',
+        startTime: 'Live Session',
+        isLive: true,
+        hasMO: true,
+        hasBM: false,
+        hasFancy: true,
+        betLocked: false,
+        source: 'managed',
+        runners: [
+          { name: 'Bullish Above 24,500', backPrice: 1.92, backSize: '40K', layPrice: 1.96, laySize: '38K' },
+          { name: 'Bearish Below 24,500', backPrice: 1.98, backSize: '35K', layPrice: 2.04, laySize: '33K' },
+        ],
+      },
+    ],
+    bets: [],
+    ledger: [],
+    settlements: [],
+    dwRequests: [],
+    history: [],
+    dailyBranchHistory: [],
+    apilxTransactions: [],
+  };
+}
+
+function getLastNDaysIso(days: number): string[] {
+  const result: string[] = [];
+  const today = new Date();
+  for (let i = days - 1; i >= 0; i--) {
+    const d = new Date(today.getTime() - i * 86400000);
+    result.push(d.toISOString().slice(0, 10));
+  }
+  return result;
+}
+
+function createSeedDailyBranchHistory(accounts: StoredAccount[]): DailyBranchPLEntry[] {
+  const dates = getLastNDaysIso(30);
+  const branches = accounts.filter((a) => a.role === 'BR');
+  const entries: DailyBranchPLEntry[] = [];
+
+  branches.forEach((branch, bIdx) => {
+    const baseDaily = Math.max(12000, Math.round(Math.abs(branch.myPL) / 28));
+    for (let i = 0; i < dates.length; i++) {
+      // Deterministic realistic daily win/loss oscillation per branch
+      const wave = Math.sin((i + 1) * 0.72 + bIdx * 1.9) * 0.65 + Math.cos((i + 2) * 0.35 + bIdx) * 0.45;
+      const bias = branch.myPL >= 0 ? 0.35 : 0.15;
+      const dailyPnl = Math.round(baseDaily * (wave + bias));
+      entries.push({
+        date: dates[i],
+        branchId: branch.id,
+        pnl: dailyPnl,
+      });
+    }
+  });
+  return entries;
+}
+
+function normalizeLoadedDb(parsed: Partial<WinzillDatabase>): {
+  merged: WinzillDatabase;
+  migratedSdm: boolean;
+} {
+  const seed = createSeedDatabase();
+  let migratedSdm = false;
+  const accounts = (parsed.accounts && parsed.accounts.length > 0 ? parsed.accounts : seed.accounts).map((acc) => {
+    let nextHash = acc.passwordHash;
+    if (acc.role === 'SDM' && !nextHash) {
+      nextHash = hashPassword(DEFAULT_SDM_PASSWORD);
+      migratedSdm = true;
+    }
+    return {
+      ...acc,
+      passwordHash: nextHash,
+      bucketStatus: acc.bucketStatus || 'CLOSED',
+      sessionVersion: acc.sessionVersion ?? 1,
+      paymentDetails:
+        acc.role === 'CLIENT' || acc.role === 'DASHBOARD'
+          ? undefined
+          : acc.paymentDetails,
+      paymentAccounts:
+        acc.role === 'DASHBOARD'
+          ? Array.isArray(acc.paymentAccounts)
+            ? acc.paymentAccounts
+            : []
+          : undefined,
+      savedWithdrawAccounts:
+        acc.role === 'CLIENT'
+          ? Array.isArray(acc.savedWithdrawAccounts)
+            ? acc.savedWithdrawAccounts.slice(0, 15)
+            : []
+          : undefined,
+    };
+  });
+
+  // Preserve existing Game API configs & Casino Games untouched; only append newly added defaults from future updates
+  const existingApis = Array.isArray(parsed.gameApis) ? parsed.gameApis : seed.gameApis;
+  const seenSports = new Set(existingApis.map((g) => g.sport));
+  const mergedGameApis = [
+    ...existingApis,
+    ...seed.gameApis.filter((g) => !seenSports.has(g.sport)),
+  ];
+
+  const existingCasino = Array.isArray(parsed.casinoGames) ? parsed.casinoGames : seed.casinoGames;
+  const seenCasinoIds = new Set(existingCasino.map((g) => g.id));
+  const mergedCasinoGames = [
+    ...existingCasino,
+    ...seed.casinoGames.filter((g) => !seenCasinoIds.has(g.id)),
+  ];
+
+  const merged: WinzillDatabase = {
+    siteName: parsed.siteName || 'WINZILLA BOOK',
+    newsTicker: parsed.newsTicker || seed.newsTicker,
+    sdmClaimed: true,
+    openBucketCursor: parsed.openBucketCursor ?? 0,
+    defaultSessionExpiryMinutes: parsed.defaultSessionExpiryMinutes ?? 720,
+    sdmRecoveryHash: parsed.sdmRecoveryHash,
+    supportPhone: typeof parsed.supportPhone === 'string' ? parsed.supportPhone : '',
+    supportWhatsapp: typeof parsed.supportWhatsapp === 'string' ? parsed.supportWhatsapp : seed.supportWhatsapp,
+    apkDownloadUrl: typeof parsed.apkDownloadUrl === 'string' ? parsed.apkDownloadUrl : '',
+    accounts,
+    gameApis: mergedGameApis,
+    casinoGames: mergedCasinoGames,
+    matches: Array.isArray(parsed.matches) ? parsed.matches : seed.matches,
+    bets: Array.isArray(parsed.bets) ? parsed.bets : seed.bets,
+    ledger: Array.isArray(parsed.ledger) ? parsed.ledger : seed.ledger,
+    settlements: Array.isArray(parsed.settlements) ? parsed.settlements : seed.settlements,
+    dwRequests: Array.isArray(parsed.dwRequests) ? parsed.dwRequests : seed.dwRequests,
+    history: Array.isArray(parsed.history) ? parsed.history : seed.history,
+    dailyBranchHistory: Array.isArray(parsed.dailyBranchHistory)
+      ? parsed.dailyBranchHistory
+      : createSeedDailyBranchHistory(accounts),
+    apilxTransactions: Array.isArray(parsed.apilxTransactions)
+      ? parsed.apilxTransactions.slice(0, 5000)
+      : [],
+  };
+  return { merged, migratedSdm };
+}
+
+function tryReadDatabaseFile(filePath: string): WinzillDatabase | null {
+  if (!fs.existsSync(filePath)) return null;
+  const raw = fs.readFileSync(filePath, 'utf8');
+  if (!raw.trim()) return null;
+  const parsed = JSON.parse(raw) as Partial<WinzillDatabase>;
+  if (!Array.isArray(parsed.accounts) || parsed.accounts.length === 0) return null;
+  const { merged, migratedSdm } = normalizeLoadedDb(parsed);
+  if (migratedSdm || !parsed.sdmClaimed) {
+    const tmpPath = `${filePath}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(merged, null, 2), 'utf8');
+    fs.renameSync(tmpPath, filePath);
+  }
+  return merged;
+}
+
+function loadDatabase(): WinzillDatabase {
+  if (!fs.existsSync(DATA_DIR)) {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+  }
+
+  // Migrate legacy ./data/winzill-db.json if external persistent DATA_DIR is empty
+  if (
+    DATA_DIR !== LEGACY_DATA_DIR &&
+    !fs.existsSync(DB_PATH) &&
+    fs.existsSync(LEGACY_DB_PATH)
+  ) {
+    try {
+      const legacy = tryReadDatabaseFile(LEGACY_DB_PATH);
+      if (legacy) {
+        fs.writeFileSync(DB_PATH, JSON.stringify(legacy, null, 2), 'utf8');
+        fs.writeFileSync(DB_BACKUP_PATH, JSON.stringify(legacy, null, 2), 'utf8');
+        return legacy;
+      }
+    } catch {
+      // Fall through to standard load
+    }
+  }
+
+  try {
+    const primary = tryReadDatabaseFile(DB_PATH);
+    if (primary) return primary;
+  } catch (err) {
+    console.error('Primary DB read failed, attempting backup recovery:', err);
+    try {
+      if (fs.existsSync(DB_PATH)) {
+        fs.copyFileSync(DB_PATH, path.join(DATA_DIR, `winzill-db.corrupt-${Date.now()}.json`));
+      }
+    } catch {
+      // Ignore corrupt backup copy failure
+    }
+  }
+
+  try {
+    const backup = tryReadDatabaseFile(DB_BACKUP_PATH);
+    if (backup) {
+      fs.writeFileSync(DB_PATH, JSON.stringify(backup, null, 2), 'utf8');
+      return backup;
+    }
+  } catch {
+    // Backup also unavailable
+  }
+
+  const seed = createSeedDatabase();
+  seed.dailyBranchHistory = createSeedDailyBranchHistory(seed.accounts);
+  fs.writeFileSync(DB_PATH, JSON.stringify(seed, null, 2), 'utf8');
+  return seed;
+}
+
+let db: WinzillDatabase = loadDatabase();
+let dbRevision = 1;
+
+function isFreshSeedDb(): boolean {
+  return (
+    db.accounts.length <= 1 &&
+    db.dwRequests.length === 0 &&
+    db.bets.length === 0 &&
+    db.ledger.length === 0 &&
+    db.settlements.length === 0
+  );
+}
+
+const CLOUD_OWNER_EMAIL = (process.env.CLOUD_OWNER_EMAIL || 'rozarbang@gmail.com')
+  .trim()
+  .toLowerCase();
+
+function getFirebaseTokenVerifier() {
+  try {
+    const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
+    if (!fs.existsSync(cfgPath)) return null;
+    const raw = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as { projectId?: string };
+    if (!raw.projectId || raw.projectId === 'remixed-project-id') return null;
+    const fbApp = getFbAdminApps().length
+      ? getFbAdminApp()
+      : initFbAdminApp({ projectId: raw.projectId });
+    return getFbAdminAuth(fbApp);
+  } catch {
+    return null;
+  }
+}
+
+async function verifyFirebaseOwnerToken(
+  req: Request,
+  res: Response
+): Promise<{ uid: string; email: string } | null> {
+  const token = String(req.headers['x-firebase-token'] || '').trim();
+  if (!token) {
+    res.status(401).json({ error: 'Firebase ID token required.' });
+    return null;
+  }
+  const verifier = getFirebaseTokenVerifier();
+  if (!verifier) {
+    res.status(503).json({ error: 'Cloud authentication verifier unavailable.' });
+    return null;
+  }
+  try {
+    const decoded = await verifier.verifyIdToken(token);
+    const email = (decoded.email || '').trim().toLowerCase();
+    if (!decoded.email_verified || email !== CLOUD_OWNER_EMAIL) {
+      res.status(403).json({ error: 'Only verified workspace owner can access cloud backup.' });
+      return null;
+    }
+    return { uid: decoded.uid, email };
+  } catch {
+    res.status(401).json({ error: 'Invalid or expired Firebase authentication token.' });
+    return null;
+  }
+}
+
+function saveDatabase(): void {
+  if (!fs.existsSync(DATA_DIR)) {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+  }
+  if (fs.existsSync(DB_PATH)) {
+    try {
+      fs.copyFileSync(DB_PATH, DB_BACKUP_PATH);
+    } catch {
+      // Non-fatal if backup copy temporarily fails
+    }
+  }
+  const tmpPath = `${DB_PATH}.tmp`;
+  fs.writeFileSync(tmpPath, JSON.stringify(db, null, 2), 'utf8');
+  fs.renameSync(tmpPath, DB_PATH);
+  dbRevision += 1;
+}
+
+function hasConfiguredPayment(pd?: PaymentAccountDetails): boolean {
+  return Boolean(pd && (pd.upiId?.trim() || pd.accountNumber?.trim() || pd.scannerImage?.trim()));
+}
+
+function resolveEffectiveOwnerAccount(acc: StoredAccount): StoredAccount {
+  if (acc.role !== 'DASHBOARD') return acc;
+  const candidates = [acc.ownerMasterId, acc.parentId].filter(Boolean) as string[];
+  if (acc.multiLoginParentId) {
+    const dashRoot = db.accounts.find((a) => a.id === acc.multiLoginParentId);
+    if (dashRoot?.ownerMasterId) candidates.unshift(dashRoot.ownerMasterId);
+    if (dashRoot?.parentId) candidates.push(dashRoot.parentId);
+  }
+  for (const candId of candidates) {
+    const found = db.accounts.find((a) => a.id === candId && a.role !== 'CLIENT' && a.role !== 'DASHBOARD');
+    if (found) return found;
+  }
+  return db.accounts.find((a) => a.role === 'SDM') || acc;
+}
+
+function resolvePrimaryDashboard(acc: StoredAccount): StoredAccount {
+  if (acc.role === 'DASHBOARD' && acc.isMultiLogin && acc.multiLoginParentId) {
+    const rootDash = db.accounts.find((a) => a.id === acc.multiLoginParentId && a.role === 'DASHBOARD');
+    if (rootDash) return rootDash;
+  }
+  return acc;
+}
+
+function resolveClientPoolAccount(caller: StoredAccount, fallbackParent: StoredAccount): StoredAccount {
+  if (caller.role === 'DASHBOARD') {
+    return resolvePrimaryDashboard(caller);
+  }
+  if (fallbackParent.role === 'DASHBOARD') {
+    return resolvePrimaryDashboard(fallbackParent);
+  }
+  const connectedDash = db.accounts.find(
+    (a) =>
+      a.role === 'DASHBOARD' &&
+      !a.isMultiLogin &&
+      (a.ownerMasterId === fallbackParent.id || a.parentId === fallbackParent.id)
+  );
+  return connectedDash || fallbackParent;
+}
+
+function getAccountSessionExpiryMs(acc: StoredAccount): number {
+  const raw = acc.sessionExpiryMinutes ?? db.defaultSessionExpiryMinutes ?? 720;
+  const mins = Math.max(5, Math.min(10080, Number.isFinite(raw) ? raw : 720));
+  return mins * 60 * 1000;
+}
+
+function findClientOwningMaster(clientAcc: StoredAccount): StoredAccount | null {
+  let cursorId = clientAcc.parentId;
+  const visited = new Set<string>();
+  while (cursorId && !visited.has(cursorId)) {
+    visited.add(cursorId);
+    const parent = db.accounts.find((a) => a.id === cursorId);
+    if (!parent) break;
+    if (parent.role !== 'CLIENT' && parent.role !== 'DASHBOARD') {
+      return parent;
+    }
+    cursorId = parent.parentId;
+  }
+  return null;
+}
+
+function findConnectedDashboardsForMaster(masterId: string): StoredAccount[] {
+  return db.accounts.filter(
+    (a) =>
+      a.role === 'DASHBOARD' &&
+      !a.isMultiLogin &&
+      (a.ownerMasterId === masterId || a.parentId === masterId)
+  );
+}
+
+function resolveClientPaymentAccounts(clientAcc: StoredAccount): PaymentAccountDetails[] {
+  const owningMaster = findClientOwningMaster(clientAcc);
+  if (!owningMaster) return [];
+  const dashboards = findConnectedDashboardsForMaster(owningMaster.id);
+  const activeAccounts: PaymentAccountDetails[] = [];
+  for (const dash of dashboards) {
+    const list = Array.isArray(dash.paymentAccounts) ? dash.paymentAccounts : [];
+    for (const item of list) {
+      if (item.isActive !== false && hasConfiguredPayment(item)) {
+        activeAccounts.push(item);
+      }
+    }
+  }
+  return activeAccounts;
+}
+
+function computeDownlevelBalance(rootId: string): number {
+  const descIds = getDescendantIds(rootId);
+  let total = 0;
+  for (const acc of db.accounts) {
+    if (acc.id !== rootId && descIds.has(acc.id)) {
+      total += acc.chips;
+    }
+  }
+  return Math.round(total * 100) / 100;
+}
+
+function computeClientDownlineStats(rootId: string): { clientDownlineChips: number; clientCount: number } {
+  const descIds = getDescendantIds(rootId);
+  let clientDownlineChips = 0;
+  let clientCount = 0;
+  for (const acc of db.accounts) {
+    if (acc.id !== rootId && descIds.has(acc.id) && acc.role === 'CLIENT') {
+      clientDownlineChips += acc.chips;
+      clientCount += 1;
+    }
+  }
+  return {
+    clientDownlineChips: Math.round(clientDownlineChips * 100) / 100,
+    clientCount,
+  };
+}
+
+function computeClientDepositCount(clientId: string): number {
+  let count = 0;
+  for (const r of db.dwRequests) {
+    if (r.userId === clientId && r.type === 'DEPOSIT' && r.status === 'APPROVED') {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+function toPublicAccount(acc: StoredAccount): AccountPublic {
+  const {
+    passwordHash: _ignored,
+    twoFactorSecret,
+    twoFactorPendingSecret: _pendingIgnored,
+    twoFactorEnabledAt: _enabledAtIgnored,
+    ...rest
+  } = acc;
+  const clientStats =
+    acc.role === 'CLIENT'
+      ? { clientDownlineChips: 0, clientCount: 0 }
+      : acc.role === 'DASHBOARD'
+      ? computeClientDownlineStats(resolveEffectiveOwnerAccount(acc).id)
+      : computeClientDownlineStats(acc.id);
+  return {
+    ...rest,
+    downlevelBalance:
+      acc.role === 'CLIENT'
+        ? 0
+        : acc.role === 'DASHBOARD'
+        ? clientStats.clientDownlineChips
+        : computeDownlevelBalance(acc.id),
+    clientDownlineChips: clientStats.clientDownlineChips,
+    clientCount: clientStats.clientCount,
+    depositCount: acc.role === 'CLIENT' ? computeClientDepositCount(acc.id) : 0,
+    bonusRedeemed: rest.bonusRedeemed ?? 0,
+    affComm: rest.affComm ?? 0,
+    twoFactorEnabled: Boolean(twoFactorSecret),
+    sessionExpiryMinutes: rest.sessionExpiryMinutes,
+    sessionVersion: rest.sessionVersion ?? 1,
+    paymentDetails: undefined,
+    paymentAccounts:
+      acc.role === 'DASHBOARD'
+        ? Array.isArray(resolvePrimaryDashboard(acc).paymentAccounts)
+          ? resolvePrimaryDashboard(acc).paymentAccounts
+          : []
+        : undefined,
+    savedWithdrawAccounts:
+      acc.role === 'CLIENT'
+        ? Array.isArray(acc.savedWithdrawAccounts)
+          ? acc.savedWithdrawAccounts
+          : []
+        : undefined,
+  };
+}
+
+function maskKey(key: string): string {
+  if (!key) return '';
+  if (key.length <= 4) return '••••';
+  return `••••${key.slice(-4)}`;
+}
+
+function toPublicGameApi(cfg: StoredGameApiConfig): GameApiConfigPublic {
+  return {
+    sport: cfg.sport,
+    label: cfg.label,
+    enabled: cfg.enabled,
+    endpointUrl: cfg.endpointUrl,
+    authType: cfg.authType,
+    authHeaderName: cfg.authHeaderName,
+    hasApiKey: Boolean(cfg.apiKey),
+    maskedApiKey: maskKey(cfg.apiKey),
+    pollIntervalSec: cfg.pollIntervalSec,
+    dataPath: cfg.dataPath,
+    lastSyncAt: cfg.lastSyncAt,
+    lastStatus: cfg.lastStatus,
+    lastMessage: cfg.lastMessage,
+  };
+}
+
+function getDescendantIds(rootId: string): Set<string> {
+  const result = new Set<string>([rootId]);
+  let added = true;
+  while (added) {
+    added = false;
+    for (const acc of db.accounts) {
+      if (acc.parentId && result.has(acc.parentId) && !result.has(acc.id)) {
+        result.add(acc.id);
+        added = true;
+      }
+    }
+  }
+  return result;
+}
+
+function isAccountEffectivelyLocked(acc: StoredAccount): { betLocked: boolean; userLocked: boolean } {
+  let curr: StoredAccount | undefined = acc;
+  let betLocked = acc.betLocked;
+  let userLocked = acc.userLocked;
+  const visited = new Set<string>();
+  while (curr && curr.parentId && !visited.has(curr.id)) {
+    visited.add(curr.id);
+    const parent = db.accounts.find((a) => a.id === curr?.parentId);
+    if (!parent) break;
+    if (parent.betLocked) betLocked = true;
+    if (parent.userLocked) userLocked = true;
+    curr = parent;
+  }
+  return { betLocked, userLocked };
+}
+
+// Client profit goes to Client ID; opposite side flows upline through Branch -> Master -> SM -> SDM
+function applyUplinePLFlow(clientAccount: StoredAccount, clientNetDelta: number): void {
+  const houseDelta = Math.round(-clientNetDelta * 100) / 100;
+  let curr: StoredAccount | undefined = clientAccount;
+  const visited = new Set<string>([clientAccount.id]);
+
+  while (curr && curr.parentId) {
+    const parent = db.accounts.find((a) => a.id === curr?.parentId);
+    if (!parent || visited.has(parent.id)) break;
+    visited.add(parent.id);
+
+    parent.myPL = Math.round((parent.myPL + houseDelta) * 100) / 100;
+    parent.uplinkPL = Math.round((parent.uplinkPL + houseDelta) * 100) / 100;
+    parent.settlementBalance = Math.round((parent.settlementBalance + houseDelta) * 100) / 100;
+    if (parent.commissionPct > 0) {
+      const commDelta = Math.round(Math.abs(clientNetDelta) * (parent.commissionPct / 100) * 100) / 100;
+      parent.affComm = Math.round(((parent.affComm ?? 0) + commDelta) * 100) / 100;
+    }
+    curr = parent;
+  }
+
+  // Also record today's house P/L delta into the direct parent branch's 30-day history
+  if (clientAccount.parentId) {
+    const today = new Date().toISOString().slice(0, 10);
+    const existing = db.dailyBranchHistory.find(
+      (entry) => entry.date === today && entry.branchId === clientAccount.parentId
+    );
+    if (existing) {
+      existing.pnl = Math.round((existing.pnl + houseDelta) * 100) / 100;
+    } else {
+      db.dailyBranchHistory.push({
+        date: today,
+        branchId: clientAccount.parentId,
+        pnl: houseDelta,
+      });
+    }
+  }
+}
+
+function buildPLTrends30d(visibleAccounts: AccountPublic[]): PLTrends30d {
+  const dates = getLastNDaysIso(30);
+  const branchAccounts = visibleAccounts.filter(
+    (a) =>
+      a.role === 'BR' ||
+      ((a.role === 'M' || a.role === 'SM') &&
+        visibleAccounts.some((c) => c.parentId === a.id && c.role === 'CLIENT'))
+  );
+
+  const lookup = new Map<string, number>();
+  for (const item of db.dailyBranchHistory) {
+    lookup.set(`${item.date}::${item.branchId}`, item.pnl);
+  }
+
+  const totalsByBranch = new Map<string, number>();
+  branchAccounts.forEach((b) => totalsByBranch.set(b.id, 0));
+
+  let runningCumulative = 0;
+  const series: Array<Record<string, string | number>> = dates.map((isoDate) => {
+    const dObj = new Date(`${isoDate}T00:00:00Z`);
+    const label = dObj.toLocaleDateString('en-US', {
+      month: 'short',
+      day: '2-digit',
+      timeZone: 'UTC',
+    });
+    const point: Record<string, string | number> = { date: isoDate, label };
+    let dailyTotal = 0;
+    for (const br of branchAccounts) {
+      const val = lookup.get(`${isoDate}::${br.id}`) ?? 0;
+      point[br.id] = Math.round(val * 100) / 100;
+      dailyTotal += val;
+      totalsByBranch.set(br.id, Math.round(((totalsByBranch.get(br.id) ?? 0) + val) * 100) / 100);
+    }
+    dailyTotal = Math.round(dailyTotal * 100) / 100;
+    runningCumulative = Math.round((runningCumulative + dailyTotal) * 100) / 100;
+    point.totalPL = dailyTotal;
+    point.cumulativePL = runningCumulative;
+    return point;
+  });
+
+  const branches: BranchTrendSeriesMeta[] = branchAccounts.map((b) => ({
+    id: b.id,
+    branchName: b.branchName,
+    branchCode: b.branchCode,
+    username: b.username,
+    totalPL30d: totalsByBranch.get(b.id) ?? 0,
+  }));
+
+  return { branches, series };
+}
+
+function extractByPath(obj: unknown, dotPath: string): unknown {
+  if (!dotPath.trim()) return obj;
+  const segments = dotPath.split('.').map((s) => s.trim()).filter(Boolean);
+  let cursor: unknown = obj;
+  for (const seg of segments) {
+    if (cursor && typeof cursor === 'object' && seg in (cursor as Record<string, unknown>)) {
+      cursor = (cursor as Record<string, unknown>)[seg];
+    } else {
+      return undefined;
+    }
+  }
+  return cursor;
+}
+
+function normalizeExternalMatches(
+  raw: unknown,
+  sport: SportKey,
+  existingLockedMap?: Map<string, boolean>
+): MatchMarket[] {
+  const list = Array.isArray(raw) ? raw : [];
+  const normalized: MatchMarket[] = [];
+  for (let i = 0; i < Math.min(list.length, 30); i++) {
+    const item = list[i] as Record<string, unknown>;
+    if (!item || typeof item !== 'object') continue;
+
+    // Support The Odds API format (home_team / away_team / bookmakers) as well as exchange feeds
+    const homeTeam = item.home_team || item.home || item.team1 || item.teamA;
+    const awayTeam = item.away_team || item.away || item.team2 || item.teamB;
+    const fallbackTitle =
+      homeTeam && awayTeam
+        ? `${String(homeTeam)} V ${String(awayTeam)}`
+        : `${sport.toUpperCase()} Live Event ${i + 1}`;
+    const title = String(
+      item.title || item.name || item.eventName || item.match || item.event || fallbackTitle
+    );
+    const league = String(
+      item.league || item.competition || item.series || item.sport_title || 'API Live Feed'
+    );
+
+    const bookmakers = Array.isArray(item.bookmakers) ? (item.bookmakers as Array<Record<string, unknown>>) : null;
+    const bookmakerOutcomes =
+      bookmakers &&
+      bookmakers[0] &&
+      Array.isArray(bookmakers[0].markets) &&
+      (bookmakers[0].markets[0] as Record<string, unknown>)?.outcomes
+        ? ((bookmakers[0].markets[0] as Record<string, unknown>).outcomes as Array<Record<string, unknown>>)
+        : null;
+
+    const runnersRaw = Array.isArray(item.runners)
+      ? item.runners
+      : Array.isArray(item.teams)
+      ? item.teams
+      : Array.isArray(item.outcomes)
+      ? item.outcomes
+      : bookmakerOutcomes;
+
+    const runners: OddsRunner[] = runnersRaw
+      ? runnersRaw.slice(0, 4).map((r, idx) => {
+          if (typeof r === 'string') {
+            return { name: r, backPrice: 1.95, backSize: '15K', layPrice: 1.99, laySize: '15K' };
+          }
+          const rObj = r as Record<string, unknown>;
+          const rawBack = Number(rObj.backPrice ?? rObj.back ?? rObj.price ?? rObj.odds ?? 1.95) || 1.95;
+          const backPrice = Math.max(1.02, Math.round(rawBack * 100) / 100);
+          const rawLay = Number(rObj.layPrice ?? rObj.lay ?? Math.round((backPrice + 0.03) * 100) / 100);
+          const layPrice = Math.max(backPrice + 0.01, Math.round(rawLay * 100) / 100);
+          return {
+            name: String(rObj.name || rObj.team || rObj.runner || `Runner ${idx + 1}`),
+            backPrice,
+            backSize: String(rObj.backSize || rObj.size || '25K'),
+            layPrice,
+            laySize: String(rObj.laySize || rObj.size || '25K'),
+          };
+        })
+      : [
+          {
+            name: String(homeTeam || 'Team A'),
+            backPrice: Math.max(1.02, Number(item.homeOdds || item.backA || 1.92) || 1.92),
+            backSize: '25K',
+            layPrice: Math.max(1.04, Number(item.homeLay || item.layA || 1.96) || 1.96),
+            laySize: '20K',
+          },
+          {
+            name: String(awayTeam || 'Team B'),
+            backPrice: Math.max(1.02, Number(item.awayOdds || item.backB || 2.04) || 2.04),
+            backSize: '22K',
+            layPrice: Math.max(1.04, Number(item.awayLay || item.layB || 2.08) || 2.08),
+            laySize: '18K',
+          },
+        ];
+
+    const bmRaw = Array.isArray(item.bmRunners) ? item.bmRunners : Array.isArray(item.bookmaker) ? item.bookmaker : null;
+    const bmRunners: OddsRunner[] | undefined = bmRaw
+      ? bmRaw.slice(0, 4).map((r, idx) => {
+          const rObj = r as Record<string, unknown>;
+          const backPrice = Math.max(1.02, Number(rObj.backPrice ?? rObj.back ?? 1.9) || 1.9);
+          const layPrice = Math.max(backPrice + 0.01, Number(rObj.layPrice ?? rObj.lay ?? backPrice + 0.03) || backPrice + 0.03);
+          return {
+            name: String(rObj.name || runners[idx]?.name || `Runner ${idx + 1}`),
+            backPrice: Math.round(backPrice * 100) / 100,
+            backSize: String(rObj.backSize || '50K'),
+            layPrice: Math.round(layPrice * 100) / 100,
+            laySize: String(rObj.laySize || '50K'),
+          };
+        })
+      : undefined;
+
+    const fancyRaw = Array.isArray(item.fancyLines)
+      ? item.fancyLines
+      : Array.isArray(item.fancy)
+      ? item.fancy
+      : Array.isArray(item.sessions)
+      ? item.sessions
+      : null;
+    const fancyLines: FancyLine[] | undefined = fancyRaw
+      ? fancyRaw.slice(0, 12).map((f, fIdx) => {
+          const fObj = f as Record<string, unknown>;
+          const noRun = Number(fObj.noRun ?? fObj.no ?? fObj.run ?? 45);
+          const yesRun = Number(fObj.yesRun ?? fObj.yes ?? noRun + 1);
+          return {
+            id: String(fObj.id || `api-f-${i}-${fIdx}`),
+            title: String(fObj.title || fObj.name || fObj.market || `Session Line ${fIdx + 1}`),
+            noRun: Number.isFinite(noRun) ? noRun : 45,
+            noPrice: Number(fObj.noPrice ?? fObj.layPrice ?? 100) || 100,
+            yesRun: Number.isFinite(yesRun) ? yesRun : 46,
+            yesPrice: Number(fObj.yesPrice ?? fObj.backPrice ?? 100) || 100,
+            locked: Boolean(fObj.locked ?? false),
+          };
+        })
+      : undefined;
+
+    const matchId = `api-${sport}-${String(item.id || i)}`;
+    const preservedLock = existingLockedMap?.get(matchId);
+    normalized.push({
+      id: matchId,
+      sport,
+      league,
+      title,
+      startTime: String(item.startTime || item.time || item.commence_time || 'Live'),
+      scoreText: item.scoreText || item.score ? String(item.scoreText || item.score) : undefined,
+      isLive: Boolean(item.isLive ?? true),
+      hasMO: true,
+      hasBM: Boolean(item.hasBM ?? (bmRunners ? true : sport === 'cricket')),
+      hasFancy: Boolean(item.hasFancy ?? (fancyLines && fancyLines.length > 0)),
+      betLocked: preservedLock !== undefined ? preservedLock : Boolean(item.betLocked ?? false),
+      source: 'api',
+      runners,
+      ...(bmRunners ? { bmRunners } : {}),
+      ...(fancyLines ? { fancyLines } : {}),
+    });
+  }
+  return normalized;
+}
+
+function normalizeExternalCasinoGames(raw: unknown): CasinoGameItem[] {
+  const list = Array.isArray(raw) ? raw : [];
+  const games: CasinoGameItem[] = [];
+  for (let i = 0; i < Math.min(list.length, 24); i++) {
+    const item = list[i] as Record<string, unknown>;
+    if (!item || typeof item !== 'object') continue;
+    const title = String(item.title || item.name || item.gameName || item.tableName || `Live Table ${i + 1}`);
+    const slug = String(item.slug || item.gameType || title.toLowerCase().replace(/[^a-z0-9]+/g, '_'));
+    const rawOpts = Array.isArray(item.options)
+      ? item.options
+      : Array.isArray(item.outcomes)
+      ? item.outcomes
+      : Array.isArray(item.runners)
+      ? item.runners
+      : null;
+    const options =
+      rawOpts && rawOpts.length > 0
+        ? rawOpts.slice(0, 6).map((o, idx) => {
+            const oObj = o as Record<string, unknown>;
+            return {
+              label: String(oObj.label || oObj.name || `Option ${idx + 1}`),
+              odds: Math.max(1.1, Number(oObj.odds ?? oObj.multiplier ?? oObj.backPrice ?? 1.98) || 1.98),
+            };
+          })
+        : [
+            { label: 'Player A', odds: 1.98 },
+            { label: 'Player B', odds: 1.98 },
+            { label: 'Tie / Pair', odds: 8.5 },
+          ];
+
+    games.push({
+      id: `api-cas-${String(item.id || i)}`,
+      slug,
+      title,
+      subtitle: String(item.subtitle || item.provider || item.category || 'Live Casino API Table'),
+      enabled: Boolean(item.enabled ?? true),
+      freePlayEnabled: Boolean(item.freePlayEnabled ?? true),
+      minBet: Math.max(10, Number(item.minBet ?? 100) || 100),
+      maxBet: Math.max(500, Number(item.maxBet ?? 100000) || 100000),
+      source: 'api',
+      launchUrl: typeof (item.launchUrl || item.gameUrl || item.iframeUrl) === 'string'
+        ? String(item.launchUrl || item.gameUrl || item.iframeUrl)
+        : undefined,
+      options,
+    });
+  }
+  return games;
+}
+
+const lastGameApiPollAt = new Map<SportKey, number>();
+
+async function syncGameApiFromConfig(
+  cfg: StoredGameApiConfig,
+  overrides?: {
+    endpointUrl?: string;
+    apiKey?: string;
+    authType?: StoredGameApiConfig['authType'];
+    authHeaderName?: string;
+    dataPath?: string;
+  },
+  syncToExchange = true
+): Promise<{
+  ok: boolean;
+  status?: number;
+  importedCount: number;
+  preview?: string;
+  error?: string;
+}> {
+  const candidateUrl = (overrides?.endpointUrl ?? cfg.endpointUrl).trim();
+  if (!candidateUrl) {
+    return { ok: false, importedCount: 0, error: 'Please enter an API Endpoint URL first.' };
+  }
+
+  const safeUrl = await assertSafePublicUrl(candidateUrl);
+  const headers: Record<string, string> = { Accept: 'application/json' };
+  const apiKeyToUse = (overrides?.apiKey || cfg.apiKey || '').trim();
+  const authType = overrides?.authType || cfg.authType;
+  const headerName = String(overrides?.authHeaderName || cfg.authHeaderName || 'Authorization');
+
+  if (apiKeyToUse) {
+    if (authType === 'bearer') {
+      headers['Authorization'] = `Bearer ${apiKeyToUse}`;
+    } else if (authType === 'header') {
+      headers[headerName] = apiKeyToUse;
+    } else if (authType === 'query') {
+      safeUrl.searchParams.set(headerName || 'api_key', apiKeyToUse);
+    }
+  }
+
+  const upstream = await fetch(safeUrl.toString(), {
+    method: 'GET',
+    headers,
+    signal: AbortSignal.timeout(8000),
+  });
+
+  const contentType = upstream.headers.get('content-type') || '';
+  const rawText = await upstream.text();
+  let parsedJson: unknown = null;
+  if (contentType.includes('json') || rawText.trim().startsWith('{') || rawText.trim().startsWith('[')) {
+    try {
+      parsedJson = JSON.parse(rawText);
+    } catch {
+      parsedJson = null;
+    }
+  }
+
+  if (!upstream.ok) {
+    cfg.lastStatus = 'error';
+    cfg.lastSyncAt = new Date().toISOString();
+    cfg.lastMessage = `Upstream responded HTTP ${upstream.status}`;
+    saveDatabase();
+    return {
+      ok: false,
+      status: upstream.status,
+      importedCount: 0,
+      preview: rawText.slice(0, 500),
+      error: cfg.lastMessage,
+    };
+  }
+
+  let importedCount = 0;
+  if (parsedJson) {
+    const dataPath = typeof overrides?.dataPath === 'string' ? overrides.dataPath : cfg.dataPath;
+    const extracted = extractByPath(parsedJson, dataPath) ?? parsedJson;
+
+    if (cfg.sport === 'casino') {
+      const normalizedCasino = normalizeExternalCasinoGames(extracted);
+      importedCount = normalizedCasino.length;
+      if (normalizedCasino.length > 0 && syncToExchange) {
+        db.casinoGames = [
+          ...db.casinoGames.filter((g) => g.source !== 'api'),
+          ...normalizedCasino,
+        ];
+      }
+    } else {
+      const existingLockMap = new Map(db.matches.map((m) => [m.id, m.betLocked]));
+      const normalized = normalizeExternalMatches(extracted, cfg.sport, existingLockMap);
+      importedCount = normalized.length;
+      if (normalized.length > 0 && syncToExchange) {
+        db.matches = [
+          ...normalized,
+          ...db.matches.filter((m) => !(m.sport === cfg.sport && m.source === 'api')),
+        ];
+      }
+    }
+  }
+
+  cfg.lastStatus = 'connected';
+  cfg.lastSyncAt = new Date().toISOString();
+  cfg.lastMessage =
+    importedCount > 0
+      ? `Live Synced · ${importedCount} ${cfg.sport === 'casino' ? 'table(s)' : 'market(s)'} active`
+      : `Connected · HTTP ${upstream.status} OK`;
+  saveDatabase();
+
+  return {
+    ok: true,
+    status: upstream.status,
+    importedCount,
+    preview: parsedJson ? JSON.stringify(parsedJson, null, 2).slice(0, 1200) : rawText.slice(0, 1200),
+  };
+}
+
+interface AuthedRequest extends Request {
+  auth?: TokenPayload;
+}
+
+function requireAuth(req: AuthedRequest, res: Response, next: NextFunction): void {
+  const header = req.headers.authorization;
+  if (!header || !header.startsWith('Bearer ')) {
+    res.status(401).json({ error: 'Authentication required' });
+    return;
+  }
+  const token = header.slice('Bearer '.length).trim();
+  const payload = verifyToken(token);
+  if (!payload) {
+    res.status(401).json({ error: 'Invalid or expired session' });
+    return;
+  }
+  const acc = db.accounts.find((a) => a.id === payload.sub);
+  if (!acc) {
+    res.status(401).json({ error: 'Session account no longer exists.' });
+    return;
+  }
+  if (isAccountEffectivelyLocked(acc).userLocked) {
+    res.status(401).json({ error: 'Account is locked. Session terminated.' });
+    return;
+  }
+  if ((payload.sv ?? 1) !== (acc.sessionVersion ?? 1)) {
+    res.status(401).json({ error: 'Session expired or revoked by Admin. Please login again.' });
+    return;
+  }
+  req.auth = payload;
+  next();
+}
+
+function requireAdminRole(req: AuthedRequest, res: Response, next: NextFunction): void {
+  if (!req.auth) {
+    res.status(401).json({ error: 'Authentication required' });
+    return;
+  }
+  if (req.auth.role === 'CLIENT') {
+    res.status(403).json({ error: 'Admin, Master, or Dashboard access required' });
+    return;
+  }
+  next();
+}
+
+async function startServer(): Promise<void> {
+  const app = express();
+  const httpServer = http.createServer(app);
+  app.set('trust proxy', 1);
+  app.use(express.json({ limit: '15mb' }));
+
+  // Public bootstrap for Client Exchange page (no admin info exposed)
+  app.get('/api/client/bootstrap', (_req, res) => {
+    const enabledSports = new Set(db.gameApis.filter((g) => g.enabled).map((g) => g.sport));
+    res.json({
+      siteName: db.siteName,
+      newsTicker: db.newsTicker,
+      supportPhone: db.supportPhone || '',
+      supportWhatsapp: db.supportWhatsapp || '',
+      apkDownloadUrl: db.apkDownloadUrl || '',
+      sports: db.gameApis.map((g) => ({
+        sport: g.sport,
+        label: g.label,
+        enabled: g.enabled,
+        apiConnected: g.lastStatus === 'connected',
+      })),
+      matches: db.matches.filter((m) => enabledSports.has(m.sport)),
+      casinoGames: db.casinoGames.filter((c) => c.enabled),
+    });
+  });
+
+  // Super Duper Master claim status (used only on Admin Portal)
+  app.get('/api/auth/sdm-status', (_req, res) => {
+    res.json({
+      sdmClaimed: db.sdmClaimed,
+      envOverrideActive: false,
+      suggestedUsername: 'sdmwinzilla',
+    });
+  });
+
+  // One-time atomic Admin / Super Duper Master claim
+  app.post('/api/auth/claim-sdm', (req, res) => {
+    if (db.sdmClaimed) {
+      res.status(409).json({ error: 'Admin account is already configured. Please sign in.' });
+      return;
+    }
+    const username = String(req.body?.username || 'sdmwinzilla').trim().toLowerCase();
+    const displayName = String(req.body?.displayName || 'Winzilla Admin (SDM)').trim();
+    const password = String(req.body?.password || '');
+    if (username.length < 3 || password.length < 6) {
+      res.status(400).json({ error: 'Username (min 3 chars) and password (min 6 chars) are required.' });
+      return;
+    }
+    const sdm = db.accounts.find((a) => a.role === 'SDM');
+    if (!sdm) {
+      res.status(500).json({ error: 'Root Admin record missing.' });
+      return;
+    }
+    sdm.username = username;
+    sdm.displayName = displayName;
+    sdm.passwordHash = hashPassword(password);
+    db.sdmClaimed = true;
+    db.history.unshift({
+      id: `hist-${Date.now()}`,
+      accountId: sdm.id,
+      username: sdm.username,
+      action: 'SDM_CLAIMED',
+      detail: 'Admin (Super Duper Master) root account activated',
+      ip: req.ip || '127.0.0.1',
+      createdAt: new Date().toISOString(),
+    });
+    saveDatabase();
+    const expAt = Date.now() + getAccountSessionExpiryMs(sdm);
+    const token = signToken({
+      sub: sdm.id,
+      username: sdm.username,
+      role: sdm.role,
+      sv: sdm.sessionVersion ?? 1,
+      exp: expAt,
+    });
+    res.json({ token, account: toPublicAccount(sdm), expiresAt: expAt });
+  });
+
+  // Login for Client, Admin, Master, or Dashboard Desk (supports Google Authenticator 2FA)
+  app.post('/api/auth/login', (req, res) => {
+    const username = String(req.body?.username || '').trim().toLowerCase();
+    const password = String(req.body?.password || '');
+    const portal = String(req.body?.portal || 'any');
+    const totpCode = String(req.body?.totpCode || '').trim();
+
+    if (!username || !password) {
+      res.status(400).json({ error: 'Username and password are required.' });
+      return;
+    }
+
+    const account = db.accounts.find((a) => a.username.toLowerCase() === username);
+    if (!account) {
+      res.status(401).json({ error: 'Invalid credentials.' });
+      return;
+    }
+
+    const envPasscode = process.env.ADMIN_PASSCODE?.trim();
+    let valid = false;
+    if (account.passwordHash) {
+      valid = verifyPassword(password, account.passwordHash);
+    } else if (account.role === 'SDM' && envPasscode) {
+      const a = Buffer.from(password);
+      const b = Buffer.from(envPasscode);
+      valid = a.length === b.length && crypto.timingSafeEqual(a, b);
+    }
+
+    if (!valid) {
+      res.status(401).json({ error: 'Invalid credentials.' });
+      return;
+    }
+
+    if (portal === 'sdm' && account.role !== 'SDM') {
+      res.status(403).json({ error: 'Only Super Duper Master (SDM) ID can login on /sdm.' });
+      return;
+    }
+
+    if (portal === 'master' && !['SM', 'M', 'BR'].includes(account.role)) {
+      res.status(403).json({ error: 'Only Master (SM / M / BR) ID can login on /master.' });
+      return;
+    }
+
+    if (portal === 'dashboard' && account.role !== 'DASHBOARD') {
+      res.status(403).json({ error: 'Only Dashboard or Multi-Login ID can login on /dashboard.' });
+      return;
+    }
+
+    if (portal === 'admin' && account.role === 'CLIENT') {
+      res.status(403).json({ error: 'Client accounts cannot access Admin Portal.' });
+      return;
+    }
+
+    // Prevent Admin/Master/Dashboard logins from signing into the Client exchange directly
+    if (portal === 'client' && account.role !== 'CLIENT') {
+      res.status(403).json({ error: 'Please use a Player / Client ID on this site.' });
+      return;
+    }
+
+    const lockState = isAccountEffectivelyLocked(account);
+    if (lockState.userLocked) {
+      res.status(403).json({ error: 'Account is locked. Please contact support.' });
+      return;
+    }
+
+    if (account.twoFactorSecret) {
+      if (!totpCode) {
+        const challengeToken = signChallengeToken({
+          sub: account.id,
+          purpose: '2fa_challenge',
+          portal,
+          sv: account.sessionVersion ?? 1,
+          exp: Date.now() + 5 * 60 * 1000,
+        });
+        res.json({
+          requires2fa: true,
+          challengeToken,
+          username: account.username,
+          role: account.role,
+        });
+        return;
+      }
+      if (!verifyTotpCode(account.twoFactorSecret, totpCode)) {
+        res.status(401).json({ error: 'Invalid Google Authenticator 6-digit code.' });
+        return;
+      }
+    }
+
+    db.history.unshift({
+      id: `hist-${Date.now()}`,
+      accountId: account.id,
+      username: account.username,
+      action: 'LOGIN',
+      detail: `Signed into ${portal === 'admin' ? 'Admin Portal' : 'Client Exchange'} (${account.role}${account.isMultiLogin ? ' Multi-Login' : ''})`,
+      ip: req.ip || '127.0.0.1',
+      createdAt: new Date().toISOString(),
+    });
+    saveDatabase();
+
+    const expAt = Date.now() + getAccountSessionExpiryMs(account);
+    const token = signToken({
+      sub: account.id,
+      username: account.username,
+      role: account.role,
+      sv: account.sessionVersion ?? 1,
+      exp: expAt,
+    });
+    res.json({ token, account: toPublicAccount(account), expiresAt: expAt });
+  });
+
+  // Step 2: Verify Google Authenticator OTP during login
+  app.post('/api/auth/verify-2fa-login', (req, res) => {
+    const challengeToken = String(req.body?.challengeToken || '').trim();
+    const totpCode = String(req.body?.totpCode || '').trim();
+    const challenge = verifyChallengeToken(challengeToken);
+    if (!challenge) {
+      res.status(401).json({ error: '2FA challenge expired or invalid. Please login again.' });
+      return;
+    }
+    const account = db.accounts.find((a) => a.id === challenge.sub);
+    if (!account || !account.twoFactorSecret) {
+      res.status(401).json({ error: 'Account or Google Authenticator setup not found.' });
+      return;
+    }
+    if ((account.sessionVersion ?? 1) !== challenge.sv) {
+      res.status(401).json({ error: 'Session invalidated. Please login again.' });
+      return;
+    }
+    if (isAccountEffectivelyLocked(account).userLocked) {
+      res.status(403).json({ error: 'Account is locked. Please contact support.' });
+      return;
+    }
+    if (!verifyTotpCode(account.twoFactorSecret, totpCode)) {
+      res.status(401).json({ error: 'Invalid Google Authenticator 6-digit code. Please check your app clock & try again.' });
+      return;
+    }
+
+    if (challenge.portal === 'sdm' && account.role !== 'SDM') {
+      res.status(403).json({ error: 'Only Super Duper Master (SDM) ID can login on /sdm.' });
+      return;
+    }
+    if (challenge.portal === 'master' && !['SM', 'M', 'BR'].includes(account.role)) {
+      res.status(403).json({ error: 'Only Master (SM / M / BR) ID can login on /master.' });
+      return;
+    }
+    if (challenge.portal === 'dashboard' && account.role !== 'DASHBOARD') {
+      res.status(403).json({ error: 'Only Dashboard or Multi-Login ID can login on /dashboard.' });
+      return;
+    }
+    if (challenge.portal === 'admin' && account.role === 'CLIENT') {
+      res.status(403).json({ error: 'Client accounts cannot access Admin Portal.' });
+      return;
+    }
+    if (challenge.portal === 'client' && account.role !== 'CLIENT') {
+      res.status(403).json({ error: 'Please use a Player / Client ID on this site.' });
+      return;
+    }
+
+    db.history.unshift({
+      id: `hist-${Date.now()}`,
+      accountId: account.id,
+      username: account.username,
+      action: 'LOGIN_2FA',
+      detail: `Signed into ${challenge.portal === 'client' ? 'Client Exchange' : `${challenge.portal.toUpperCase()} Portal`} with Google Authenticator (${account.role})`,
+      ip: req.ip || '127.0.0.1',
+      createdAt: new Date().toISOString(),
+    });
+    saveDatabase();
+
+    const expAt = Date.now() + getAccountSessionExpiryMs(account);
+    const token = signToken({
+      sub: account.id,
+      username: account.username,
+      role: account.role,
+      sv: account.sessionVersion ?? 1,
+      exp: expAt,
+    });
+    res.json({ token, account: toPublicAccount(account), expiresAt: expAt });
+  });
+
+  // Forgot SDM Password Recovery (via hashed SDM Recovery Key or server SDM_RECOVERY_KEY / ADMIN_PASSCODE)
+  app.post('/api/auth/sdm-forgot-reset', (req, res) => {
+    const username = String(req.body?.username || '').trim().toLowerCase();
+    const recoveryKey = String(req.body?.recoveryKey || '').trim();
+    const newPassword = String(req.body?.newPassword || '');
+
+    const sdm = db.accounts.find(
+      (a) => a.role === 'SDM' && (!username || a.username.toLowerCase() === username)
+    );
+    if (!sdm) {
+      res.status(404).json({ error: 'Matching Super Duper Master (SDM) username not found.' });
+      return;
+    }
+    if (!recoveryKey) {
+      res.status(400).json({ error: 'SDM Recovery Key is required.' });
+      return;
+    }
+    const pwErr = validateStrongPassword(newPassword);
+    if (pwErr) {
+      res.status(400).json({ error: pwErr });
+      return;
+    }
+
+    const envRecovery = process.env.SDM_RECOVERY_KEY?.trim() || process.env.ADMIN_PASSCODE?.trim();
+    const matchesDbKey = db.sdmRecoveryHash ? verifyPassword(recoveryKey, db.sdmRecoveryHash) : false;
+    let matchesEnvKey = false;
+    if (envRecovery) {
+      const a = Buffer.from(recoveryKey);
+      const b = Buffer.from(envRecovery);
+      matchesEnvKey = a.length === b.length && crypto.timingSafeEqual(a, b);
+    }
+
+    if (!matchesDbKey && !matchesEnvKey) {
+      res.status(401).json({
+        error:
+          'Invalid SDM Recovery Key. If you never generated one, run "npm run reset-sdm -- YourNewStrong@2026" on your server.',
+      });
+      return;
+    }
+
+    sdm.passwordHash = hashPassword(newPassword);
+    sdm.sessionVersion = (sdm.sessionVersion ?? 1) + 1;
+    sdm.userLocked = false;
+    db.history.unshift({
+      id: `hist-${Date.now()}`,
+      accountId: sdm.id,
+      username: sdm.username,
+      action: 'SDM_FORGOT_PASSWORD_RESET',
+      detail: `SDM password recovered & reset via Recovery Key (active sessions invalidated)`,
+      ip: req.ip || '127.0.0.1',
+      createdAt: new Date().toISOString(),
+    });
+    saveDatabase();
+    res.json({ ok: true, username: sdm.username });
+  });
+
+  // One-click Demo User login for Client Exchange
+  app.post('/api/client/auth/demo-login', (req, res) => {
+    let demoAcc = db.accounts.find((a) => a.username.toLowerCase() === 'demouser' && a.role === 'CLIENT');
+
+    if (!demoAcc) {
+      const targetBranch =
+        db.accounts.find(
+          (a) =>
+            a.role !== 'SDM' &&
+            a.role !== 'CLIENT' &&
+            a.role !== 'DASHBOARD' &&
+            a.bucketStatus === 'OPEN' &&
+            !isAccountEffectivelyLocked(a).userLocked
+        ) ||
+        db.accounts.find(
+          (a) => a.role !== 'SDM' && a.role !== 'CLIENT' && a.role !== 'DASHBOARD' && !isAccountEffectivelyLocked(a).userLocked
+        ) ||
+        db.accounts.find((a) => a.role !== 'SDM' && a.role !== 'CLIENT' && a.role !== 'DASHBOARD') ||
+        db.accounts.find((a) => a.role === 'SDM');
+
+      if (!targetBranch) {
+        res.status(400).json({ error: 'No active admin or master available for demo session.' });
+        return;
+      }
+
+      demoAcc = {
+        id: `acc-demo-${Date.now()}`,
+        username: 'demouser',
+        displayName: 'Demo User',
+        role: 'CLIENT',
+        parentId: targetBranch.id,
+        branchName: targetBranch.branchName,
+        branchCode: targetBranch.branchCode,
+        bucketStatus: 'CLOSED',
+        chips: 0,
+        creditLimit: 0,
+        exposure: 0,
+        uplinkPL: 0,
+        myPL: 0,
+        settlementBalance: 0,
+        bonusRedeemed: 0,
+        affComm: 0,
+        commissionPct: 0,
+        partnershipPct: 0,
+        betLocked: false,
+        userLocked: false,
+        enabledSports: [...targetBranch.enabledSports],
+        notes: '1-Click Demo Player Account',
+        createdAt: new Date().toISOString(),
+        passwordHash: hashPassword('Demo@12345'),
+      };
+      db.accounts.push(demoAcc);
+    }
+
+    const lockState = isAccountEffectivelyLocked(demoAcc);
+    if (lockState.userLocked) {
+      res.status(403).json({ error: 'Demo account is temporarily locked.' });
+      return;
+    }
+
+    db.history.unshift({
+      id: `hist-${Date.now()}`,
+      accountId: demoAcc.id,
+      username: demoAcc.username,
+      action: 'LOGIN',
+      detail: 'Signed into Client Exchange via Demo Login',
+      ip: req.ip || '127.0.0.1',
+      createdAt: new Date().toISOString(),
+    });
+    saveDatabase();
+
+    const token = signToken({
+      sub: demoAcc.id,
+      username: demoAcc.username,
+      role: demoAcc.role,
+      exp: Date.now() + 1000 * 60 * 60 * 12,
+    });
+    res.json({ token, account: toPublicAccount(demoAcc) });
+  });
+
+  // In-memory OTP store for Client WhatsApp / SMS Sign Up verification
+  const pendingSignupOtps = new Map<
+    string,
+    { code: string; channel: 'WHATSAPP' | 'SMS'; expiresAt: number }
+  >();
+
+  // Send OTP for Client Sign Up (WhatsApp / SMS)
+  app.post('/api/client/auth/send-otp', async (req, res) => {
+    const countryCode = String(req.body?.countryCode || '+91').trim();
+    const rawPhone = String(req.body?.phone || '').replace(/\D/g, '');
+    const channel: 'WHATSAPP' | 'SMS' = req.body?.channel === 'SMS' ? 'SMS' : 'WHATSAPP';
+
+    if (rawPhone.length < 8 || rawPhone.length > 15) {
+      res.status(400).json({ error: 'Please enter a valid mobile number (8-15 digits).' });
+      return;
+    }
+
+    const fullPhone = `${countryCode}${rawPhone}`;
+    const code = String(Math.floor(100000 + Math.random() * 900000));
+    pendingSignupOtps.set(fullPhone, {
+      code,
+      channel,
+      expiresAt: Date.now() + 10 * 60 * 1000,
+    });
+
+    // Optional external WhatsApp/SMS webhook forwarding when configured
+    const webhookUrl = process.env.OTP_WEBHOOK_URL;
+    if (webhookUrl) {
+      try {
+        await fetch(webhookUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ phone: fullPhone, channel, code }),
+        });
+      } catch {
+        // Fallback response handled below
+      }
+    }
+
+    res.json({
+      ok: true,
+      channel,
+      phone: fullPhone,
+      verificationCode: webhookUrl ? undefined : code,
+      message: `OTP sent via ${channel === 'WHATSAPP' ? 'WhatsApp' : 'SMS'} to ${fullPhone}.`,
+    });
+  });
+
+  // Client self-signup with Open Bucket / Closed Bucket automatic branch routing
+  app.post('/api/client/auth/signup', (req, res) => {
+    const username = String(req.body?.username || '').trim().toLowerCase();
+    const displayName = String(req.body?.displayName || username).trim();
+    const password = String(req.body?.password || '');
+    const requestedBranchCode = String(req.body?.branchCode || req.body?.campaignCode || '')
+      .trim()
+      .toUpperCase();
+    const countryCode = String(req.body?.countryCode || '+91').trim();
+    const rawPhone = String(req.body?.phone || '').replace(/\D/g, '');
+    const otpChannel: 'WHATSAPP' | 'SMS' = req.body?.otpChannel === 'SMS' ? 'SMS' : 'WHATSAPP';
+    const otpCode = String(req.body?.otpCode || '').trim();
+
+    if (!/^[a-z0-9_]{3,24}$/.test(username)) {
+      res.status(400).json({ error: 'Username must be 3-24 lowercase letters, numbers, or underscores.' });
+      return;
+    }
+    if (password.length < 6) {
+      res.status(400).json({ error: 'Password must be at least 6 characters.' });
+      return;
+    }
+    if (rawPhone) {
+      if (rawPhone.length < 8 || rawPhone.length > 15) {
+        res.status(400).json({ error: 'Please enter a valid mobile number.' });
+        return;
+      }
+      const fullPhone = `${countryCode}${rawPhone}`;
+      const record = pendingSignupOtps.get(fullPhone);
+      if (!record || record.expiresAt < Date.now() || record.code !== otpCode) {
+        res.status(400).json({ error: 'Invalid or expired OTP. Please click Send OTP and enter the 6-digit code.' });
+        return;
+      }
+      pendingSignupOtps.delete(fullPhone);
+    } else {
+      res.status(400).json({ error: 'Please enter your mobile number and verify OTP.' });
+      return;
+    }
+    if (db.accounts.some((a) => a.username.toLowerCase() === username)) {
+      res.status(409).json({ error: 'Username already exists.' });
+      return;
+    }
+
+    const openBranches = db.accounts.filter(
+      (a) =>
+        a.role !== 'SDM' &&
+        a.role !== 'CLIENT' &&
+        a.role !== 'DASHBOARD' &&
+        a.bucketStatus === 'OPEN' &&
+        !isAccountEffectivelyLocked(a).userLocked
+    );
+
+    let targetBranch: StoredAccount | undefined;
+    if (requestedBranchCode) {
+      const candidate = db.accounts.find(
+        (a) =>
+          a.role !== 'SDM' &&
+          a.role !== 'CLIENT' &&
+          a.role !== 'DASHBOARD' &&
+          a.branchCode.toUpperCase() === requestedBranchCode
+      );
+      if (!candidate) {
+        res.status(400).json({ error: 'Invalid referral/branch code.' });
+        return;
+      }
+      if (candidate.bucketStatus !== 'OPEN') {
+        res.status(403).json({
+          error: 'Selected master/branch is currently in Closed Bucket. Leave referral code blank for automatic assignment.',
+        });
+        return;
+      }
+      targetBranch = candidate;
+    } else if (openBranches.length > 0) {
+      targetBranch = openBranches[db.openBucketCursor % openBranches.length];
+      db.openBucketCursor += 1;
+    }
+
+    if (!targetBranch) {
+      res.status(403).json({ error: 'New registrations are currently paused (no Open Bucket master/branch active).' });
+      return;
+    }
+
+    const welcomeChips = 0;
+    const newClient: StoredAccount = {
+      id: `acc-cl-${Date.now()}`,
+      username,
+      displayName,
+      role: 'CLIENT',
+      signupType: 'SIGNUP',
+      parentId: targetBranch.id,
+      branchName: targetBranch.branchName,
+      branchCode: targetBranch.branchCode,
+      bucketStatus: 'CLOSED',
+      chips: welcomeChips,
+      creditLimit: 0,
+      exposure: 0,
+      uplinkPL: 0,
+      myPL: 0,
+      settlementBalance: 0,
+      bonusRedeemed: 0,
+      affComm: 0,
+      commissionPct: 0,
+      partnershipPct: 0,
+      betLocked: false,
+      userLocked: false,
+      enabledSports: [...targetBranch.enabledSports],
+      phone: `${countryCode}${rawPhone}`,
+      otpChannel,
+      createdAt: new Date().toISOString(),
+      passwordHash: hashPassword(password),
+    };
+
+    db.accounts.push(newClient);
+    db.history.unshift({
+      id: `hist-${Date.now()}`,
+      accountId: newClient.id,
+      username: newClient.username,
+      action: 'CLIENT_SIGNUP_OPEN_BUCKET',
+      detail: `New ID ${newClient.username} routed to Open Bucket branch ${targetBranch.branchName} (${targetBranch.branchCode})`,
+      ip: req.ip || '127.0.0.1',
+      createdAt: newClient.createdAt,
+    });
+    saveDatabase();
+
+    const token = signToken({
+      sub: newClient.id,
+      username: newClient.username,
+      role: newClient.role,
+      exp: Date.now() + 1000 * 60 * 60 * 12,
+    });
+    res.json({ token, account: toPublicAccount(newClient) });
+  });
+
+  // Client profile, bets, statements & deposit/withdraw requests
+  app.get('/api/client/me', requireAuth, (req: AuthedRequest, res) => {
+    const acc = db.accounts.find((a) => a.id === req.auth?.sub);
+    if (!acc) {
+      res.status(404).json({ error: 'Account not found.' });
+      return;
+    }
+    const owningMaster = acc.role === 'CLIENT' ? findClientOwningMaster(acc) : null;
+    const supportContact = {
+      phone: owningMaster?.supportPhone || db.supportPhone || '',
+      whatsappUrl: owningMaster?.supportWhatsapp || db.supportWhatsapp || '',
+    };
+    if (acc.mustChangePassword) {
+      res.json({
+        account: toPublicAccount(acc),
+        mustChangePasswordLocked: true,
+        bets: [],
+        ledger: [],
+        dwRequests: [],
+        branchPaymentDetails: null,
+        branchPaymentAccounts: [],
+        supportContact,
+      });
+      return;
+    }
+    const activePaymentAccounts = acc.role === 'CLIENT' ? resolveClientPaymentAccounts(acc) : [];
+    res.json({
+      account: toPublicAccount(acc),
+      bets: db.bets.filter((b) => b.userId === acc.id),
+      ledger: db.ledger.filter((l) => l.accountId === acc.id),
+      dwRequests: db.dwRequests.filter((r) => r.userId === acc.id),
+      branchPaymentDetails: activePaymentAccounts[0] || null,
+      branchPaymentAccounts: activePaymentAccounts,
+      supportContact,
+    });
+  });
+
+  // Client custom Quick-Stake Button Values persistence
+  app.post('/api/client/button-values', requireAuth, (req: AuthedRequest, res) => {
+    const acc = db.accounts.find((a) => a.id === req.auth?.sub);
+    if (!acc) {
+      res.status(404).json({ error: 'Account not found.' });
+      return;
+    }
+    if (!requirePasswordChangeComplete(acc, res)) return;
+    const raw = req.body?.buttonValues ?? req.body?.values;
+    if (!Array.isArray(raw) || raw.length < 4 || raw.length > 10) {
+      res.status(400).json({ error: 'Provide 4 to 10 quick stake values.' });
+      return;
+    }
+    const sanitized: number[] = [];
+    for (const item of raw) {
+      const val = Math.round(Number(item));
+      if (!Number.isFinite(val) || val < 50 || val > 10_000_000) {
+        res.status(400).json({ error: 'Each stake button value must be between 50 and 10,000,000.' });
+        return;
+      }
+      sanitized.push(val);
+    }
+    acc.buttonValues = sanitized;
+    saveDatabase();
+    res.json({ ok: true, buttonValues: sanitized, account: toPublicAccount(acc) });
+  });
+
+  // Client Saved Withdraw Bank Accounts (IMPS/NEFT)
+  app.post('/api/client/withdraw-accounts', requireAuth, (req: AuthedRequest, res) => {
+    const acc = db.accounts.find((a) => a.id === req.auth?.sub);
+    if (!acc) {
+      res.status(404).json({ error: 'Account not found.' });
+      return;
+    }
+    if (acc.role !== 'CLIENT') {
+      res.status(403).json({ error: 'Only client accounts can save payout bank accounts.' });
+      return;
+    }
+    if (!requirePasswordChangeComplete(acc, res)) return;
+    const check = sanitizeClientWithdrawBankInput(req.body);
+    if (!check.ok) {
+      res.status(400).json({ error: check.error });
+      return;
+    }
+    const savedAccount = upsertClientWithdrawBankAccount(acc, check.data);
+    saveDatabase();
+    res.json({
+      ok: true,
+      savedAccount,
+      savedWithdrawAccounts: acc.savedWithdrawAccounts || [],
+      account: toPublicAccount(acc),
+    });
+  });
+
+  app.delete('/api/client/withdraw-accounts/:bankId', requireAuth, (req: AuthedRequest, res) => {
+    const acc = db.accounts.find((a) => a.id === req.auth?.sub);
+    if (!acc) {
+      res.status(404).json({ error: 'Account not found.' });
+      return;
+    }
+    if (acc.role !== 'CLIENT') {
+      res.status(403).json({ error: 'Only client accounts can remove payout bank accounts.' });
+      return;
+    }
+    if (!requirePasswordChangeComplete(acc, res)) return;
+    const bankId = String(req.params.bankId || '').trim();
+    const prev = Array.isArray(acc.savedWithdrawAccounts) ? acc.savedWithdrawAccounts : [];
+    const next = prev.filter((item) => item.id !== bankId);
+    if (next.length === prev.length) {
+      res.status(404).json({ error: 'Saved bank account not found.' });
+      return;
+    }
+    acc.savedWithdrawAccounts = next;
+    saveDatabase();
+    res.json({
+      ok: true,
+      savedWithdrawAccounts: next,
+      account: toPublicAccount(acc),
+    });
+  });
+
+  // Client Deposit & Withdraw request submission
+  app.post('/api/client/dw-request', requireAuth, (req: AuthedRequest, res) => {
+    const acc = db.accounts.find((a) => a.id === req.auth?.sub);
+    if (!acc) {
+      res.status(404).json({ error: 'Account not found.' });
+      return;
+    }
+    if (!requirePasswordChangeComplete(acc, res)) return;
+    const type = req.body?.type === 'WITHDRAW' ? 'WITHDRAW' : 'DEPOSIT';
+    const amount = Number(req.body?.amount);
+    const method = ['UPI', 'BANK', 'CASH'].includes(req.body?.method)
+      ? (req.body.method as 'UPI' | 'BANK' | 'CASH')
+      : 'UPI';
+    let reference = String(req.body?.reference || '').trim();
+    const rawSlip = typeof req.body?.slipImage === 'string' ? req.body.slipImage.trim() : '';
+    const requestedPaymentAccountId = String(req.body?.paymentAccountId || '').trim();
+
+    const activeAccounts = resolveClientPaymentAccounts(acc);
+    const selectedPaymentAccount =
+      (requestedPaymentAccountId
+        ? activeAccounts.find((pa) => pa.id === requestedPaymentAccountId)
+        : undefined) || activeAccounts[0];
+
+    if (!Number.isFinite(amount) || amount <= 0) {
+      res.status(400).json({ error: 'Enter a valid positive amount.' });
+      return;
+    }
+    if (type === 'DEPOSIT') {
+      const minLimit =
+        selectedPaymentAccount?.minAmount && selectedPaymentAccount.minAmount > 0
+          ? selectedPaymentAccount.minAmount
+          : 100;
+      const maxLimit =
+        selectedPaymentAccount?.maxAmount && selectedPaymentAccount.maxAmount > 0
+          ? selectedPaymentAccount.maxAmount
+          : 0;
+      if (amount < minLimit) {
+        res.status(400).json({ error: `Minimum Deposit amount is ${minLimit.toLocaleString()}.` });
+        return;
+      }
+      if (maxLimit > 0 && amount > maxLimit) {
+        res.status(400).json({ error: `Maximum Deposit amount is ${maxLimit.toLocaleString()}.` });
+        return;
+      }
+    } else if (amount < 100) {
+      res.status(400).json({ error: 'Minimum Withdraw amount is 100.' });
+      return;
+    } else if (amount > acc.chips) {
+      res.status(400).json({ error: 'Withdraw amount exceeds available chip balance.' });
+      return;
+    }
+
+    if (rawSlip) {
+      if (!rawSlip.startsWith('data:image/')) {
+        res.status(400).json({ error: 'Deposit slip must be a valid image file.' });
+        return;
+      }
+      if (rawSlip.length > 2_000_000) {
+        res.status(400).json({ error: 'Deposit slip image is too large (max ~1.5MB).' });
+        return;
+      }
+    }
+
+    let formattedBankAccountDetails = '';
+    let resolvedBankAccountRecord: ClientWithdrawBankAccount | null = null;
+
+    if (type === 'WITHDRAW' && method === 'BANK') {
+      const requestedBankId = String(req.body?.bankAccountId || '').trim();
+      const savedList = Array.isArray(acc.savedWithdrawAccounts) ? acc.savedWithdrawAccounts : [];
+      if (requestedBankId) {
+        const matched = savedList.find((item) => item.id === requestedBankId);
+        if (!matched) {
+          res.status(400).json({ error: 'Selected saved bank account was not found.' });
+          return;
+        }
+        resolvedBankAccountRecord = matched;
+      } else {
+        const check = sanitizeClientWithdrawBankInput(req.body);
+        if (!check.ok) {
+          res.status(400).json({ error: check.error });
+          return;
+        }
+        const shouldSave = req.body?.saveAccount !== false;
+        if (shouldSave) {
+          resolvedBankAccountRecord = upsertClientWithdrawBankAccount(acc, check.data);
+        } else {
+          resolvedBankAccountRecord = {
+            id: `temp-${Date.now()}`,
+            ...check.data,
+            createdAt: new Date().toISOString(),
+          };
+        }
+      }
+      reference = `${resolvedBankAccountRecord.accountNumber} (${resolvedBankAccountRecord.bankName})`;
+      formattedBankAccountDetails = `A/C: ${resolvedBankAccountRecord.accountNumber}\nIFSC: ${resolvedBankAccountRecord.ifscCode}\nName: ${resolvedBankAccountRecord.accountHolder}\nBank: ${resolvedBankAccountRecord.bankName}`;
+    } else if (!reference) {
+      res.status(400).json({
+        error: type === 'DEPOSIT' ? 'Please enter UTR / Transaction Reference.' : 'Please enter UPI ID or Cash counter note.',
+      });
+      return;
+    }
+
+    const owningMaster = findClientOwningMaster(acc);
+    const connectedDash = owningMaster ? findConnectedDashboardsForMaster(owningMaster.id)[0] : undefined;
+    const rawAccountDetails = typeof req.body?.accountDetails === 'string' ? req.body.accountDetails.trim() : '';
+    const reqItem: DepositWithdrawRequest = {
+      id: `dw-${Date.now()}`,
+      userId: acc.id,
+      username: acc.username,
+      branchId: connectedDash?.id || acc.parentId || 'acc-sdm-root',
+      branchName: connectedDash?.branchName || acc.branchName,
+      type,
+      amount,
+      method,
+      reference,
+      ...(type === 'WITHDRAW'
+        ? { accountDetails: formattedBankAccountDetails || rawAccountDetails || reference }
+        : {}),
+      sourceMode: 'CLIENT',
+      addedBy: acc.username,
+      ...(type === 'DEPOSIT' && rawSlip ? { slipImage: rawSlip } : {}),
+      ...(type === 'DEPOSIT' && selectedPaymentAccount?.id ? { paymentAccountId: selectedPaymentAccount.id } : {}),
+      status: 'PENDING',
+      createdAt: new Date().toISOString(),
+    };
+
+    db.dwRequests.unshift(reqItem);
+    db.history.unshift({
+      id: `hist-${Date.now()}`,
+      accountId: acc.id,
+      username: acc.username,
+      action: `${type}_REQUEST`,
+      detail: `${type} request of ${amount} via ${method} (${reference})${rawSlip ? ' · Slip attached' : ''}`,
+      ip: req.ip || '127.0.0.1',
+      createdAt: reqItem.createdAt,
+    });
+    saveDatabase();
+    res.json({
+      request: reqItem,
+      dwRequests: db.dwRequests.filter((r) => r.userId === acc.id),
+      savedWithdrawAccounts: acc.savedWithdrawAccounts || [],
+      account: toPublicAccount(acc),
+    });
+  });
+
+  // Client Sportsbook Bet placement
+  app.post('/api/client/bets', requireAuth, (req: AuthedRequest, res) => {
+    const acc = db.accounts.find((a) => a.id === req.auth?.sub);
+    if (!acc) {
+      res.status(404).json({ error: 'Account not found.' });
+      return;
+    }
+    if (!requirePasswordChangeComplete(acc, res)) return;
+    const lock = isAccountEffectivelyLocked(acc);
+    if (lock.userLocked || lock.betLocked) {
+      res.status(403).json({ error: 'Betting is currently locked on your account.' });
+      return;
+    }
+
+    const matchId = String(req.body?.matchId || '');
+    const runnerName = String(req.body?.runnerName || '');
+    const side = req.body?.side === 'LAY' ? 'LAY' : 'BACK';
+    const marketType = req.body?.marketType === 'BM' ? 'BM' : req.body?.marketType === 'FANCY' ? 'FANCY' : 'MO';
+    const odds = Number(req.body?.odds);
+    const stake = Number(req.body?.stake);
+
+    if (!matchId || !runnerName || !Number.isFinite(odds) || odds <= 1 || !Number.isFinite(stake) || stake < 100) {
+      res.status(400).json({ error: 'Valid match, runner, odds (>1.01), and minimum stake (100) required.' });
+      return;
+    }
+
+    const match = db.matches.find((m) => m.id === matchId);
+    if (!match || match.betLocked) {
+      res.status(400).json({ error: 'Market is suspended or locked.' });
+      return;
+    }
+
+    if (!acc.enabledSports.includes(match.sport)) {
+      res.status(403).json({ error: `This game is not enabled on your ID.` });
+      return;
+    }
+
+    const potentialProfit = side === 'BACK' ? Math.round((odds - 1) * stake * 100) / 100 : stake;
+    const liability = side === 'BACK' ? stake : Math.round((odds - 1) * stake * 100) / 100;
+
+    if (liability > acc.chips) {
+      res.status(400).json({ error: 'Insufficient chip balance for required exposure.' });
+      return;
+    }
+
+    acc.chips = Math.round((acc.chips - liability) * 100) / 100;
+    acc.exposure = Math.round((acc.exposure + liability) * 100) / 100;
+
+    const bet: BetRecord = {
+      id: `bet-${Date.now()}`,
+      userId: acc.id,
+      username: acc.username,
+      branchName: acc.branchName,
+      sport: match.sport,
+      matchId: match.id,
+      matchTitle: match.title,
+      marketType,
+      runnerName,
+      side,
+      odds,
+      stake,
+      potentialProfit,
+      liability,
+      status: 'MATCHED',
+      pnl: 0,
+      placedAt: new Date().toISOString(),
+    };
+
+    db.bets.unshift(bet);
+    db.ledger.unshift({
+      id: `led-${Date.now()}`,
+      accountId: acc.id,
+      username: acc.username,
+      type: 'BET_PLACED',
+      credit: 0,
+      debit: liability,
+      balanceAfter: acc.chips,
+      remark: `${side} ${stake} @ ${odds} on ${runnerName} (${match.title})`,
+      counterparty: 'EXCHANGE_ESCROW',
+      createdAt: bet.placedAt,
+    });
+    saveDatabase();
+
+    res.json({
+      bet,
+      account: toPublicAccount(acc),
+      bets: db.bets.filter((b) => b.userId === acc.id),
+      ledger: db.ledger.filter((l) => l.accountId === acc.id),
+    });
+  });
+
+  // Client Instant Bet Cash Out (Hedge / Close open MATCHED sports bet at current market odds)
+  app.post('/api/client/bets/:id/cashout', requireAuth, (req: AuthedRequest, res) => {
+    const acc = db.accounts.find((a) => a.id === req.auth?.sub);
+    if (!acc) {
+      res.status(404).json({ error: 'Account not found.' });
+      return;
+    }
+    if (!requirePasswordChangeComplete(acc, res)) return;
+    const lock = isAccountEffectivelyLocked(acc);
+    if (lock.userLocked || lock.betLocked) {
+      res.status(403).json({ error: 'Betting is currently locked on your account.' });
+      return;
+    }
+
+    const bet = db.bets.find((b) => b.id === req.params.id && b.userId === acc.id);
+    if (!bet || bet.status !== 'MATCHED') {
+      res.status(400).json({ error: 'Open matched bet not found.' });
+      return;
+    }
+    if (bet.marketType === 'FANCY' || bet.marketType === 'CASINO') {
+      res.status(400).json({ error: 'Cash Out is available on Match Odds & Bookmaker bets.' });
+      return;
+    }
+
+    const match = db.matches.find((m) => m.id === bet.matchId);
+    const sourceRunners = bet.marketType === 'BM' && match?.bmRunners ? match.bmRunners : match?.runners;
+    const runner = sourceRunners?.find((r) => r.name === bet.runnerName);
+    const liveLay = runner ? Math.max(1.02, runner.layPrice) : bet.odds;
+    const liveBack = runner ? Math.max(1.02, runner.backPrice) : bet.odds;
+
+    let rawPnl = 0;
+    if (bet.side === 'BACK') {
+      rawPnl = (bet.odds / liveLay - 1) * bet.stake;
+    } else {
+      rawPnl = (1 - bet.odds / liveBack) * bet.stake;
+    }
+    // Clamp cleanly between -liability and potentialProfit
+    const cashoutPnl = Math.max(
+      -bet.liability,
+      Math.min(bet.potentialProfit, Math.round(rawPnl * 100) / 100)
+    );
+    const payout = Math.max(0, Math.round((bet.liability + cashoutPnl) * 100) / 100);
+
+    acc.exposure = Math.max(0, Math.round((acc.exposure - bet.liability) * 100) / 100);
+    acc.chips = Math.round((acc.chips + payout) * 100) / 100;
+    acc.myPL = Math.round((acc.myPL + cashoutPnl) * 100) / 100;
+    acc.settlementBalance = Math.round((acc.settlementBalance + cashoutPnl) * 100) / 100;
+    applyUplinePLFlow(acc, cashoutPnl);
+
+    bet.status = cashoutPnl >= 0 ? 'SETTLED_WON' : 'SETTLED_LOST';
+    bet.pnl = cashoutPnl;
+
+    const now = new Date().toISOString();
+    db.ledger.unshift({
+      id: `led-${Date.now()}`,
+      accountId: acc.id,
+      username: acc.username,
+      type: 'BET_SETTLED',
+      credit: payout,
+      debit: 0,
+      balanceAfter: acc.chips,
+      remark: `Cash Out (${cashoutPnl >= 0 ? `+${cashoutPnl}` : cashoutPnl}): ${bet.runnerName} (${bet.matchTitle})`,
+      counterparty: 'EXCHANGE_CASHOUT',
+      createdAt: now,
+    });
+    saveDatabase();
+
+    res.json({
+      bet,
+      cashoutPnl,
+      account: toPublicAccount(acc),
+      bets: db.bets.filter((b) => b.userId === acc.id),
+      ledger: db.ledger.filter((l) => l.accountId === acc.id),
+    });
+  });
+
+  // Instant Real-Chip Casino Game Play (Profit -> Client ID; House outcome -> Upline)
+  app.post('/api/client/casino/play', requireAuth, (req: AuthedRequest, res) => {
+    const acc = db.accounts.find((a) => a.id === req.auth?.sub);
+    if (!acc) {
+      res.status(404).json({ error: 'Account not found.' });
+      return;
+    }
+    if (!requirePasswordChangeComplete(acc, res)) return;
+    const lock = isAccountEffectivelyLocked(acc);
+    if (lock.userLocked || lock.betLocked) {
+      res.status(403).json({ error: 'Betting is locked on your account.' });
+      return;
+    }
+    if (!acc.enabledSports.includes('casino')) {
+      res.status(403).json({ error: 'Casino is not enabled on your branch.' });
+      return;
+    }
+
+    const gameId = String(req.body?.gameId || '');
+    const selectedOption = String(req.body?.optionLabel || '');
+    const stake = Number(req.body?.stake);
+
+    const game = db.casinoGames.find((g) => g.id === gameId && g.enabled);
+    if (!game) {
+      res.status(404).json({ error: 'Casino game not available.' });
+      return;
+    }
+    const picked = game.options.find((o) => o.label === selectedOption);
+    if (!picked) {
+      res.status(400).json({ error: 'Invalid bet option.' });
+      return;
+    }
+    if (!Number.isFinite(stake) || stake < game.minBet || stake > game.maxBet) {
+      res.status(400).json({ error: `Stake must be between ${game.minBet} and ${game.maxBet}.` });
+      return;
+    }
+    if (stake > acc.chips) {
+      res.status(400).json({ error: 'Insufficient chip balance.' });
+      return;
+    }
+
+    // Cryptographically fair server draw weighted inversely by odds
+    const totalWeight = game.options.reduce((s, o) => s + 1 / o.odds, 0);
+    const roll = (crypto.randomInt(0, 100000) / 100000) * totalWeight;
+    let accW = 0;
+    let winningOption = game.options[0];
+    for (const opt of game.options) {
+      accW += 1 / opt.odds;
+      if (roll <= accW) {
+        winningOption = opt;
+        break;
+      }
+    }
+
+    const won = winningOption.label === picked.label;
+    const profit = won ? Math.round((picked.odds - 1) * stake * 100) / 100 : -stake;
+    const payout = won ? Math.round((stake + profit) * 100) / 100 : 0;
+
+    acc.chips = Math.round((acc.chips - stake + payout) * 100) / 100;
+    acc.myPL = Math.round((acc.myPL + profit) * 100) / 100;
+    acc.settlementBalance = Math.round((acc.settlementBalance + profit) * 100) / 100;
+
+    // Flow house outcome upline (Client profit -> Client ID, opposite -> Upline)
+    applyUplinePLFlow(acc, profit);
+
+    const now = new Date().toISOString();
+    const bet: BetRecord = {
+      id: `cbet-${Date.now()}`,
+      userId: acc.id,
+      username: acc.username,
+      branchName: acc.branchName,
+      sport: 'casino',
+      matchId: game.id,
+      matchTitle: game.title,
+      marketType: 'CASINO',
+      runnerName: `${picked.label} (Result: ${winningOption.label})`,
+      side: 'BACK',
+      odds: picked.odds,
+      stake,
+      potentialProfit: Math.round((picked.odds - 1) * stake * 100) / 100,
+      liability: stake,
+      status: won ? 'SETTLED_WON' : 'SETTLED_LOST',
+      pnl: profit,
+      placedAt: now,
+    };
+
+    db.bets.unshift(bet);
+    db.ledger.unshift({
+      id: `led-${Date.now()}`,
+      accountId: acc.id,
+      username: acc.username,
+      type: 'BET_SETTLED',
+      credit: won ? profit : 0,
+      debit: won ? 0 : stake,
+      balanceAfter: acc.chips,
+      remark: `${game.title}: Bet ${picked.label} · Winner ${winningOption.label} (${won ? `+${profit}` : `-${stake}`})`,
+      counterparty: 'WINZILLA_CASINO',
+      createdAt: now,
+    });
+    saveDatabase();
+
+    res.json({
+      won,
+      winningLabel: winningOption.label,
+      profit,
+      account: toPublicAccount(acc),
+      bets: db.bets.filter((b) => b.userId === acc.id),
+      ledger: db.ledger.filter((l) => l.accountId === acc.id),
+    });
+  });
+
+  // Admin, Master & Dashboard Overview
+  app.get('/api/admin/overview', requireAuth, requireAdminRole, (req: AuthedRequest, res) => {
+    const caller = db.accounts.find((a) => a.id === req.auth?.sub);
+    if (!caller) {
+      res.status(404).json({ error: 'Account not found.' });
+      return;
+    }
+    const siteSupport = {
+      supportPhone: db.supportPhone || '',
+      supportWhatsapp: db.supportWhatsapp || '',
+      apkDownloadUrl: db.apkDownloadUrl || '',
+    };
+    if (caller.mustChangePassword) {
+      res.json({
+        caller: toPublicAccount(caller),
+        mustChangePasswordLocked: true,
+        ownerMaster: toPublicAccount(caller),
+        uplineNodes: [],
+        defaultSessionExpiryMinutes: db.defaultSessionExpiryMinutes ?? 720,
+        hasSdmRecoveryKey: Boolean(db.sdmRecoveryHash),
+        sessionExpiresAt: req.auth?.exp,
+        newsTicker: db.newsTicker,
+        siteSupport,
+        accounts: [],
+        gameApis: [],
+        casinoGames: [],
+        matches: [],
+        bets: [],
+        ledger: [],
+        settlements: [],
+        dwRequests: [],
+        history: [],
+        plTrends30d: { branches: [], series: [] },
+        dbRevision,
+      });
+      return;
+    }
+    const ownerAccount = caller.role === 'DASHBOARD' ? resolveEffectiveOwnerAccount(caller) : caller;
+    const visibleIds =
+      caller.role === 'SDM'
+        ? new Set(db.accounts.map((a) => a.id))
+        : caller.role === 'DASHBOARD'
+        ? getDescendantIds(ownerAccount.id)
+        : getDescendantIds(caller.id);
+    if (caller.role === 'DASHBOARD') {
+      visibleIds.add(caller.id);
+      visibleIds.add(ownerAccount.id);
+    }
+
+    // Build upline ancestor chain nodes cleanly so Global Search 3D Upline Card can always display full path
+    const uplineAncestorIds = new Set<string>();
+    const addAncestors = (acc: StoredAccount) => {
+      let curr: StoredAccount | undefined = acc;
+      const seen = new Set<string>();
+      while (curr && curr.parentId && !seen.has(curr.id)) {
+        seen.add(curr.id);
+        const parent = db.accounts.find((a) => a.id === curr?.parentId);
+        if (!parent) break;
+        uplineAncestorIds.add(parent.id);
+        curr = parent;
+      }
+    };
+    addAncestors(ownerAccount);
+    if (caller.role === 'DASHBOARD') addAncestors(caller);
+
+    const visibleAccounts = db.accounts.filter((a) => visibleIds.has(a.id)).map(toPublicAccount);
+    const uplineNodes = db.accounts
+      .filter((a) => uplineAncestorIds.has(a.id) && !visibleIds.has(a.id))
+      .map((a) => {
+        const pub = toPublicAccount(a);
+        return {
+          ...pub,
+          paymentDetails: undefined,
+        };
+      });
+    const visibleUsernames = new Set(visibleAccounts.map((a) => a.username));
+
+    const isMasterCaller = caller.role === 'SM' || caller.role === 'M' || caller.role === 'BR';
+    const primaryDash = caller.role === 'DASHBOARD' ? resolvePrimaryDashboard(caller) : null;
+    res.json({
+      caller: toPublicAccount(caller),
+      ownerMaster: caller.role === 'DASHBOARD' ? toPublicAccount(ownerAccount) : toPublicAccount(caller),
+      primaryDashboard: primaryDash ? toPublicAccount(primaryDash) : undefined,
+      uplineNodes,
+      defaultSessionExpiryMinutes: db.defaultSessionExpiryMinutes ?? 720,
+      hasSdmRecoveryKey: Boolean(db.sdmRecoveryHash),
+      sessionExpiresAt: req.auth?.exp,
+      newsTicker: db.newsTicker,
+      siteSupport,
+      accounts: visibleAccounts,
+      gameApis: db.gameApis.map(toPublicGameApi),
+      casinoGames: db.casinoGames,
+      matches: db.matches,
+      bets: db.bets.filter((b) => visibleIds.has(b.userId) || caller.role === 'SDM'),
+      ledger: db.ledger.filter((l) => visibleIds.has(l.accountId) || caller.role === 'SDM'),
+      settlements: db.settlements.filter((s) => visibleIds.has(s.accountId) || caller.role === 'SDM'),
+      dwRequests: isMasterCaller
+        ? []
+        : db.dwRequests.filter(
+            (r) => visibleIds.has(r.userId) || visibleIds.has(r.branchId) || caller.role === 'SDM'
+          ),
+      history: db.history.filter((h) => visibleUsernames.has(h.username) || caller.role === 'SDM'),
+      plTrends30d: buildPLTrends30d(visibleAccounts),
+      dbRevision,
+    });
+  });
+
+  // Unlimited Chips Minting (ADMIN / SDM ONLY)
+  app.post('/api/admin/sdm/mint-chips', requireAuth, requireAdminRole, (req: AuthedRequest, res) => {
+    if (req.auth?.role !== 'SDM') {
+      res.status(403).json({ error: 'Only Admin (Super Duper Master) can mint unlimited chips.' });
+      return;
+    }
+    const sdm = db.accounts.find((a) => a.id === req.auth?.sub);
+    if (!sdm) {
+      res.status(404).json({ error: 'Admin account not found.' });
+      return;
+    }
+    const amount = Number(req.body?.amount);
+    const targetId = String(req.body?.targetId || sdm.id);
+    const target = db.accounts.find((a) => a.id === targetId);
+    if (!target) {
+      res.status(404).json({ error: 'Target account not found.' });
+      return;
+    }
+    if (!Number.isFinite(amount) || amount <= 0) {
+      res.status(400).json({ error: 'Mint amount must be positive.' });
+      return;
+    }
+
+    target.chips = Math.round((target.chips + amount) * 100) / 100;
+    target.creditLimit = Math.max(target.creditLimit, target.chips);
+    const now = new Date().toISOString();
+
+    db.ledger.unshift({
+      id: `led-${Date.now()}`,
+      accountId: target.id,
+      username: target.username,
+      type: 'MINT',
+      credit: amount,
+      debit: 0,
+      balanceAfter: target.chips,
+      remark: `Unlimited Admin Chip Mint (+${amount.toLocaleString()})`,
+      counterparty: sdm.username,
+      createdAt: now,
+    });
+    db.history.unshift({
+      id: `hist-${Date.now()}`,
+      accountId: sdm.id,
+      username: sdm.username,
+      action: 'UNLIMITED_CHIP_MINT',
+      detail: `Minted ${amount.toLocaleString()} chips to ${target.username}`,
+      ip: req.ip || '127.0.0.1',
+      createdAt: now,
+    });
+    saveDatabase();
+    res.json({ account: toPublicAccount(target) });
+  });
+
+  // Process Deposit / Withdraw Request (Approve / Reject) — ONLY DASHBOARD & SDM (Masters Blocked)
+  app.post('/api/admin/dw-requests/:id/process', requireAuth, requireAdminRole, (req: AuthedRequest, res) => {
+    const caller = db.accounts.find((a) => a.id === req.auth?.sub);
+    if (!caller) {
+      res.status(404).json({ error: 'Caller not found.' });
+      return;
+    }
+    if (!requirePasswordChangeComplete(caller, res)) return;
+    if (caller.role !== 'DASHBOARD' && caller.role !== 'SDM') {
+      res.status(403).json({
+        error: 'Masters cannot process Deposit or Withdraw requests. Use the connected Dashboard desk.',
+      });
+      return;
+    }
+    const dwReq = db.dwRequests.find((r) => r.id === req.params.id);
+    if (!dwReq || dwReq.status !== 'PENDING') {
+      res.status(400).json({ error: 'Pending deposit/withdraw request not found.' });
+      return;
+    }
+    const ownerAccount = caller.role === 'DASHBOARD' ? resolveEffectiveOwnerAccount(caller) : caller;
+    const visibleIds =
+      caller.role === 'SDM'
+        ? new Set(db.accounts.map((a) => a.id))
+        : getDescendantIds(ownerAccount.id);
+    if (!visibleIds.has(dwReq.userId) && !visibleIds.has(dwReq.branchId) && caller.role !== 'SDM') {
+      res.status(403).json({ error: 'Request is outside your connected Master hierarchy.' });
+      return;
+    }
+
+    const decision = req.body?.decision === 'REJECT' ? 'REJECTED' : 'APPROVED';
+    const reason = String(req.body?.reason || '').trim().slice(0, 240);
+    const payoutUtr = String(req.body?.payoutUtr || '').trim().slice(0, 80);
+    if (decision === 'REJECTED' && !reason) {
+      res.status(400).json({ error: 'Please enter the reason for rejection.' });
+      return;
+    }
+
+    const client = db.accounts.find((a) => a.id === dwReq.userId);
+    if (!client) {
+      res.status(404).json({ error: 'Client account not found.' });
+      return;
+    }
+
+    const branchAccount =
+      db.accounts.find((a) => a.id === dwReq.branchId) ||
+      db.accounts.find((a) => a.id === client.parentId) ||
+      ownerAccount;
+    const poolAccount = resolveClientPoolAccount(caller, branchAccount);
+
+    const now = new Date().toISOString();
+    const resolvedReason =
+      reason || (decision === 'APPROVED' ? 'Verified & Approved' : 'Rejected by Dashboard Desk');
+
+    if (decision === 'APPROVED') {
+      if (dwReq.type === 'DEPOSIT') {
+        if (poolAccount.chips < dwReq.amount) {
+          res.status(400).json({
+            error:
+              poolAccount.role === 'DASHBOARD'
+                ? `Insufficient points in Dashboard ${poolAccount.username} (${poolAccount.chips.toLocaleString()} available). Add points from Master ${ownerAccount.username}.`
+                : `Insufficient chips in ${poolAccount.username} (${poolAccount.role}) balance (${poolAccount.chips.toLocaleString()} available).`,
+          });
+          return;
+        }
+        poolAccount.chips = Math.round((poolAccount.chips - dwReq.amount) * 100) / 100;
+        db.ledger.unshift({
+          id: `led-${Date.now()}-mdep`,
+          accountId: poolAccount.id,
+          username: poolAccount.username,
+          type: 'DEPOSIT',
+          credit: 0,
+          debit: dwReq.amount,
+          balanceAfter: poolAccount.chips,
+          remark: `Deposit Approved to Client ${client.username} (${dwReq.method} · ${dwReq.reference}) · ${resolvedReason}`,
+          counterparty: client.username,
+          createdAt: now,
+        });
+        client.chips = Math.round((client.chips + dwReq.amount) * 100) / 100;
+        db.ledger.unshift({
+          id: `led-${Date.now()}`,
+          accountId: client.id,
+          username: client.username,
+          type: 'DEPOSIT',
+          credit: dwReq.amount,
+          debit: 0,
+          balanceAfter: client.chips,
+          remark: `Deposit Approved (${dwReq.method} · ${dwReq.reference}) · ${resolvedReason}`,
+          counterparty: poolAccount.username,
+          createdAt: now,
+        });
+      } else {
+        if (client.chips < dwReq.amount) {
+          res.status(400).json({ error: 'Client no longer has sufficient available chips to withdraw.' });
+          return;
+        }
+        client.chips = Math.round((client.chips - dwReq.amount) * 100) / 100;
+        poolAccount.chips = Math.round((poolAccount.chips + dwReq.amount) * 100) / 100;
+        if (payoutUtr) dwReq.payoutUtr = payoutUtr;
+        db.ledger.unshift({
+          id: `led-${Date.now()}`,
+          accountId: client.id,
+          username: client.username,
+          type: 'WITHDRAW',
+          credit: 0,
+          debit: dwReq.amount,
+          balanceAfter: client.chips,
+          remark: `Withdraw Approved (${dwReq.method} · ${payoutUtr || dwReq.reference}) · ${resolvedReason}`,
+          counterparty: poolAccount.username,
+          createdAt: now,
+        });
+        db.ledger.unshift({
+          id: `led-${Date.now()}-mwdr`,
+          accountId: poolAccount.id,
+          username: poolAccount.username,
+          type: 'WITHDRAW',
+          credit: dwReq.amount,
+          debit: 0,
+          balanceAfter: poolAccount.chips,
+          remark: `Approved Client Withdraw from ${client.username} (${dwReq.method} · ${payoutUtr || dwReq.reference}) · ${resolvedReason}`,
+          counterparty: client.username,
+          createdAt: now,
+        });
+      }
+    } else if (dwReq.type === 'DEPOSIT') {
+      dwReq.removedBy = caller.username;
+      dwReq.removedAt = now;
+    }
+
+    dwReq.status = decision;
+    dwReq.decisionReason = resolvedReason;
+    dwReq.processedBy = caller.username;
+    dwReq.processedAt = now;
+    db.history.unshift({
+      id: `hist-${Date.now()}`,
+      accountId: caller.id,
+      username: caller.username,
+      action: `DW_${decision}`,
+      detail: `${decision} ${dwReq.type} of ${dwReq.amount.toLocaleString()} for ${client.username} (${resolvedReason})`,
+      ip: req.ip || '127.0.0.1',
+      createdAt: now,
+    });
+    saveDatabase();
+    res.json({
+      request: dwReq,
+      callerAccount: toPublicAccount(caller),
+      poolAccount: toPublicAccount(poolAccount),
+      clientAccount: toPublicAccount(client),
+    });
+  });
+
+  // Dashboard UTR Form: Instant Approved Deposit against Verified UTR (uses connected Master pool)
+  app.post('/api/admin/dw-requests/manual-utr', requireAuth, requireAdminRole, (req: AuthedRequest, res) => {
+    const caller = db.accounts.find((a) => a.id === req.auth?.sub);
+    if (!caller || (caller.role !== 'DASHBOARD' && caller.role !== 'SDM')) {
+      res.status(403).json({ error: 'Only Dashboard Desk or Admin (SDM) can submit UTR deposits.' });
+      return;
+    }
+    const ownerAccount = caller.role === 'DASHBOARD' ? resolveEffectiveOwnerAccount(caller) : caller;
+    const visibleIds = caller.role === 'SDM' ? new Set(db.accounts.map((a) => a.id)) : getDescendantIds(ownerAccount.id);
+
+    const targetInput = String(req.body?.clientId || req.body?.username || '').trim();
+    const client = db.accounts.find(
+      (a) =>
+        a.role === 'CLIENT' &&
+        (a.id === targetInput || a.username.toLowerCase() === targetInput.toLowerCase())
+    );
+    if (!client || (!visibleIds.has(client.id) && caller.role !== 'SDM')) {
+      res.status(404).json({ error: 'Client not found under your connected Master.' });
+      return;
+    }
+    const amount = Number(req.body?.amount);
+    const method = ['UPI', 'BANK', 'CASH'].includes(req.body?.method)
+      ? (req.body.method as 'UPI' | 'BANK' | 'CASH')
+      : 'BANK';
+    const utrNumber = String(req.body?.utrNumber || '').trim();
+    const remark = String(req.body?.remark || '').trim().slice(0, 200);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      res.status(400).json({ error: 'Deposit amount must be positive.' });
+      return;
+    }
+    if (method !== 'CASH' && !utrNumber) {
+      res.status(400).json({ error: 'Please enter the UTR Number.' });
+      return;
+    }
+
+    const clientParent = client.parentId ? db.accounts.find((a) => a.id === client.parentId) : undefined;
+    const poolAccount = resolveClientPoolAccount(caller, clientParent || ownerAccount);
+    if (poolAccount.chips < amount) {
+      res.status(400).json({
+        error:
+          poolAccount.role === 'DASHBOARD'
+            ? `Insufficient points in Dashboard ${poolAccount.username} (${poolAccount.chips.toLocaleString()} available). Add points from Master ${ownerAccount.username}.`
+            : `Insufficient chips in ${poolAccount.username} balance (${poolAccount.chips.toLocaleString()} available).`,
+      });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const refText = utrNumber || `CASH-${Date.now().toString().slice(-6)}`;
+    const reasonText = remark || (method === 'CASH' ? 'Cash Settlement Deposit' : 'UTR Form Deposit Credited');
+
+    poolAccount.chips = Math.round((poolAccount.chips - amount) * 100) / 100;
+    client.chips = Math.round((client.chips + amount) * 100) / 100;
+
+    const reqItem: DepositWithdrawRequest = {
+      id: `dw-${Date.now()}`,
+      userId: client.id,
+      username: client.username,
+      branchId: poolAccount.id,
+      branchName: poolAccount.branchName,
+      type: 'DEPOSIT',
+      amount,
+      method,
+      reference: refText,
+      sourceMode: method === 'CASH' ? 'MANUAL' : 'UTR_FORM',
+      addedBy: caller.username,
+      status: 'APPROVED',
+      decisionReason: reasonText,
+      processedBy: caller.username,
+      createdAt: now,
+      processedAt: now,
+    };
+
+    db.dwRequests.unshift(reqItem);
+    db.ledger.unshift({
+      id: `led-${Date.now()}-mdep`,
+      accountId: poolAccount.id,
+      username: poolAccount.username,
+      type: 'DEPOSIT',
+      credit: 0,
+      debit: amount,
+      balanceAfter: poolAccount.chips,
+      remark: `${method === 'CASH' ? 'Cash Settlement' : 'UTR Form'} Deposit to ${client.username} (${refText}) · ${reasonText}`,
+      counterparty: client.username,
+      createdAt: now,
+    });
+    db.ledger.unshift({
+      id: `led-${Date.now()}-cdep`,
+      accountId: client.id,
+      username: client.username,
+      type: 'DEPOSIT',
+      credit: amount,
+      debit: 0,
+      balanceAfter: client.chips,
+      remark: `${method === 'CASH' ? 'Cash Settlement' : 'UTR Form'} Deposit (${refText}) · ${reasonText}`,
+      counterparty: poolAccount.username,
+      createdAt: now,
+    });
+    db.history.unshift({
+      id: `hist-${Date.now()}`,
+      accountId: caller.id,
+      username: caller.username,
+      action: 'MANUAL_UTR_DEPOSIT',
+      detail: `${caller.username} credited ${amount.toLocaleString()} to ${client.username} (UTR: ${refText})`,
+      ip: req.ip || '127.0.0.1',
+      createdAt: now,
+    });
+    saveDatabase();
+    res.json({ request: reqItem, poolAccount: toPublicAccount(poolAccount), clientAccount: toPublicAccount(client) });
+  });
+
+  // Dashboard Manual / Cash Withdraw (credits returned chips back into connected Master pool)
+  app.post('/api/admin/dw-requests/manual-withdraw', requireAuth, requireAdminRole, (req: AuthedRequest, res) => {
+    const caller = db.accounts.find((a) => a.id === req.auth?.sub);
+    if (!caller || (caller.role !== 'DASHBOARD' && caller.role !== 'SDM')) {
+      res.status(403).json({ error: 'Only Dashboard Desk or Admin (SDM) can process manual withdrawals.' });
+      return;
+    }
+    const ownerAccount = caller.role === 'DASHBOARD' ? resolveEffectiveOwnerAccount(caller) : caller;
+    const visibleIds = caller.role === 'SDM' ? new Set(db.accounts.map((a) => a.id)) : getDescendantIds(ownerAccount.id);
+
+    const targetInput = String(req.body?.clientId || req.body?.username || '').trim();
+    const client = db.accounts.find(
+      (a) =>
+        a.role === 'CLIENT' &&
+        (a.id === targetInput || a.username.toLowerCase() === targetInput.toLowerCase())
+    );
+    if (!client || (!visibleIds.has(client.id) && caller.role !== 'SDM')) {
+      res.status(404).json({ error: 'Client not found under your connected Master.' });
+      return;
+    }
+    const amount = Number(req.body?.amount);
+    const method = ['UPI', 'BANK', 'CASH'].includes(req.body?.method)
+      ? (req.body.method as 'UPI' | 'BANK' | 'CASH')
+      : 'BANK';
+    const accountDetails = String(req.body?.accountDetails || '').trim().slice(0, 240);
+    const payoutUtr = String(req.body?.payoutUtr || '').trim().slice(0, 80);
+    const remark = String(req.body?.remark || '').trim().slice(0, 200);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      res.status(400).json({ error: 'Withdraw amount must be positive.' });
+      return;
+    }
+    if (client.chips < amount) {
+      res.status(400).json({ error: `Client ${client.username} only has ${client.chips.toLocaleString()} available chips.` });
+      return;
+    }
+
+    const clientParent = client.parentId ? db.accounts.find((a) => a.id === client.parentId) : undefined;
+    const poolAccount = resolveClientPoolAccount(caller, clientParent || ownerAccount);
+    const now = new Date().toISOString();
+    const reasonText = remark || (method === 'CASH' ? 'Cash Settlement Withdraw' : 'Manual Dashboard Withdraw');
+
+    client.chips = Math.round((client.chips - amount) * 100) / 100;
+    poolAccount.chips = Math.round((poolAccount.chips + amount) * 100) / 100;
+
+    const reqItem: DepositWithdrawRequest = {
+      id: `dw-${Date.now()}`,
+      userId: client.id,
+      username: client.username,
+      branchId: poolAccount.id,
+      branchName: poolAccount.branchName,
+      type: 'WITHDRAW',
+      amount,
+      method,
+      reference: payoutUtr || accountDetails || method,
+      accountDetails: accountDetails || '-',
+      payoutUtr: payoutUtr || undefined,
+      sourceMode: 'MANUAL',
+      addedBy: caller.username,
+      status: 'APPROVED',
+      decisionReason: reasonText,
+      processedBy: caller.username,
+      createdAt: now,
+      processedAt: now,
+    };
+
+    db.dwRequests.unshift(reqItem);
+    db.ledger.unshift({
+      id: `led-${Date.now()}-cwdr`,
+      accountId: client.id,
+      username: client.username,
+      type: 'WITHDRAW',
+      credit: 0,
+      debit: amount,
+      balanceAfter: client.chips,
+      remark: `${method === 'CASH' ? 'Cash Settlement' : 'Manual'} Withdraw (${payoutUtr || method}) · ${reasonText}`,
+      counterparty: poolAccount.username,
+      createdAt: now,
+    });
+    db.ledger.unshift({
+      id: `led-${Date.now()}-mwdr`,
+      accountId: poolAccount.id,
+      username: poolAccount.username,
+      type: 'WITHDRAW',
+      credit: amount,
+      debit: 0,
+      balanceAfter: poolAccount.chips,
+      remark: `Manual Withdraw from ${client.username} (${payoutUtr || method}) · ${reasonText}`,
+      counterparty: client.username,
+      createdAt: now,
+    });
+    db.history.unshift({
+      id: `hist-${Date.now()}`,
+      accountId: caller.id,
+      username: caller.username,
+      action: 'MANUAL_WITHDRAW',
+      detail: `${caller.username} withdrew ${amount.toLocaleString()} from ${client.username}`,
+      ip: req.ip || '127.0.0.1',
+      createdAt: now,
+    });
+    saveDatabase();
+    res.json({ request: reqItem, poolAccount: toPublicAccount(poolAccount), clientAccount: toPublicAccount(client) });
+  });
+
+  // Remove Pending Deposit UTR (moves to Removed UTR List)
+  app.post('/api/admin/dw-requests/:id/remove-utr', requireAuth, requireAdminRole, (req: AuthedRequest, res) => {
+    const caller = db.accounts.find((a) => a.id === req.auth?.sub);
+    if (!caller || (caller.role !== 'DASHBOARD' && caller.role !== 'SDM')) {
+      res.status(403).json({ error: 'Only Dashboard Desk or Admin (SDM) can remove UTR entries.' });
+      return;
+    }
+    const dwReq = db.dwRequests.find((r) => r.id === req.params.id && r.type === 'DEPOSIT' && r.status === 'PENDING');
+    if (!dwReq) {
+      res.status(404).json({ error: 'Pending deposit UTR entry not found.' });
+      return;
+    }
+    const ownerAccount = caller.role === 'DASHBOARD' ? resolveEffectiveOwnerAccount(caller) : caller;
+    const visibleIds = caller.role === 'SDM' ? new Set(db.accounts.map((a) => a.id)) : getDescendantIds(ownerAccount.id);
+    if (!visibleIds.has(dwReq.userId) && !visibleIds.has(dwReq.branchId) && caller.role !== 'SDM') {
+      res.status(403).json({ error: 'UTR entry is outside your connected Master hierarchy.' });
+      return;
+    }
+    const reason = String(req.body?.reason || '').trim().slice(0, 200) || 'UTR removed from pending list';
+    const now = new Date().toISOString();
+    dwReq.status = 'REJECTED';
+    dwReq.decisionReason = reason;
+    dwReq.processedBy = caller.username;
+    dwReq.processedAt = now;
+    dwReq.removedBy = caller.username;
+    dwReq.removedAt = now;
+    db.history.unshift({
+      id: `hist-${Date.now()}`,
+      accountId: caller.id,
+      username: caller.username,
+      action: 'UTR_REMOVED',
+      detail: `${caller.username} removed pending UTR ${dwReq.reference} (${dwReq.amount.toLocaleString()})`,
+      ip: req.ip || '127.0.0.1',
+      createdAt: now,
+    });
+    saveDatabase();
+    res.json({ request: dwReq });
+  });
+
+  // Legacy Master/SDM Payment Details route blocked — managed exclusively in Dashboard Desk
+  app.patch('/api/admin/payment-details', requireAuth, requireAdminRole, (_req: AuthedRequest, res) => {
+    res.status(403).json({
+      error: 'Bank / UPI & QR Scanner accounts can only be added or updated from the Dashboard Desk.',
+    });
+  });
+
+  // Dashboard Desk Payment Accounts CRUD (Bank / UPI / QR Scanner / Min-Max / Active-Inactive)
+  app.post('/api/dashboard/payment-accounts', requireAuth, requireAdminRole, (req: AuthedRequest, res) => {
+    const caller = db.accounts.find((a) => a.id === req.auth?.sub);
+    if (!caller || caller.role !== 'DASHBOARD') {
+      res.status(403).json({ error: 'Only Dashboard Desk can add or update payment accounts.' });
+      return;
+    }
+    if (!requirePasswordChangeComplete(caller, res)) return;
+    const primaryDash = resolvePrimaryDashboard(caller);
+    const accountHolder = String(req.body?.accountHolder || '').trim();
+    const accountNumber = String(req.body?.accountNumber || '').trim();
+    const ifscCode = String(req.body?.ifscCode || '').trim().toUpperCase();
+    const bankName = String(req.body?.bankName || '').trim();
+    const upiId = String(req.body?.upiId || '').trim();
+    const upiName = String(req.body?.upiName || accountHolder || primaryDash.branchName).trim();
+    const note = String(req.body?.note || '').trim();
+    const scannerImage = typeof req.body?.scannerImage === 'string' ? req.body.scannerImage.trim() : '';
+    const minAmount = Number(req.body?.minAmount ?? 100);
+    const maxAmount = Number(req.body?.maxAmount ?? 100000);
+    const isActive = req.body?.isActive !== false;
+
+    if (!accountHolder) {
+      res.status(400).json({ error: 'Account Holder Name is required.' });
+      return;
+    }
+    if (!upiId && !accountNumber && !scannerImage) {
+      res.status(400).json({ error: 'Provide at least Bank Account Number, UPI ID, or Scanner QR image.' });
+      return;
+    }
+    if (!Number.isFinite(minAmount) || minAmount < 1) {
+      res.status(400).json({ error: 'Min amount must be at least 1.' });
+      return;
+    }
+    if (!Number.isFinite(maxAmount) || maxAmount < minAmount) {
+      res.status(400).json({ error: 'Max amount must be greater than or equal to Min amount.' });
+      return;
+    }
+    if (scannerImage) {
+      if (!scannerImage.startsWith('data:image/')) {
+        res.status(400).json({ error: 'Scanner QR must be a valid image file.' });
+        return;
+      }
+      if (scannerImage.length > 2_000_000) {
+        res.status(400).json({ error: 'Scanner QR image is too large (max ~1.5MB).' });
+        return;
+      }
+    }
+
+    const now = new Date().toISOString();
+    const newAccount: PaymentAccountDetails = {
+      id: `pa-${Date.now()}-${crypto.randomInt(100, 999)}`,
+      accountHolder,
+      accountNumber,
+      ifscCode,
+      bankName,
+      upiId,
+      upiName,
+      note,
+      scannerImage,
+      minAmount: Math.round(minAmount),
+      maxAmount: Math.round(maxAmount),
+      isActive,
+      updatedAt: now,
+    };
+
+    if (!Array.isArray(primaryDash.paymentAccounts)) {
+      primaryDash.paymentAccounts = [];
+    }
+    primaryDash.paymentAccounts.unshift(newAccount);
+
+    db.history.unshift({
+      id: `hist-${Date.now()}`,
+      accountId: caller.id,
+      username: caller.username,
+      action: 'DASHBOARD_ACCOUNT_ADDED',
+      detail: `Added payment account ${bankName || upiId || accountHolder} (${accountNumber || upiId}) on ${primaryDash.username}`,
+      ip: req.ip || '127.0.0.1',
+      createdAt: now,
+    });
+    saveDatabase();
+    res.json({ paymentAccount: newAccount, paymentAccounts: primaryDash.paymentAccounts });
+  });
+
+  app.put('/api/dashboard/payment-accounts/:accountId', requireAuth, requireAdminRole, (req: AuthedRequest, res) => {
+    const caller = db.accounts.find((a) => a.id === req.auth?.sub);
+    if (!caller || caller.role !== 'DASHBOARD') {
+      res.status(403).json({ error: 'Only Dashboard Desk can update payment accounts.' });
+      return;
+    }
+    const primaryDash = resolvePrimaryDashboard(caller);
+    const list = Array.isArray(primaryDash.paymentAccounts) ? primaryDash.paymentAccounts : [];
+    const idx = list.findIndex((p) => p.id === req.params.accountId);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Payment account not found.' });
+      return;
+    }
+
+    const prev = list[idx];
+    const accountHolder = String(req.body?.accountHolder ?? prev.accountHolder).trim();
+    const accountNumber = String(req.body?.accountNumber ?? prev.accountNumber).trim();
+    const ifscCode = String(req.body?.ifscCode ?? prev.ifscCode).trim().toUpperCase();
+    const bankName = String(req.body?.bankName ?? prev.bankName).trim();
+    const upiId = String(req.body?.upiId ?? prev.upiId).trim();
+    const upiName = String(req.body?.upiName ?? prev.upiName ?? accountHolder).trim();
+    const note = String(req.body?.note ?? prev.note ?? '').trim();
+    const scannerImage =
+      req.body?.scannerImage !== undefined ? String(req.body.scannerImage || '').trim() : prev.scannerImage || '';
+    const minAmount = Number(req.body?.minAmount ?? prev.minAmount ?? 100);
+    const maxAmount = Number(req.body?.maxAmount ?? prev.maxAmount ?? 100000);
+    const isActive = typeof req.body?.isActive === 'boolean' ? req.body.isActive : prev.isActive !== false;
+
+    if (!accountHolder) {
+      res.status(400).json({ error: 'Account Holder Name is required.' });
+      return;
+    }
+    if (!upiId && !accountNumber && !scannerImage) {
+      res.status(400).json({ error: 'Provide at least Bank Account Number, UPI ID, or Scanner QR image.' });
+      return;
+    }
+    if (!Number.isFinite(minAmount) || minAmount < 1) {
+      res.status(400).json({ error: 'Min amount must be at least 1.' });
+      return;
+    }
+    if (!Number.isFinite(maxAmount) || maxAmount < minAmount) {
+      res.status(400).json({ error: 'Max amount must be greater than or equal to Min amount.' });
+      return;
+    }
+    if (scannerImage) {
+      if (!scannerImage.startsWith('data:image/')) {
+        res.status(400).json({ error: 'Scanner QR must be a valid image file.' });
+        return;
+      }
+      if (scannerImage.length > 2_000_000) {
+        res.status(400).json({ error: 'Scanner QR image is too large (max ~1.5MB).' });
+        return;
+      }
+    }
+
+    const now = new Date().toISOString();
+    const updated: PaymentAccountDetails = {
+      ...prev,
+      accountHolder,
+      accountNumber,
+      ifscCode,
+      bankName,
+      upiId,
+      upiName,
+      note,
+      scannerImage,
+      minAmount: Math.round(minAmount),
+      maxAmount: Math.round(maxAmount),
+      isActive,
+      updatedAt: now,
+    };
+    list[idx] = updated;
+    primaryDash.paymentAccounts = list;
+
+    db.history.unshift({
+      id: `hist-${Date.now()}`,
+      accountId: caller.id,
+      username: caller.username,
+      action: 'DASHBOARD_ACCOUNT_UPDATED',
+      detail: `Updated payment account ${bankName || upiId || accountHolder} (${accountNumber || upiId}) on ${primaryDash.username}`,
+      ip: req.ip || '127.0.0.1',
+      createdAt: now,
+    });
+    saveDatabase();
+    res.json({ paymentAccount: updated, paymentAccounts: primaryDash.paymentAccounts });
+  });
+
+  app.patch('/api/dashboard/payment-accounts/:accountId/status', requireAuth, requireAdminRole, (req: AuthedRequest, res) => {
+    const caller = db.accounts.find((a) => a.id === req.auth?.sub);
+    if (!caller || caller.role !== 'DASHBOARD') {
+      res.status(403).json({ error: 'Only Dashboard Desk can toggle payment account status.' });
+      return;
+    }
+    const primaryDash = resolvePrimaryDashboard(caller);
+    const list = Array.isArray(primaryDash.paymentAccounts) ? primaryDash.paymentAccounts : [];
+    const target = list.find((p) => p.id === req.params.accountId);
+    if (!target) {
+      res.status(404).json({ error: 'Payment account not found.' });
+      return;
+    }
+    const nextActive = typeof req.body?.isActive === 'boolean' ? req.body.isActive : !(target.isActive !== false);
+    target.isActive = nextActive;
+    target.updatedAt = new Date().toISOString();
+
+    db.history.unshift({
+      id: `hist-${Date.now()}`,
+      accountId: caller.id,
+      username: caller.username,
+      action: 'DASHBOARD_ACCOUNT_STATUS',
+      detail: `Set payment account ${target.bankName || target.upiId || target.accountHolder} to ${nextActive ? 'ACTIVE' : 'INACTIVE'}`,
+      ip: req.ip || '127.0.0.1',
+      createdAt: target.updatedAt,
+    });
+    saveDatabase();
+    res.json({ paymentAccount: target, paymentAccounts: list });
+  });
+
+  app.delete('/api/dashboard/payment-accounts/:accountId', requireAuth, requireAdminRole, (req: AuthedRequest, res) => {
+    const caller = db.accounts.find((a) => a.id === req.auth?.sub);
+    if (!caller || caller.role !== 'DASHBOARD') {
+      res.status(403).json({ error: 'Only Dashboard Desk can delete payment accounts.' });
+      return;
+    }
+    const primaryDash = resolvePrimaryDashboard(caller);
+    const list = Array.isArray(primaryDash.paymentAccounts) ? primaryDash.paymentAccounts : [];
+    const target = list.find((p) => p.id === req.params.accountId);
+    if (!target) {
+      res.status(404).json({ error: 'Payment account not found.' });
+      return;
+    }
+    primaryDash.paymentAccounts = list.filter((p) => p.id !== req.params.accountId);
+
+    db.history.unshift({
+      id: `hist-${Date.now()}`,
+      accountId: caller.id,
+      username: caller.username,
+      action: 'DASHBOARD_ACCOUNT_DELETED',
+      detail: `Deleted payment account ${target.bankName || target.upiId || target.accountHolder} from ${primaryDash.username}`,
+      ip: req.ip || '127.0.0.1',
+      createdAt: new Date().toISOString(),
+    });
+    saveDatabase();
+    res.json({ paymentAccounts: primaryDash.paymentAccounts });
+  });
+
+  // Toggle Free Casino Game Settings
+  app.patch('/api/admin/casino-games/:id', requireAuth, requireAdminRole, (req: AuthedRequest, res) => {
+    if (req.auth?.role !== 'SDM') {
+      res.status(403).json({ error: 'Only Admin (Super Duper Master) can configure Casino games.' });
+      return;
+    }
+    const game = db.casinoGames.find((g) => g.id === req.params.id);
+    if (!game) {
+      res.status(404).json({ error: 'Casino game not found.' });
+      return;
+    }
+    if (typeof req.body?.enabled === 'boolean') game.enabled = req.body.enabled;
+    if (typeof req.body?.freePlayEnabled === 'boolean') game.freePlayEnabled = req.body.freePlayEnabled;
+    saveDatabase();
+    res.json({ casinoGame: game });
+  });
+
+  // Update News Ticker
+  app.post('/api/admin/news', requireAuth, requireAdminRole, (req: AuthedRequest, res) => {
+    if (req.auth?.role !== 'SDM') {
+      res.status(403).json({ error: 'Only Admin (Super Duper Master) can update exchange news.' });
+      return;
+    }
+    const newsTicker = String(req.body?.newsTicker || '').trim();
+    if (!newsTicker) {
+      res.status(400).json({ error: 'News ticker cannot be empty.' });
+      return;
+    }
+    db.newsTicker = newsTicker;
+    saveDatabase();
+    res.json({ newsTicker: db.newsTicker });
+  });
+
+  // Create SDM / Master / Dashboard (SDM ONLY) · Manual Client / Multi-Login (Dashboard)
+  app.post('/api/admin/accounts', requireAuth, requireAdminRole, (req: AuthedRequest, res) => {
+    const caller = db.accounts.find((a) => a.id === req.auth?.sub);
+    if (!caller) {
+      res.status(404).json({ error: 'Caller account not found.' });
+      return;
+    }
+    if (!requirePasswordChangeComplete(caller, res)) return;
+
+    const requestedRole = String(req.body?.role || (caller.role === 'SDM' ? 'M' : 'CLIENT')) as UserRole;
+    const wantsMultiLogin = Boolean(req.body?.isMultiLogin);
+    const requestedMultiParentId = String(req.body?.multiLoginParentId || '').trim();
+
+    if (!['SDM', 'SM', 'M', 'BR', 'DASHBOARD', 'CLIENT'].includes(requestedRole)) {
+      res.status(400).json({ error: 'Invalid role selected.' });
+      return;
+    }
+
+    // Masters (SM, M, BR) CANNOT create Users/Clients or Dashboard desks
+    if (caller.role === 'SM' || caller.role === 'M' || caller.role === 'BR') {
+      res.status(403).json({
+        error: 'Masters cannot create users or Dashboard desks. Only SDM creates Masters/Dashboards, and Dashboards add clients.',
+      });
+      return;
+    }
+
+    if (caller.role === 'DASHBOARD') {
+      if (requestedRole === 'CLIENT') {
+        // Allowed for Dashboard & Dashboard Multi-Login staff to add Manual Clients under connected Master
+      } else if (requestedRole === 'DASHBOARD' && wantsMultiLogin) {
+        if (caller.isMultiLogin) {
+          res.status(403).json({ error: 'Dashboard Multi-Login operator cannot create Multi-Login staff.' });
+          return;
+        }
+      } else {
+        res.status(403).json({
+          error: 'Dashboard desk can only create Manual Clients or Multi-Login staff inside this Dashboard.',
+        });
+        return;
+      }
+    }
+
+    const username = String(req.body?.username || '').trim().toLowerCase();
+    const displayName = String(req.body?.displayName || '').trim() || username;
+    const password = String(req.body?.password || '');
+    const phone = String(req.body?.phone || '').trim().slice(0, 24);
+    const referralCode = String(req.body?.referralCode || '').trim().slice(0, 40);
+    const role = requestedRole;
+
+    let parent: StoredAccount = caller;
+    let parentId: string | null = caller.id;
+    let isMultiLogin = false;
+    let multiLoginParentId: string | undefined;
+    let ownerMasterId: string | undefined;
+
+    if (role === 'SDM') {
+      parentId = null;
+    } else if (role === 'DASHBOARD') {
+      if (caller.role === 'DASHBOARD') {
+        parent = caller;
+        parentId = caller.id;
+        isMultiLogin = true;
+        multiLoginParentId = caller.id;
+        ownerMasterId = resolveEffectiveOwnerAccount(caller).id;
+      } else if (wantsMultiLogin && requestedMultiParentId) {
+        const dashRoot = db.accounts.find((a) => a.id === requestedMultiParentId && a.role === 'DASHBOARD' && !a.isMultiLogin);
+        if (!dashRoot) {
+          res.status(404).json({ error: 'Parent Dashboard desk not found for Multi-Login.' });
+          return;
+        }
+        parent = dashRoot;
+        parentId = dashRoot.id;
+        isMultiLogin = true;
+        multiLoginParentId = dashRoot.id;
+        ownerMasterId = resolveEffectiveOwnerAccount(dashRoot).id;
+      } else {
+        // SDM creating a Primary Dashboard connected to a Master
+        const chosenMasterId = String(req.body?.ownerMasterId || req.body?.parentId || caller.id);
+        const foundMaster = db.accounts.find((a) => a.id === chosenMasterId && a.role !== 'CLIENT' && a.role !== 'DASHBOARD');
+        if (!foundMaster) {
+          res.status(400).json({ error: 'Dashboard desk must connect to a valid Master or SDM account.' });
+          return;
+        }
+        parent = foundMaster;
+        parentId = foundMaster.id;
+        ownerMasterId = foundMaster.id;
+      }
+    } else if (role === 'CLIENT' && caller.role === 'DASHBOARD') {
+      const ownerMaster = resolveEffectiveOwnerAccount(caller);
+      parent = ownerMaster;
+      parentId = ownerMaster.id;
+    } else {
+      parentId = String(req.body?.parentId || caller.id);
+      const foundParent = db.accounts.find((a) => a.id === parentId);
+      if (!foundParent || foundParent.role === 'CLIENT' || foundParent.role === 'DASHBOARD') {
+        res.status(400).json({ error: 'Invalid parent account selected.' });
+        return;
+      }
+      parent = foundParent;
+    }
+
+    const branchName = String(
+      role === 'CLIENT' || role === 'DASHBOARD'
+        ? parent.branchName
+        : req.body?.branchName || (role === 'SDM' ? `Head Office · ${displayName}` : displayName)
+    ).trim();
+    const branchCode = String(
+      role === 'CLIENT' || role === 'DASHBOARD'
+        ? parent.branchCode
+        : req.body?.branchCode || `${role}-${Date.now().toString().slice(-4)}`
+    )
+      .trim()
+      .toUpperCase();
+    const bucketStatus: BucketStatus =
+      role === 'CLIENT' || role === 'SDM' || role === 'DASHBOARD'
+        ? 'CLOSED'
+        : req.body?.bucketStatus === 'OPEN'
+        ? 'OPEN'
+        : 'CLOSED';
+    const initialChips = role === 'DASHBOARD' ? 0 : Number(req.body?.chips || 0);
+    const creditLimit = role === 'DASHBOARD' ? 0 : Number(req.body?.creditLimit || initialChips);
+    const commissionPct = role === 'CLIENT' || role === 'DASHBOARD' ? 0 : Number(req.body?.commissionPct || 0);
+    const partnershipPct =
+      role === 'CLIENT' || role === 'DASHBOARD' ? 0 : role === 'SDM' ? 100 : Number(req.body?.partnershipPct || 0);
+    const enabledSports = Array.isArray(req.body?.enabledSports)
+      ? (req.body.enabledSports as SportKey[]).filter((s) => ALL_SPORTS.includes(s))
+      : [...parent.enabledSports];
+
+    if (role === 'SDM' && caller.role !== 'SDM') {
+      res.status(403).json({ error: 'Only Super Duper Master can create another Super Duper Master.' });
+      return;
+    }
+    if (!/^[a-z0-9_]{3,24}$/.test(username)) {
+      res.status(400).json({ error: 'Username must be 3-24 lowercase letters, numbers, or underscores.' });
+      return;
+    }
+    const pwErr = validateStrongPassword(password);
+    if (pwErr) {
+      res.status(400).json({ error: pwErr });
+      return;
+    }
+    if (db.accounts.some((a) => a.username.toLowerCase() === username)) {
+      res.status(409).json({ error: 'Username already exists.' });
+      return;
+    }
+
+    // Validate optional linked Dashboard creation when SDM creates a Master
+    const connectDashUsername =
+      caller.role === 'SDM' && (role === 'SM' || role === 'M' || role === 'BR')
+        ? String(req.body?.connectDashboardUsername || '').trim().toLowerCase()
+        : '';
+    const connectDashPassword =
+      caller.role === 'SDM' && (role === 'SM' || role === 'M' || role === 'BR')
+        ? String(req.body?.connectDashboardPassword || '')
+        : '';
+    const connectExistingDashId =
+      caller.role === 'SDM' && (role === 'SM' || role === 'M' || role === 'BR')
+        ? String(req.body?.connectExistingDashboardId || '').trim()
+        : '';
+
+    if (connectDashUsername) {
+      if (!/^[a-z0-9_]{3,24}$/.test(connectDashUsername)) {
+        res.status(400).json({ error: 'Connected Dashboard username must be 3-24 lowercase letters, numbers, or underscores.' });
+        return;
+      }
+      if (connectDashUsername === username || db.accounts.some((a) => a.username.toLowerCase() === connectDashUsername)) {
+        res.status(409).json({ error: 'Connected Dashboard username already exists.' });
+        return;
+      }
+      const dPwErr = validateStrongPassword(connectDashPassword);
+      if (dPwErr) {
+        res.status(400).json({ error: `Connected Dashboard: ${dPwErr}` });
+        return;
+      }
+    }
+
+    const fundingAccount =
+      role === 'CLIENT' ? resolveClientPoolAccount(caller, parent) : parent;
+
+    if (!Number.isFinite(initialChips) || initialChips < 0) {
+      res.status(400).json({ error: 'Initial chips must be 0 or positive.' });
+      return;
+    }
+    if (initialChips > 0 && fundingAccount.chips < initialChips) {
+      res.status(400).json({
+        error:
+          fundingAccount.role === 'DASHBOARD'
+            ? `Insufficient points in Dashboard ${fundingAccount.username} (${fundingAccount.chips.toLocaleString()} available). Add points from Master first.`
+            : `Insufficient chips in ${fundingAccount.username} (${fundingAccount.chips.toLocaleString()} available).`,
+      });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    if (initialChips > 0) {
+      fundingAccount.chips = Math.round((fundingAccount.chips - initialChips) * 100) / 100;
+    }
+    const newAcc: StoredAccount = {
+      id: `acc-${role.toLowerCase()}-${Date.now()}`,
+      username,
+      displayName,
+      role,
+      ...(role === 'CLIENT' ? { signupType: 'MANUAL' as const } : {}),
+      ...(phone ? { phone } : {}),
+      ...(referralCode ? { notes: `Referral: ${referralCode}` } : {}),
+      ...(role === 'DASHBOARD'
+        ? {
+            isMultiLogin,
+            ...(multiLoginParentId ? { multiLoginParentId } : {}),
+            ...(ownerMasterId ? { ownerMasterId } : {}),
+          }
+        : {}),
+      parentId: role === 'SDM' ? null : parent.id,
+      branchName,
+      branchCode,
+      bucketStatus,
+      chips: initialChips,
+      creditLimit,
+      exposure: 0,
+      uplinkPL: 0,
+      myPL: 0,
+      settlementBalance: role === 'SDM' || role === 'DASHBOARD' ? 0 : initialChips,
+      bonusRedeemed: 0,
+      affComm: 0,
+      commissionPct,
+      partnershipPct,
+      betLocked: false,
+      userLocked: false,
+      mustChangePassword: true,
+      sessionVersion: 1,
+      enabledSports: enabledSports.length ? enabledSports : [...ALL_SPORTS],
+      paymentDetails: undefined,
+      ...(role === 'DASHBOARD' ? { paymentAccounts: [] } : {}),
+      createdAt: now,
+      passwordHash: hashPassword(password),
+    };
+
+    db.accounts.push(newAcc);
+
+    let linkedDashboard: StoredAccount | undefined;
+    if (connectDashUsername) {
+      linkedDashboard = {
+        id: `acc-dashboard-${Date.now() + 1}`,
+        username: connectDashUsername,
+        displayName: `${newAcc.displayName} Desk`,
+        role: 'DASHBOARD',
+        isMultiLogin: false,
+        ownerMasterId: newAcc.id,
+        parentId: newAcc.id,
+        branchName: newAcc.branchName,
+        branchCode: newAcc.branchCode,
+        bucketStatus: 'CLOSED',
+        chips: 0,
+        creditLimit: 0,
+        exposure: 0,
+        uplinkPL: 0,
+        myPL: 0,
+        settlementBalance: 0,
+        bonusRedeemed: 0,
+        affComm: 0,
+        commissionPct: 0,
+        partnershipPct: 0,
+        betLocked: false,
+        userLocked: false,
+        mustChangePassword: true,
+        sessionVersion: 1,
+        enabledSports: [...newAcc.enabledSports],
+        paymentAccounts: [],
+        createdAt: now,
+        passwordHash: hashPassword(connectDashPassword),
+      };
+      db.accounts.push(linkedDashboard);
+    } else if (connectExistingDashId) {
+      const existingDash = db.accounts.find(
+        (a) => a.id === connectExistingDashId && a.role === 'DASHBOARD' && !a.isMultiLogin
+      );
+      if (existingDash) {
+        existingDash.ownerMasterId = newAcc.id;
+        existingDash.parentId = newAcc.id;
+        existingDash.branchName = newAcc.branchName;
+        existingDash.branchCode = newAcc.branchCode;
+        for (const ml of db.accounts) {
+          if (ml.role === 'DASHBOARD' && ml.multiLoginParentId === existingDash.id) {
+            ml.ownerMasterId = newAcc.id;
+            ml.branchName = newAcc.branchName;
+            ml.branchCode = newAcc.branchCode;
+          }
+        }
+        linkedDashboard = existingDash;
+      }
+    }
+
+    if (initialChips > 0) {
+      db.ledger.unshift({
+        id: `led-${Date.now()}-p`,
+        accountId: fundingAccount.id,
+        username: fundingAccount.username,
+        type: 'DEPOSIT',
+        credit: 0,
+        debit: initialChips,
+        balanceAfter: fundingAccount.chips,
+        remark: `Initial chip transfer to new ${role} ${newAcc.username}`,
+        counterparty: newAcc.username,
+        createdAt: now,
+      });
+      db.ledger.unshift({
+        id: `led-${Date.now()}-1`,
+        accountId: newAcc.id,
+        username: newAcc.username,
+        type: 'DEPOSIT',
+        credit: initialChips,
+        debit: 0,
+        balanceAfter: initialChips,
+        remark: `Initial allocation by ${fundingAccount.username} (${bucketStatus} Bucket)`,
+        counterparty: fundingAccount.username,
+        createdAt: now,
+      });
+    }
+    db.history.unshift({
+      id: `hist-${Date.now()}`,
+      accountId: caller.id,
+      username: caller.username,
+      action: 'CREATE_ACCOUNT',
+      detail: `${caller.username} created ${role}${isMultiLogin ? ' (Multi-Login)' : ''} ${newAcc.username} (${branchName})${
+        linkedDashboard ? ` + connected Dashboard ${linkedDashboard.username}` : ''
+      }`,
+      ip: req.ip || '127.0.0.1',
+      createdAt: now,
+    });
+    saveDatabase();
+    res.json({
+      account: toPublicAccount(newAcc),
+      ...(linkedDashboard ? { linkedDashboard: toPublicAccount(linkedDashboard) } : {}),
+    });
+  });
+
+  // Super Duper Master ONLY: Connect or Reassign a Primary Dashboard Desk (+ Multi-Logins) to any Master
+  app.post('/api/admin/accounts/:id/connect-master', requireAuth, requireAdminRole, (req: AuthedRequest, res) => {
+    const caller = db.accounts.find((a) => a.id === req.auth?.sub);
+    if (!caller || caller.role !== 'SDM') {
+      res.status(403).json({ error: 'Only Super Duper Master (SDM) can connect Dashboards to Masters.' });
+      return;
+    }
+    const dash = db.accounts.find((a) => a.id === req.params.id && a.role === 'DASHBOARD' && !a.isMultiLogin);
+    if (!dash) {
+      res.status(404).json({ error: 'Primary Dashboard desk not found.' });
+      return;
+    }
+    const masterId = String(req.body?.masterId || '').trim();
+    const master = db.accounts.find((a) => a.id === masterId && a.role !== 'CLIENT' && a.role !== 'DASHBOARD');
+    if (!master) {
+      res.status(404).json({ error: 'Target Master / SDM account not found.' });
+      return;
+    }
+
+    dash.ownerMasterId = master.id;
+    dash.parentId = master.id;
+    dash.branchName = master.branchName;
+    dash.branchCode = master.branchCode;
+
+    let updatedMultiLogins = 0;
+    for (const acc of db.accounts) {
+      if (acc.role === 'DASHBOARD' && acc.multiLoginParentId === dash.id) {
+        acc.ownerMasterId = master.id;
+        acc.branchName = master.branchName;
+        acc.branchCode = master.branchCode;
+        updatedMultiLogins += 1;
+      }
+    }
+
+    db.history.unshift({
+      id: `hist-${Date.now()}`,
+      accountId: dash.id,
+      username: dash.username,
+      action: 'SDM_CONNECT_DASHBOARD_MASTER',
+      detail: `SDM ${caller.username} connected Dashboard "${dash.username}" (+${updatedMultiLogins} Multi-Login) to Master "${master.username}" (${master.branchName})`,
+      ip: req.ip || '127.0.0.1',
+      createdAt: new Date().toISOString(),
+    });
+    saveDatabase();
+    res.json({
+      ok: true,
+      account: toPublicAccount(dash),
+      master: toPublicAccount(master),
+      updatedMultiLogins,
+    });
+  });
+
+  // Update lock status, Open/Closed Bucket, & enabled sports per branch
+  app.patch('/api/admin/accounts/:id/status', requireAuth, requireAdminRole, (req: AuthedRequest, res) => {
+    const caller = db.accounts.find((a) => a.id === req.auth?.sub);
+    if (!caller) {
+      res.status(404).json({ error: 'Caller not found.' });
+      return;
+    }
+    if (caller.isMultiLogin) {
+      res.status(403).json({ error: 'Dashboard Multi-Login operator cannot modify account statuses.' });
+      return;
+    }
+    const ownerAccount = caller.role === 'DASHBOARD' ? resolveEffectiveOwnerAccount(caller) : caller;
+    const visibleIds =
+      caller.role === 'SDM' ? new Set(db.accounts.map((a) => a.id)) : getDescendantIds(ownerAccount.id);
+    if (caller.role === 'DASHBOARD') {
+      visibleIds.add(caller.id);
+    }
+    const target = db.accounts.find((a) => a.id === req.params.id);
+    if (!target || !visibleIds.has(target.id) || target.id === caller.id) {
+      res.status(404).json({ error: 'Downline account not found.' });
+      return;
+    }
+    if (
+      caller.role === 'DASHBOARD' &&
+      !(target.isMultiLogin && target.multiLoginParentId === caller.id) &&
+      target.role !== 'CLIENT'
+    ) {
+      res.status(403).json({ error: 'Dashboard desk can only manage its Multi-Login staff or connected Clients.' });
+      return;
+    }
+
+    if (req.body?.callerPassword !== undefined) {
+      const cp = String(req.body.callerPassword || '');
+      if (!cp || !verifyPassword(cp, caller.passwordHash)) {
+        res.status(400).json({ error: 'Invalid your password.' });
+        return;
+      }
+    }
+
+    if (typeof req.body?.betLocked === 'boolean') target.betLocked = req.body.betLocked;
+    if (typeof req.body?.userLocked === 'boolean') target.userLocked = req.body.userLocked;
+    if (req.body?.bucketStatus === 'OPEN' || req.body?.bucketStatus === 'CLOSED') {
+      if (caller.role !== 'SDM') {
+        res.status(403).json({ error: 'Only Admin can change branch Open/Closed bucket routing.' });
+        return;
+      }
+      target.bucketStatus = req.body.bucketStatus;
+    }
+    if (Array.isArray(req.body?.enabledSports)) {
+      target.enabledSports = (req.body.enabledSports as SportKey[]).filter((s) => ALL_SPORTS.includes(s));
+    }
+    const remarkNote = String(req.body?.remark || '').trim();
+
+    db.history.unshift({
+      id: `hist-${Date.now()}`,
+      accountId: caller.id,
+      username: caller.username,
+      action: 'UPDATE_BRANCH_CONTROLS',
+      detail: `Updated ${target.username}: bucket=${target.bucketStatus}, betLocked=${target.betLocked}, userLocked=${target.userLocked}${remarkNote ? ` · ${remarkNote}` : ''}`,
+      ip: req.ip || '127.0.0.1',
+      createdAt: new Date().toISOString(),
+    });
+    saveDatabase();
+    res.json({ account: toPublicAccount(target) });
+  });
+
+  // Update Basic Detail profile — ONLY SDM (Masters & Dashboard Desks have read-only profile access)
+  app.patch('/api/admin/accounts/:id/profile', requireAuth, requireAdminRole, (req: AuthedRequest, res) => {
+    const caller = db.accounts.find((a) => a.id === req.auth?.sub);
+    if (!caller) {
+      res.status(404).json({ error: 'Caller not found.' });
+      return;
+    }
+    if (caller.role !== 'SDM') {
+      res.status(403).json({ error: 'Only Super Duper Master (SDM) can update account details.' });
+      return;
+    }
+    const target = db.accounts.find((a) => a.id === req.params.id);
+    if (!target) {
+      res.status(404).json({ error: 'Account not found.' });
+      return;
+    }
+
+    if (typeof req.body?.displayName === 'string' && req.body.displayName.trim()) {
+      target.displayName = req.body.displayName.trim().slice(0, 64);
+    }
+    if (typeof req.body?.vipLevel === 'string') {
+      target.vipLevel = req.body.vipLevel.trim().slice(0, 32);
+    }
+    if (typeof req.body?.notes === 'string') {
+      target.notes = req.body.notes.trim().slice(0, 240);
+    }
+    if (req.body?.partnershipPct !== undefined && target.role !== 'CLIENT' && target.role !== 'DASHBOARD') {
+      const pct = Number(req.body.partnershipPct);
+      if (Number.isFinite(pct) && pct >= 0 && pct <= 100) {
+        target.partnershipPct = Math.round(pct * 100) / 100;
+      }
+    }
+
+    db.history.unshift({
+      id: `hist-${Date.now()}`,
+      accountId: target.id,
+      username: target.username,
+      action: 'PROFILE_UPDATED',
+      detail: `Basic profile updated for ${target.username} by ${caller.username}`,
+      ip: req.ip || '127.0.0.1',
+      createdAt: new Date().toISOString(),
+    });
+    saveDatabase();
+    res.json({ account: toPublicAccount(target) });
+  });
+
+  // Self Password Change for ALL authenticated roles (SDM, Master, Dashboard, Multi-Login, Client)
+  const handleSelfPasswordChange = (req: AuthedRequest, res: express.Response) => {
+    const caller = db.accounts.find((a) => a.id === req.auth?.sub);
+    if (!caller) {
+      res.status(404).json({ error: 'Caller account not found.' });
+      return;
+    }
+    const currentPassword = String(req.body?.currentPassword || '');
+    const newPassword = String(req.body?.newPassword || '');
+    const hasConfirm = req.body?.confirmPassword !== undefined;
+    const confirmPassword = hasConfirm ? String(req.body.confirmPassword || '') : newPassword;
+    if (!currentPassword || !verifyPassword(currentPassword, caller.passwordHash)) {
+      res.status(400).json({ error: 'Old password is incorrect.' });
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      res.status(400).json({ error: 'New password and Confirm password do not match.' });
+      return;
+    }
+    if (newPassword === currentPassword) {
+      res.status(400).json({ error: 'New password must be different from your old password.' });
+      return;
+    }
+    const pwErr = validateStrongPassword(newPassword);
+    if (pwErr) {
+      res.status(400).json({ error: pwErr });
+      return;
+    }
+    caller.passwordHash = hashPassword(newPassword);
+    caller.mustChangePassword = false;
+    db.history.unshift({
+      id: `hist-${Date.now()}`,
+      accountId: caller.id,
+      username: caller.username,
+      action: 'SELF_PASSWORD_RESET',
+      detail: `${caller.username} (${caller.role}) saved new password`,
+      ip: req.ip || '127.0.0.1',
+      createdAt: new Date().toISOString(),
+    });
+    saveDatabase();
+    res.json({ ok: true, username: caller.username, account: toPublicAccount(caller) });
+  };
+
+  app.post('/api/auth/change-my-password', requireAuth, handleSelfPasswordChange);
+  app.post('/api/admin/change-my-password', requireAuth, requireAdminRole, handleSelfPasswordChange);
+
+  // Support Mobile / WhatsApp Link & APK URL Controls (SDM: global + apply to all clients; Master: branch support)
+  app.patch('/api/admin/support-settings', requireAuth, requireAdminRole, (req: AuthedRequest, res) => {
+    const caller = db.accounts.find((a) => a.id === req.auth?.sub);
+    if (!caller) {
+      res.status(404).json({ error: 'Caller account not found.' });
+      return;
+    }
+    if (!requirePasswordChangeComplete(caller, res)) return;
+    if (caller.role === 'DASHBOARD') {
+      res.status(403).json({ error: 'Dashboard desk cannot modify customer support links. Use Master or SDM.' });
+      return;
+    }
+
+    const phone = sanitizePhoneValue(req.body?.supportPhone);
+    const waParsed = sanitizeWhatsappOrPhoneLink(req.body?.supportWhatsapp, phone);
+    if (!waParsed.ok) {
+      res.status(400).json({ error: waParsed.error });
+      return;
+    }
+
+    if (caller.role === 'SDM') {
+      const apkParsed =
+        req.body?.apkDownloadUrl !== undefined
+          ? sanitizeSafeLink(req.body.apkDownloadUrl, true)
+          : ({ ok: true, value: db.apkDownloadUrl || '' } as const);
+      if (!apkParsed.ok) {
+        res.status(400).json({ error: `APK URL: ${apkParsed.error}` });
+        return;
+      }
+      db.supportPhone = phone;
+      db.supportWhatsapp = waParsed.value;
+      db.apkDownloadUrl = apkParsed.value;
+
+      const applyToAll = req.body?.applyToAllClients !== false;
+      if (applyToAll) {
+        for (const acc of db.accounts) {
+          if (acc.role === 'SM' || acc.role === 'M' || acc.role === 'BR') {
+            acc.supportPhone = phone;
+            acc.supportWhatsapp = waParsed.value;
+          }
+        }
+      }
+
+      db.history.unshift({
+        id: `hist-${Date.now()}`,
+        accountId: caller.id,
+        username: caller.username,
+        action: 'SDM_SUPPORT_UPDATED',
+        detail: `SDM updated site support (${phone || 'No Phone'} / ${waParsed.value || 'No WA'}${applyToAll ? ' · applied directly to all branches/clients' : ''})${apkParsed.value ? ' + APK link' : ''}`,
+        ip: req.ip || '127.0.0.1',
+        createdAt: new Date().toISOString(),
+      });
+      saveDatabase();
+      res.json({
+        ok: true,
+        siteSupport: {
+          supportPhone: db.supportPhone || '',
+          supportWhatsapp: db.supportWhatsapp || '',
+          apkDownloadUrl: db.apkDownloadUrl || '',
+        },
+        account: toPublicAccount(caller),
+      });
+      return;
+    }
+
+    // Master (SM, M, BR) updates their own branch support mobile / WhatsApp link
+    caller.supportPhone = phone;
+    caller.supportWhatsapp = waParsed.value;
+    db.history.unshift({
+      id: `hist-${Date.now()}`,
+      accountId: caller.id,
+      username: caller.username,
+      action: 'MASTER_SUPPORT_UPDATED',
+      detail: `Master ${caller.username} updated customer support (${phone || 'Default'} / ${waParsed.value || 'Default'})`,
+      ip: req.ip || '127.0.0.1',
+      createdAt: new Date().toISOString(),
+    });
+    saveDatabase();
+    res.json({
+      ok: true,
+      siteSupport: {
+        supportPhone: db.supportPhone || '',
+        supportWhatsapp: db.supportWhatsapp || '',
+        apkDownloadUrl: db.apkDownloadUrl || '',
+      },
+      account: toPublicAccount(caller),
+    });
+  });
+
+  // Google Authenticator (2FA TOTP) Setup: Generates secret & local QR Data URL
+  app.post('/api/admin/2fa/setup', requireAuth, requireAdminRole, async (req: AuthedRequest, res) => {
+    const caller = db.accounts.find((a) => a.id === req.auth?.sub);
+    if (!caller) {
+      res.status(404).json({ error: 'Caller account not found.' });
+      return;
+    }
+    const pendingSecret = generateBase32Secret(20);
+    caller.twoFactorPendingSecret = pendingSecret;
+    const issuer = 'WINZILLA BOOK';
+    const label = encodeURIComponent(`${issuer}:${caller.username}`);
+    const otpauthUri = `otpauth://totp/${label}?secret=${pendingSecret}&issuer=${encodeURIComponent(issuer)}&digits=6&period=30`;
+    const qrDataUrl = await QRCode.toDataURL(otpauthUri, { width: 220, margin: 2 });
+    saveDatabase();
+    res.json({ secret: pendingSecret, otpauthUri, qrDataUrl });
+  });
+
+  // Google Authenticator (2FA TOTP) Verify & Enable
+  app.post('/api/admin/2fa/verify-enable', requireAuth, requireAdminRole, (req: AuthedRequest, res) => {
+    const caller = db.accounts.find((a) => a.id === req.auth?.sub);
+    if (!caller) {
+      res.status(404).json({ error: 'Caller account not found.' });
+      return;
+    }
+    if (!caller.twoFactorPendingSecret) {
+      res.status(400).json({ error: 'Please generate a QR setup code first.' });
+      return;
+    }
+    const callerPassword = String(req.body?.callerPassword || '');
+    if (!callerPassword || !verifyPassword(callerPassword, caller.passwordHash)) {
+      res.status(400).json({ error: 'Current password is incorrect.' });
+      return;
+    }
+    const totpCode = String(req.body?.totpCode || '').trim();
+    if (!verifyTotpCode(caller.twoFactorPendingSecret, totpCode)) {
+      res.status(400).json({ error: 'Invalid 6-digit Google Authenticator code. Scan QR and enter the current 6-digit OTP.' });
+      return;
+    }
+
+    caller.twoFactorSecret = caller.twoFactorPendingSecret;
+    delete caller.twoFactorPendingSecret;
+    caller.twoFactorEnabledAt = new Date().toISOString();
+    db.history.unshift({
+      id: `hist-${Date.now()}`,
+      accountId: caller.id,
+      username: caller.username,
+      action: '2FA_ENABLED',
+      detail: `Google Authenticator (2FA) enabled on ${caller.username} (${caller.role})`,
+      ip: req.ip || '127.0.0.1',
+      createdAt: caller.twoFactorEnabledAt,
+    });
+    saveDatabase();
+    res.json({ ok: true, account: toPublicAccount(caller) });
+  });
+
+  // Super Duper Master ONLY: Remove Google Authenticator (2FA) from any Master / Dashboard / Multi-Login
+  app.post('/api/admin/accounts/:id/remove-2fa', requireAuth, requireAdminRole, (req: AuthedRequest, res) => {
+    const caller = db.accounts.find((a) => a.id === req.auth?.sub);
+    if (!caller || caller.role !== 'SDM') {
+      res.status(403).json({ error: 'Only Super Duper Master (SDM) can remove Google Authenticator from accounts.' });
+      return;
+    }
+    const target = db.accounts.find((a) => a.id === req.params.id);
+    if (!target) {
+      res.status(404).json({ error: 'Target account not found.' });
+      return;
+    }
+    delete target.twoFactorSecret;
+    delete target.twoFactorPendingSecret;
+    delete target.twoFactorEnabledAt;
+    db.history.unshift({
+      id: `hist-${Date.now()}`,
+      accountId: target.id,
+      username: target.username,
+      action: 'SDM_REMOVED_2FA',
+      detail: `Super Duper Master ${caller.username} removed Google Authenticator (2FA) from ${target.username} (${target.role})`,
+      ip: req.ip || '127.0.0.1',
+      createdAt: new Date().toISOString(),
+    });
+    saveDatabase();
+    res.json({ ok: true, account: toPublicAccount(target) });
+  });
+
+  // Super Duper Master ONLY: Configure Session Expiry or Force-Expire Session per Master/Dashboard
+  app.post('/api/admin/accounts/:id/session-settings', requireAuth, requireAdminRole, (req: AuthedRequest, res) => {
+    const caller = db.accounts.find((a) => a.id === req.auth?.sub);
+    if (!caller || caller.role !== 'SDM') {
+      res.status(403).json({ error: 'Only Super Duper Master (SDM) can manage session expiry.' });
+      return;
+    }
+    const target = db.accounts.find((a) => a.id === req.params.id);
+    if (!target) {
+      res.status(404).json({ error: 'Account not found.' });
+      return;
+    }
+    if (req.body?.sessionExpiryMinutes === null || req.body?.sessionExpiryMinutes === '') {
+      delete target.sessionExpiryMinutes;
+    } else if (req.body?.sessionExpiryMinutes !== undefined) {
+      const mins = Number(req.body.sessionExpiryMinutes);
+      if (!Number.isFinite(mins) || mins < 5 || mins > 10080) {
+        res.status(400).json({ error: 'Session expiry must be between 5 and 10080 minutes (7 days).' });
+        return;
+      }
+      target.sessionExpiryMinutes = Math.round(mins);
+    }
+    const forceExpireNow = Boolean(req.body?.forceExpireNow);
+    if (forceExpireNow) {
+      target.sessionVersion = (target.sessionVersion ?? 1) + 1;
+    }
+    db.history.unshift({
+      id: `hist-${Date.now()}`,
+      accountId: target.id,
+      username: target.username,
+      action: forceExpireNow ? 'SDM_FORCE_EXPIRE_SESSION' : 'SDM_SESSION_EXPIRY_UPDATED',
+      detail: `Session policy updated for ${target.username} (expiry=${target.sessionExpiryMinutes ?? 'Global Default'}m${forceExpireNow ? ', active sessions expired now' : ''})`,
+      ip: req.ip || '127.0.0.1',
+      createdAt: new Date().toISOString(),
+    });
+    saveDatabase();
+    res.json({ ok: true, account: toPublicAccount(target) });
+  });
+
+  // Super Duper Master ONLY: Global Session Expiry Policy & Force-Expire All Non-SDM Sessions
+  app.post('/api/admin/sdm/session-policy', requireAuth, requireAdminRole, (req: AuthedRequest, res) => {
+    const caller = db.accounts.find((a) => a.id === req.auth?.sub);
+    if (!caller || caller.role !== 'SDM') {
+      res.status(403).json({ error: 'Only Super Duper Master (SDM) can configure global session policy.' });
+      return;
+    }
+    if (req.body?.defaultSessionExpiryMinutes !== undefined) {
+      const mins = Number(req.body.defaultSessionExpiryMinutes);
+      if (!Number.isFinite(mins) || mins < 5 || mins > 10080) {
+        res.status(400).json({ error: 'Default session expiry must be between 5 and 10080 minutes.' });
+        return;
+      }
+      db.defaultSessionExpiryMinutes = Math.round(mins);
+    }
+    let expiredCount = 0;
+    if (req.body?.forceExpireAllNonSdm) {
+      for (const acc of db.accounts) {
+        if (acc.role !== 'SDM') {
+          acc.sessionVersion = (acc.sessionVersion ?? 1) + 1;
+          expiredCount += 1;
+        }
+      }
+    }
+    db.history.unshift({
+      id: `hist-${Date.now()}`,
+      accountId: caller.id,
+      username: caller.username,
+      action: 'SDM_GLOBAL_SESSION_POLICY',
+      detail: `Global session expiry set to ${db.defaultSessionExpiryMinutes}m${expiredCount ? ` · Force-expired ${expiredCount} account(s)` : ''}`,
+      ip: req.ip || '127.0.0.1',
+      createdAt: new Date().toISOString(),
+    });
+    saveDatabase();
+    res.json({ ok: true, defaultSessionExpiryMinutes: db.defaultSessionExpiryMinutes, expiredCount });
+  });
+
+  // Super Duper Master ONLY: Generate & Store Hashed SDM Recovery Key (for Forgot Password recovery)
+  app.post('/api/admin/sdm/recovery-key', requireAuth, requireAdminRole, (req: AuthedRequest, res) => {
+    const caller = db.accounts.find((a) => a.id === req.auth?.sub);
+    if (!caller || caller.role !== 'SDM') {
+      res.status(403).json({ error: 'Only Super Duper Master (SDM) can generate the SDM Recovery Key.' });
+      return;
+    }
+    const currentPassword = String(req.body?.currentPassword || '');
+    if (!currentPassword || !verifyPassword(currentPassword, caller.passwordHash)) {
+      res.status(400).json({ error: 'Current SDM password is required.' });
+      return;
+    }
+    const rawSeg = () => crypto.randomBytes(3).toString('hex').toUpperCase();
+    const recoveryKey = `WZ-SDM-${rawSeg()}-${rawSeg()}-${rawSeg()}`;
+    db.sdmRecoveryHash = hashPassword(recoveryKey);
+    db.history.unshift({
+      id: `hist-${Date.now()}`,
+      accountId: caller.id,
+      username: caller.username,
+      action: 'SDM_RECOVERY_KEY_GENERATED',
+      detail: `New SDM Recovery Key generated & hashed by ${caller.username}`,
+      ip: req.ip || '127.0.0.1',
+      createdAt: new Date().toISOString(),
+    });
+    saveDatabase();
+    res.json({ ok: true, recoveryKey });
+  });
+
+  // Super Duper Master ONLY: Export full server DB backup JSON (preserves all users & hashes across updates)
+  app.get('/api/admin/sdm/export-db', requireAuth, requireAdminRole, (req: AuthedRequest, res) => {
+    const caller = db.accounts.find((a) => a.id === req.auth?.sub);
+    if (!caller || caller.role !== 'SDM') {
+      res.status(403).json({ error: 'Only Super Duper Master (SDM) can download full database backup.' });
+      return;
+    }
+    res.setHeader('Content-Type', 'application/json');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="winzilla-backup-${new Date().toISOString().slice(0, 10)}.json"`
+    );
+    res.send(JSON.stringify(db, null, 2));
+  });
+
+  // Super Duper Master ONLY: Restore or Merge full server DB backup JSON after updates
+  app.post('/api/admin/sdm/import-db', requireAuth, requireAdminRole, (req: AuthedRequest, res) => {
+    const caller = db.accounts.find((a) => a.id === req.auth?.sub);
+    if (!caller || caller.role !== 'SDM') {
+      res.status(403).json({ error: 'Only Super Duper Master (SDM) can restore database backup.' });
+      return;
+    }
+    const mode = req.body?.mode === 'replace' ? 'replace' : 'merge';
+    const rawSnapshot = req.body?.database as Partial<WinzillDatabase> | undefined;
+    if (!rawSnapshot || !Array.isArray(rawSnapshot.accounts) || rawSnapshot.accounts.length === 0) {
+      res.status(400).json({ error: 'Invalid backup file: accounts list missing.' });
+      return;
+    }
+
+    const { merged } = normalizeLoadedDb(rawSnapshot);
+    let addedAccounts = 0;
+
+    if (mode === 'replace') {
+      const currentSdm = db.accounts.find((a) => a.id === caller.id);
+      if (currentSdm && !merged.accounts.some((a) => a.id === currentSdm.id || a.role === 'SDM')) {
+        merged.accounts.unshift(currentSdm);
+      }
+      db = merged;
+      addedAccounts = merged.accounts.length;
+    } else {
+      const existingIds = new Set(db.accounts.map((a) => a.id));
+      const existingUsernames = new Set(db.accounts.map((a) => a.username.toLowerCase()));
+      for (const acc of merged.accounts) {
+        if (!existingIds.has(acc.id) && !existingUsernames.has(acc.username.toLowerCase())) {
+          db.accounts.push(acc);
+          existingIds.add(acc.id);
+          existingUsernames.add(acc.username.toLowerCase());
+          addedAccounts += 1;
+        }
+      }
+      const mergeUniqueById = <T extends { id: string }>(target: T[], incoming: T[]) => {
+        const seen = new Set(target.map((x) => x.id));
+        for (const item of incoming) {
+          if (item && item.id && !seen.has(item.id)) {
+            target.push(item);
+            seen.add(item.id);
+          }
+        }
+      };
+      mergeUniqueById(db.bets, merged.bets);
+      mergeUniqueById(db.ledger, merged.ledger);
+      mergeUniqueById(db.settlements, merged.settlements);
+      mergeUniqueById(db.dwRequests, merged.dwRequests);
+      mergeUniqueById(db.history, merged.history);
+    }
+
+    db.history.unshift({
+      id: `hist-${Date.now()}`,
+      accountId: caller.id,
+      username: caller.username,
+      action: 'SDM_DB_RESTORE',
+      detail: `SDM ${caller.username} restored DB backup (mode=${mode}, accounts=${addedAccounts})`,
+      ip: req.ip || '127.0.0.1',
+      createdAt: new Date().toISOString(),
+    });
+    saveDatabase();
+    res.json({ ok: true, mode, addedAccounts, totalAccounts: db.accounts.length });
+  });
+
+  // Cloud Persistence Status (non-sensitive container seed indicator)
+  app.get('/api/cloud/status', (_req, res) => {
+    res.json({
+      isFreshSeed: isFreshSeedDb(),
+      accountCount: db.accounts.length,
+      dwCount: db.dwRequests.length,
+      dbRevision,
+    });
+  });
+
+  // Cloud Export (verified Firebase owner ID token required)
+  app.get('/api/cloud/export', async (req, res) => {
+    const owner = await verifyFirebaseOwnerToken(req, res);
+    if (!owner) return;
+    res.json({
+      ok: true,
+      dbRevision,
+      database: db,
+    });
+  });
+
+  // Cloud Restore (verified Firebase owner ID token required)
+  app.post('/api/cloud/restore', async (req, res) => {
+    const owner = await verifyFirebaseOwnerToken(req, res);
+    if (!owner) return;
+
+    const mode = req.body?.mode === 'force' ? 'force' : 'auto_if_seed';
+    if (mode === 'auto_if_seed' && !isFreshSeedDb()) {
+      res.json({
+        ok: true,
+        skipped: true,
+        accountCount: db.accounts.length,
+        dwCount: db.dwRequests.length,
+        dbRevision,
+      });
+      return;
+    }
+
+    const rawSnapshot = req.body?.database as Partial<WinzillDatabase> | undefined;
+    if (!rawSnapshot || !Array.isArray(rawSnapshot.accounts) || rawSnapshot.accounts.length === 0) {
+      res.status(400).json({ error: 'Invalid cloud database snapshot: accounts list missing.' });
+      return;
+    }
+
+    const { merged } = normalizeLoadedDb(rawSnapshot);
+    db = merged;
+    saveDatabase();
+    res.json({
+      ok: true,
+      skipped: false,
+      accountCount: db.accounts.length,
+      dwCount: db.dwRequests.length,
+      dbRevision,
+    });
+  });
+
+  // Reset Downline Password (P action button)
+  app.post('/api/admin/accounts/:id/reset-password', requireAuth, requireAdminRole, (req: AuthedRequest, res) => {
+    const caller = db.accounts.find((a) => a.id === req.auth?.sub);
+    if (!caller) {
+      res.status(404).json({ error: 'Caller not found.' });
+      return;
+    }
+    if (!requirePasswordChangeComplete(caller, res)) return;
+    if (caller.isMultiLogin) {
+      res.status(403).json({ error: 'Dashboard Multi-Login operator cannot reset other user passwords.' });
+      return;
+    }
+    const ownerAccount = caller.role === 'DASHBOARD' ? resolveEffectiveOwnerAccount(caller) : caller;
+    const visibleIds =
+      caller.role === 'SDM' ? new Set(db.accounts.map((a) => a.id)) : getDescendantIds(ownerAccount.id);
+    if (caller.role === 'DASHBOARD') {
+      visibleIds.add(caller.id);
+    }
+    const target = db.accounts.find((a) => a.id === req.params.id);
+    if (!target || !visibleIds.has(target.id)) {
+      res.status(404).json({ error: 'Account not found in your hierarchy.' });
+      return;
+    }
+    if (
+      caller.role === 'DASHBOARD' &&
+      !(target.isMultiLogin && target.multiLoginParentId === caller.id) &&
+      target.role !== 'CLIENT'
+    ) {
+      res.status(403).json({ error: 'Dashboard desk can only reset passwords for its Multi-Login staff or connected Clients.' });
+      return;
+    }
+    if (caller.role !== 'SDM' && target.role === 'SDM') {
+      res.status(403).json({ error: 'Permission denied.' });
+      return;
+    }
+    if (req.body?.callerPassword !== undefined) {
+      const cp = String(req.body.callerPassword || '');
+      if (!cp || !verifyPassword(cp, caller.passwordHash)) {
+        res.status(400).json({ error: 'Invalid your password.' });
+        return;
+      }
+    }
+    const newPassword = String(req.body?.newPassword || '');
+    const pwErr = validateStrongPassword(newPassword);
+    if (pwErr) {
+      res.status(400).json({ error: pwErr });
+      return;
+    }
+
+    target.passwordHash = hashPassword(newPassword);
+    target.mustChangePassword = true;
+    target.sessionVersion = (target.sessionVersion ?? 1) + 1;
+    db.history.unshift({
+      id: `hist-${Date.now()}`,
+      accountId: target.id,
+      username: target.username,
+      action: 'PASSWORD_RESET',
+      detail: `Password reset for ${target.username} (${target.role}) by ${caller.username} · Must change password on next login`,
+      ip: req.ip || '127.0.0.1',
+      createdAt: new Date().toISOString(),
+    });
+    saveDatabase();
+    res.json({ ok: true, username: target.username });
+  });
+
+  // Delete Downline User / Fake Account (Admin, Master & Primary Dashboard hierarchy scoped)
+  app.delete('/api/admin/accounts/:id', requireAuth, requireAdminRole, (req: AuthedRequest, res) => {
+    const caller = db.accounts.find((a) => a.id === req.auth?.sub);
+    if (!caller) {
+      res.status(404).json({ error: 'Caller not found.' });
+      return;
+    }
+    if (caller.isMultiLogin) {
+      res.status(403).json({ error: 'Dashboard Multi-Login operator cannot delete accounts.' });
+      return;
+    }
+    const target = db.accounts.find((a) => a.id === req.params.id);
+    if (!target) {
+      res.status(404).json({ error: 'Account not found.' });
+      return;
+    }
+    if (target.role === 'SDM' || target.id === caller.id) {
+      res.status(403).json({ error: 'Root Admin and current logged-in account cannot be deleted.' });
+      return;
+    }
+    const visibleIds = caller.role === 'SDM' ? new Set(db.accounts.map((a) => a.id)) : getDescendantIds(caller.id);
+    if (!visibleIds.has(target.id)) {
+      res.status(403).json({ error: 'Account is outside your hierarchy.' });
+      return;
+    }
+    if (caller.role === 'DASHBOARD' && (!target.isMultiLogin || target.multiLoginParentId !== caller.id)) {
+      res.status(403).json({ error: 'Dashboard desk can only remove its own Multi-Login staff.' });
+      return;
+    }
+
+    const descendantIds = getDescendantIds(target.id);
+    const removeIds = new Set<string>([target.id, ...descendantIds]);
+    const removedUsernames = new Set(
+      db.accounts.filter((a) => removeIds.has(a.id)).map((a) => a.username)
+    );
+
+    db.accounts = db.accounts.filter((a) => !removeIds.has(a.id));
+    db.bets = db.bets.filter((b) => !removeIds.has(b.userId));
+    db.ledger = db.ledger.filter((l) => !removeIds.has(l.accountId));
+    db.settlements = db.settlements.filter((s) => !removeIds.has(s.accountId));
+    db.dwRequests = db.dwRequests.filter((r) => !removeIds.has(r.userId) && !removeIds.has(r.branchId));
+    db.history = db.history.filter(
+      (h) => !removeIds.has(h.accountId) && !removedUsernames.has(h.username)
+    );
+    db.dailyBranchHistory = db.dailyBranchHistory.filter((d) => !removeIds.has(d.branchId));
+
+    db.history.unshift({
+      id: `hist-${Date.now()}`,
+      accountId: caller.id,
+      username: caller.username,
+      action: 'DELETE_ACCOUNT',
+      detail: `Deleted ${target.username} (${target.role}) and ${removeIds.size - 1} downline account(s)`,
+      ip: req.ip || '127.0.0.1',
+      createdAt: new Date().toISOString(),
+    });
+    saveDatabase();
+    res.json({ ok: true, deletedCount: removeIds.size, deletedUsername: target.username });
+  });
+
+  // Claim pending Affiliate Commission into Caller's Available Balance
+  app.post('/api/admin/claim-commission', requireAuth, requireAdminRole, (req: AuthedRequest, res) => {
+    const caller = db.accounts.find((a) => a.id === req.auth?.sub);
+    if (!caller) {
+      res.status(404).json({ error: 'Caller not found.' });
+      return;
+    }
+    if (caller.role === 'DASHBOARD') {
+      res.status(403).json({ error: 'Dashboard desk only processes client Deposit/Withdraw requests.' });
+      return;
+    }
+    const pending = caller.affComm ?? 0;
+    if (pending <= 0) {
+      res.json({ claimed: 0, account: toPublicAccount(caller) });
+      return;
+    }
+    caller.chips = Math.round((caller.chips + pending) * 100) / 100;
+    caller.affComm = 0;
+    const now = new Date().toISOString();
+    db.ledger.unshift({
+      id: `led-${Date.now()}-comm`,
+      accountId: caller.id,
+      username: caller.username,
+      type: 'COMMISSION',
+      credit: pending,
+      debit: 0,
+      balanceAfter: caller.chips,
+      remark: `Affiliate Commission Claimed (+${pending.toLocaleString()})`,
+      counterparty: 'WINZILLA_COMMISSION',
+      createdAt: now,
+    });
+    saveDatabase();
+    res.json({ claimed: pending, account: toPublicAccount(caller) });
+  });
+
+  // Deposit / Withdraw Chips: SDM -> Master -> Primary Dashboard
+  app.post('/api/admin/accounts/:id/chips', requireAuth, requireAdminRole, (req: AuthedRequest, res) => {
+    const caller = db.accounts.find((a) => a.id === req.auth?.sub);
+    if (!caller) {
+      res.status(404).json({ error: 'Caller not found.' });
+      return;
+    }
+    if (caller.role === 'DASHBOARD') {
+      res.status(403).json({ error: 'Dashboard desk only processes client Deposit/Withdraw requests.' });
+      return;
+    }
+    const visibleIds = caller.role === 'SDM' ? new Set(db.accounts.map((a) => a.id)) : getDescendantIds(caller.id);
+    const target = db.accounts.find((a) => a.id === req.params.id);
+    if (!target || target.id === caller.id) {
+      res.status(404).json({ error: 'Downline account not found.' });
+      return;
+    }
+    if (target.role === 'DASHBOARD') {
+      if (target.isMultiLogin) {
+        res.status(400).json({ error: 'Add or withdraw points on the Primary Dashboard desk, not Multi-Login staff.' });
+        return;
+      }
+      const dashOwner = resolveEffectiveOwnerAccount(target);
+      if (caller.role !== 'SDM' && dashOwner.id !== caller.id) {
+        res.status(403).json({ error: 'You can only transfer points to your own connected Dashboard desk.' });
+        return;
+      }
+    } else {
+      if (!visibleIds.has(target.id)) {
+        res.status(404).json({ error: 'Downline account not found.' });
+        return;
+      }
+      if (caller.role !== 'SDM' && target.role === 'CLIENT') {
+        res.status(403).json({ error: 'Master adds points to its Dashboard desk; Client deposits are processed by Dashboard.' });
+        return;
+      }
+    }
+    if (req.body?.callerPassword !== undefined) {
+      const cp = String(req.body.callerPassword || '');
+      if (!cp || !verifyPassword(cp, caller.passwordHash)) {
+        res.status(400).json({ error: 'Invalid your password.' });
+        return;
+      }
+    }
+
+    const action = req.body?.action === 'WITHDRAW' ? 'WITHDRAW' : 'DEPOSIT';
+    const amount = Number(req.body?.amount);
+    const remark = String(req.body?.remark || `${action} by ${caller.username}`).trim();
+
+    if (!Number.isFinite(amount) || amount <= 0) {
+      res.status(400).json({ error: 'Amount must be greater than zero.' });
+      return;
+    }
+
+    const targetParent = target.parentId ? db.accounts.find((a) => a.id === target.parentId) : undefined;
+    const poolAccount =
+      target.role === 'DASHBOARD'
+        ? caller.role === 'SDM'
+          ? resolveEffectiveOwnerAccount(target)
+          : caller
+        : target.role === 'CLIENT'
+        ? resolveClientPoolAccount(caller, targetParent || caller)
+        : caller.role === 'SDM' && targetParent && targetParent.role !== 'SDM'
+        ? targetParent
+        : caller;
+
+    if (action === 'DEPOSIT') {
+      if (poolAccount.chips < amount) {
+        res.status(400).json({
+          error: `Insufficient chips in ${poolAccount.username} (${poolAccount.chips.toLocaleString()} available).`,
+        });
+        return;
+      }
+      poolAccount.chips = Math.round((poolAccount.chips - amount) * 100) / 100;
+      target.chips = Math.round((target.chips + amount) * 100) / 100;
+    } else {
+      if (target.chips < amount) {
+        res.status(400).json({ error: 'Target account has insufficient available chips.' });
+        return;
+      }
+      target.chips = Math.round((target.chips - amount) * 100) / 100;
+      poolAccount.chips = Math.round((poolAccount.chips + amount) * 100) / 100;
+    }
+
+    const now = new Date().toISOString();
+    db.ledger.unshift({
+      id: `led-${Date.now()}-p`,
+      accountId: poolAccount.id,
+      username: poolAccount.username,
+      type: action,
+      credit: action === 'WITHDRAW' ? amount : 0,
+      debit: action === 'DEPOSIT' ? amount : 0,
+      balanceAfter: poolAccount.chips,
+      remark: `${action === 'DEPOSIT' ? 'Transferred to' : 'Withdrawn from'} ${target.username}: ${remark}`,
+      counterparty: target.username,
+      createdAt: now,
+    });
+    db.ledger.unshift({
+      id: `led-${Date.now()}-t`,
+      accountId: target.id,
+      username: target.username,
+      type: action,
+      credit: action === 'DEPOSIT' ? amount : 0,
+      debit: action === 'WITHDRAW' ? amount : 0,
+      balanceAfter: target.chips,
+      remark,
+      counterparty: poolAccount.username,
+      createdAt: now,
+    });
+    saveDatabase();
+    res.json({
+      account: toPublicAccount(target),
+      caller: toPublicAccount(caller),
+      poolAccount: toPublicAccount(poolAccount),
+    });
+  });
+
+  // Settlement action (Admin ONLY settles Masters/Branches; Green->Red Minus, Red->Green Plus in report)
+  app.post('/api/admin/accounts/:id/settle', requireAuth, requireAdminRole, (req: AuthedRequest, res) => {
+    const caller = db.accounts.find((a) => a.id === req.auth?.sub);
+    if (!caller) {
+      res.status(404).json({ error: 'Caller not found.' });
+      return;
+    }
+    if (caller.role !== 'SDM') {
+      res.status(403).json({
+        error: 'Only Admin can perform Master/Branch settlement. Masters can view their Settlement Report.',
+      });
+      return;
+    }
+    const target = db.accounts.find((a) => a.id === req.params.id);
+    if (!target || target.id === caller.id || target.role === 'DASHBOARD') {
+      res.status(404).json({ error: 'Target Master or Branch not found.' });
+      return;
+    }
+    if (req.body?.callerPassword !== undefined) {
+      const cp = String(req.body.callerPassword || '');
+      if (!cp || !verifyPassword(cp, caller.passwordHash)) {
+        res.status(400).json({ error: 'Invalid your password.' });
+        return;
+      }
+    }
+
+    const amount = Number(req.body?.amount);
+    const method = ['CASH', 'BANK', 'CHIP_ADJUSTMENT'].includes(req.body?.method)
+      ? (req.body.method as 'CASH' | 'BANK' | 'CHIP_ADJUSTMENT')
+      : 'CASH';
+    const remark = String(req.body?.remark || 'Master settlement cleared by Admin').trim();
+
+    if (!Number.isFinite(amount) || amount <= 0) {
+      res.status(400).json({ error: 'Settlement amount must be positive.' });
+      return;
+    }
+
+    // Was it Green (>= 0) or Red (< 0) before this settlement?
+    const isReceivable = target.settlementBalance >= 0;
+    if (isReceivable) {
+      target.settlementBalance = Math.round((target.settlementBalance - amount) * 100) / 100;
+    } else {
+      target.settlementBalance = Math.round((target.settlementBalance + amount) * 100) / 100;
+    }
+
+    const now = new Date().toISOString();
+    const record: SettlementRecord = {
+      id: `set-${Date.now()}`,
+      accountId: target.id,
+      username: target.username,
+      role: target.role,
+      amount,
+      direction: isReceivable ? 'RECEIVABLE_CLEARED' : 'PAYABLE_CLEARED',
+      // Green settled -> Minus Red in report; Red settled -> Plus Green in report
+      reportSign: isReceivable ? 'MINUS' : 'PLUS',
+      method,
+      remark,
+      settledBy: caller.username,
+      createdAt: now,
+    };
+    db.settlements.unshift(record);
+    db.ledger.unshift({
+      id: `led-${Date.now()}`,
+      accountId: target.id,
+      username: target.username,
+      type: 'SETTLEMENT',
+      credit: isReceivable ? 0 : amount,
+      debit: isReceivable ? amount : 0,
+      balanceAfter: target.chips,
+      remark: `${method} Settlement (${isReceivable ? 'Green->Minus' : 'Red->Plus'}): ${remark}`,
+      counterparty: caller.username,
+      createdAt: now,
+    });
+    saveDatabase();
+    res.json({ settlement: record, account: toPublicAccount(target) });
+  });
+
+  // Mass-Settle a Branch (Admin SDM ONLY: clears branch & downline settlement balances + optionally voids open bets)
+  app.post('/api/admin/branches/:id/mass-settle', requireAuth, requireAdminRole, (req: AuthedRequest, res) => {
+    const caller = db.accounts.find((a) => a.id === req.auth?.sub);
+    if (!caller) {
+      res.status(404).json({ error: 'Caller not found.' });
+      return;
+    }
+    if (caller.role !== 'SDM') {
+      res.status(403).json({ error: 'Only Admin (Super Duper Master) can perform branch mass-settlement.' });
+      return;
+    }
+
+    const branch = db.accounts.find((a) => a.id === req.params.id);
+    if (!branch || branch.role === 'CLIENT' || branch.role === 'DASHBOARD' || branch.id === caller.id) {
+      res.status(404).json({ error: 'Branch or Master desk not found.' });
+      return;
+    }
+
+    const method = ['CASH', 'BANK', 'CHIP_ADJUSTMENT'].includes(req.body?.method)
+      ? (req.body.method as 'CASH' | 'BANK' | 'CHIP_ADJUSTMENT')
+      : 'CASH';
+    const remark = String(req.body?.remark || `Mass-settled branch ${branch.branchName}`).trim();
+    const voidOpenBets = Boolean(req.body?.voidOpenBets);
+
+    const branchScopeIds = getDescendantIds(branch.id);
+    const now = new Date().toISOString();
+
+    let voidedBetsCount = 0;
+    if (voidOpenBets) {
+      const openBets = db.bets.filter((b) => branchScopeIds.has(b.userId) && b.status === 'MATCHED');
+      for (const bet of openBets) {
+        const user = db.accounts.find((a) => a.id === bet.userId);
+        if (!user) continue;
+        bet.status = 'VOID';
+        bet.pnl = 0;
+        user.exposure = Math.max(0, Math.round((user.exposure - bet.liability) * 100) / 100);
+        user.chips = Math.round((user.chips + bet.liability) * 100) / 100;
+        db.ledger.unshift({
+          id: `led-${Date.now()}-mv-${bet.id}`,
+          accountId: user.id,
+          username: user.username,
+          type: 'BET_SETTLED',
+          credit: bet.liability,
+          debit: 0,
+          balanceAfter: user.chips,
+          remark: `Branch Mass-Settle Void: ${bet.matchTitle} (${bet.runnerName})`,
+          counterparty: caller.username,
+          createdAt: now,
+        });
+        voidedBetsCount += 1;
+      }
+    }
+
+    const unsettledBranches = db.accounts.filter(
+      (a) => branchScopeIds.has(a.id) && a.role !== 'CLIENT' && a.role !== 'DASHBOARD' && a.settlementBalance !== 0
+    );
+
+    let settledAccountsCount = 0;
+    let totalClearedAmount = 0;
+
+    for (const acc of unsettledBranches) {
+      const isReceivable = acc.settlementBalance >= 0;
+      const amount = Math.round(Math.abs(acc.settlementBalance) * 100) / 100;
+      if (amount <= 0) continue;
+
+      acc.settlementBalance = 0;
+      totalClearedAmount = Math.round((totalClearedAmount + amount) * 100) / 100;
+      settledAccountsCount += 1;
+
+      db.settlements.unshift({
+        id: `set-${Date.now()}-${acc.id}`,
+        accountId: acc.id,
+        username: acc.username,
+        role: acc.role,
+        amount,
+        direction: isReceivable ? 'RECEIVABLE_CLEARED' : 'PAYABLE_CLEARED',
+        reportSign: isReceivable ? 'MINUS' : 'PLUS',
+        method,
+        remark,
+        settledBy: caller.username,
+        createdAt: now,
+      });
+
+      db.ledger.unshift({
+        id: `led-${Date.now()}-ms-${acc.id}`,
+        accountId: acc.id,
+        username: acc.username,
+        type: 'SETTLEMENT',
+        credit: isReceivable ? 0 : amount,
+        debit: isReceivable ? amount : 0,
+        balanceAfter: acc.chips,
+        remark: `Mass-Settle ${method} (${isReceivable ? 'Green->Minus' : 'Red->Plus'}): ${remark}`,
+        counterparty: caller.username,
+        createdAt: now,
+      });
+    }
+
+    if (settledAccountsCount === 0 && voidedBetsCount === 0) {
+      res.status(400).json({ error: 'No pending settlement balance or open exposure to settle on this branch.' });
+      return;
+    }
+
+    db.history.unshift({
+      id: `hist-${Date.now()}`,
+      accountId: branch.id,
+      username: branch.username,
+      action: 'BRANCH_MASS_SETTLE',
+      detail: `Mass-settled ${branch.branchName}: ${settledAccountsCount} account(s) cleared (${totalClearedAmount.toLocaleString()}), ${voidedBetsCount} open bet(s) voided`,
+      ip: req.ip || '127.0.0.1',
+      createdAt: now,
+    });
+
+    saveDatabase();
+    res.json({
+      branchName: branch.branchName,
+      settledAccountsCount,
+      totalClearedAmount,
+      voidedBetsCount,
+    });
+  });
+
+  // Update Game API configuration per sport (Admin / SDM only)
+  app.put('/api/admin/game-apis/:sport', requireAuth, requireAdminRole, (req: AuthedRequest, res) => {
+    if (req.auth?.role !== 'SDM') {
+      res.status(403).json({ error: 'Only Admin (Super Duper Master) can configure Game APIs.' });
+      return;
+    }
+    const sport = req.params.sport as SportKey;
+    const cfg = db.gameApis.find((g) => g.sport === sport);
+    if (!cfg) {
+      res.status(404).json({ error: 'Game API slot not found.' });
+      return;
+    }
+
+    if (typeof req.body?.enabled === 'boolean') cfg.enabled = req.body.enabled;
+    if (typeof req.body?.endpointUrl === 'string') cfg.endpointUrl = req.body.endpointUrl.trim();
+    if (['none', 'bearer', 'header', 'query'].includes(req.body?.authType)) {
+      cfg.authType = req.body.authType;
+    }
+    if (typeof req.body?.authHeaderName === 'string' && req.body.authHeaderName.trim()) {
+      cfg.authHeaderName = req.body.authHeaderName.trim();
+    }
+    if (typeof req.body?.apiKey === 'string' && req.body.apiKey.trim()) {
+      cfg.apiKey = req.body.apiKey.trim();
+    }
+    if (typeof req.body?.pollIntervalSec === 'number' && req.body.pollIntervalSec >= 2) {
+      cfg.pollIntervalSec = Math.min(300, Math.round(req.body.pollIntervalSec));
+    }
+    if (typeof req.body?.dataPath === 'string') {
+      cfg.dataPath = req.body.dataPath.trim();
+    }
+
+    if (!cfg.endpointUrl) {
+      cfg.lastStatus = 'unconfigured';
+      cfg.lastMessage = `Ready for your ${cfg.label} API endpoint`;
+    } else {
+      lastGameApiPollAt.set(sport, 0);
+    }
+
+    saveDatabase();
+    res.json({ gameApi: toPublicGameApi(cfg) });
+  });
+
+  // Test & Sync Live Game API safely through backend proxy
+  app.post('/api/admin/game-apis/:sport/test', requireAuth, requireAdminRole, async (req: AuthedRequest, res) => {
+    if (req.auth?.role !== 'SDM') {
+      res.status(403).json({ error: 'Only Admin (Super Duper Master) can test and sync Game APIs.' });
+      return;
+    }
+    const sport = req.params.sport as SportKey;
+    const cfg = db.gameApis.find((g) => g.sport === sport);
+    if (!cfg) {
+      res.status(404).json({ error: 'Game API slot not found.' });
+      return;
+    }
+
+    try {
+      const result = await syncGameApiFromConfig(
+        cfg,
+        {
+          endpointUrl: typeof req.body?.endpointUrl === 'string' ? req.body.endpointUrl : undefined,
+          apiKey: typeof req.body?.apiKey === 'string' ? req.body.apiKey : undefined,
+          authType: req.body?.authType,
+          authHeaderName: typeof req.body?.authHeaderName === 'string' ? req.body.authHeaderName : undefined,
+          dataPath: typeof req.body?.dataPath === 'string' ? req.body.dataPath : undefined,
+        },
+        Boolean(req.body?.syncToExchange)
+      );
+
+      if (!result.ok) {
+        res.status(result.status ? 502 : 400).json({
+          error: result.error || 'Failed to sync Game API.',
+          status: result.status,
+          preview: result.preview,
+          gameApi: toPublicGameApi(cfg),
+        });
+        return;
+      }
+
+      lastGameApiPollAt.set(sport, Date.now());
+      res.json({
+        ok: true,
+        status: result.status,
+        importedCount: result.importedCount,
+        gameApi: toPublicGameApi(cfg),
+        preview: result.preview,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to reach API endpoint.';
+      cfg.lastStatus = 'error';
+      cfg.lastSyncAt = new Date().toISOString();
+      cfg.lastMessage = msg;
+      saveDatabase();
+      res.status(400).json({ error: msg, gameApi: toPublicGameApi(cfg) });
+    }
+  });
+
+  // Add or update managed Match/Market
+  app.post('/api/admin/matches', requireAuth, requireAdminRole, (req: AuthedRequest, res) => {
+    if (req.auth?.role === 'DASHBOARD') {
+      res.status(403).json({ error: 'Dashboard desk cannot manage matches.' });
+      return;
+    }
+    const sport = String(req.body?.sport || 'cricket') as SportKey;
+    const title = String(req.body?.title || '').trim();
+    const league = String(req.body?.league || 'Exchange Market').trim();
+    const startTime = String(req.body?.startTime || 'Live').trim();
+    const runnerA = String(req.body?.runnerA || 'Team A').trim();
+    const runnerB = String(req.body?.runnerB || 'Team B').trim();
+    const backA = Number(req.body?.backA || 1.9);
+    const layA = Number(req.body?.layA || 1.94);
+    const backB = Number(req.body?.backB || 2.02);
+    const layB = Number(req.body?.layB || 2.06);
+
+    if (!title || !ALL_SPORTS.includes(sport)) {
+      res.status(400).json({ error: 'Valid sport and match title required.' });
+      return;
+    }
+
+    const match: MatchMarket = {
+      id: `match-${Date.now()}`,
+      sport,
+      league,
+      title,
+      startTime,
+      isLive: Boolean(req.body?.isLive ?? true),
+      hasMO: true,
+      hasBM: Boolean(req.body?.hasBM ?? sport === 'cricket'),
+      hasFancy: Boolean(req.body?.hasFancy ?? sport === 'cricket'),
+      betLocked: false,
+      source: 'managed',
+      runners: [
+        { name: runnerA, backPrice: backA, backSize: '25K', layPrice: layA, laySize: '25K' },
+        { name: runnerB, backPrice: backB, backSize: '25K', layPrice: layB, laySize: '25K' },
+      ],
+    };
+
+    db.matches.unshift(match);
+    saveDatabase();
+    res.json({ match });
+  });
+
+  app.patch('/api/admin/matches/:id', requireAuth, requireAdminRole, (req: AuthedRequest, res) => {
+    if (req.auth?.role === 'DASHBOARD') {
+      res.status(403).json({ error: 'Dashboard desk cannot manage matches.' });
+      return;
+    }
+    const match = db.matches.find((m) => m.id === req.params.id);
+    if (!match) {
+      res.status(404).json({ error: 'Match not found.' });
+      return;
+    }
+    if (typeof req.body?.betLocked === 'boolean') match.betLocked = req.body.betLocked;
+    if (typeof req.body?.isLive === 'boolean') match.isLive = req.body.isLive;
+    if (typeof req.body?.hasBM === 'boolean') match.hasBM = req.body.hasBM;
+    if (typeof req.body?.hasFancy === 'boolean') match.hasFancy = req.body.hasFancy;
+    if (Array.isArray(req.body?.runners)) match.runners = req.body.runners;
+    saveDatabase();
+    res.json({ match });
+  });
+
+  // Settle or Void a Bet (Profit -> Client ID; House outcome -> Upline)
+  app.post('/api/admin/bets/:id/settle', requireAuth, requireAdminRole, (req: AuthedRequest, res) => {
+    if (req.auth?.role !== 'SDM' && req.auth?.role !== 'SM') {
+      res.status(403).json({ error: 'Only Admin or Super Master can settle bets.' });
+      return;
+    }
+    const bet = db.bets.find((b) => b.id === req.params.id);
+    if (!bet || bet.status !== 'MATCHED') {
+      res.status(400).json({ error: 'Open matched bet not found.' });
+      return;
+    }
+    const outcome = req.body?.outcome as 'WON' | 'LOST' | 'VOID';
+    if (!['WON', 'LOST', 'VOID'].includes(outcome)) {
+      res.status(400).json({ error: 'Outcome must be WON, LOST, or VOID.' });
+      return;
+    }
+
+    const user = db.accounts.find((a) => a.id === bet.userId);
+    if (!user) {
+      res.status(404).json({ error: 'Bettor account not found.' });
+      return;
+    }
+
+    user.exposure = Math.max(0, Math.round((user.exposure - bet.liability) * 100) / 100);
+    let payout = 0;
+    if (outcome === 'WON') {
+      bet.status = 'SETTLED_WON';
+      bet.pnl = bet.potentialProfit;
+      payout = bet.liability + bet.potentialProfit;
+      user.myPL = Math.round((user.myPL + bet.potentialProfit) * 100) / 100;
+      user.settlementBalance = Math.round((user.settlementBalance + bet.potentialProfit) * 100) / 100;
+      applyUplinePLFlow(user, bet.potentialProfit);
+    } else if (outcome === 'LOST') {
+      bet.status = 'SETTLED_LOST';
+      bet.pnl = -bet.liability;
+      payout = 0;
+      user.myPL = Math.round((user.myPL - bet.liability) * 100) / 100;
+      user.settlementBalance = Math.round((user.settlementBalance - bet.liability) * 100) / 100;
+      applyUplinePLFlow(user, -bet.liability);
+    } else {
+      bet.status = 'VOID';
+      bet.pnl = 0;
+      payout = bet.liability;
+    }
+
+    user.chips = Math.round((user.chips + payout) * 100) / 100;
+    db.ledger.unshift({
+      id: `led-${Date.now()}`,
+      accountId: user.id,
+      username: user.username,
+      type: 'BET_SETTLED',
+      credit: payout,
+      debit: 0,
+      balanceAfter: user.chips,
+      remark: `Bet ${outcome}: ${bet.matchTitle} (${bet.runnerName})`,
+      counterparty: req.auth.username,
+      createdAt: new Date().toISOString(),
+    });
+    saveDatabase();
+    res.json({ bet });
+  });
+
+  // Settle all open bets on a Match by declaring winning runner or VOID
+  app.post('/api/admin/matches/:id/settle-all', requireAuth, requireAdminRole, (req: AuthedRequest, res) => {
+    if (req.auth?.role !== 'SDM') {
+      res.status(403).json({ error: 'Only Admin can settle an entire match.' });
+      return;
+    }
+    const match = db.matches.find((m) => m.id === req.params.id);
+    if (!match) {
+      res.status(404).json({ error: 'Match not found.' });
+      return;
+    }
+    const winnerRunner = String(req.body?.winnerRunner || '').trim();
+    const isVoid = winnerRunner === '__VOID__';
+    if (!isVoid && !match.runners.some((r) => r.name === winnerRunner)) {
+      res.status(400).json({ error: 'Select a valid winning runner or VOID.' });
+      return;
+    }
+
+    const openBets = db.bets.filter((b) => b.matchId === match.id && b.status === 'MATCHED');
+    const now = new Date().toISOString();
+
+    for (const bet of openBets) {
+      const user = db.accounts.find((a) => a.id === bet.userId);
+      if (!user) continue;
+
+      user.exposure = Math.max(0, Math.round((user.exposure - bet.liability) * 100) / 100);
+      let payout = 0;
+
+      if (isVoid) {
+        bet.status = 'VOID';
+        bet.pnl = 0;
+        payout = bet.liability;
+      } else {
+        const runnerMatched = bet.runnerName === winnerRunner;
+        const clientWon = (bet.side === 'BACK' && runnerMatched) || (bet.side === 'LAY' && !runnerMatched);
+        if (clientWon) {
+          bet.status = 'SETTLED_WON';
+          bet.pnl = bet.potentialProfit;
+          payout = bet.liability + bet.potentialProfit;
+          user.myPL = Math.round((user.myPL + bet.potentialProfit) * 100) / 100;
+          user.settlementBalance = Math.round((user.settlementBalance + bet.potentialProfit) * 100) / 100;
+          applyUplinePLFlow(user, bet.potentialProfit);
+        } else {
+          bet.status = 'SETTLED_LOST';
+          bet.pnl = -bet.liability;
+          payout = 0;
+          user.myPL = Math.round((user.myPL - bet.liability) * 100) / 100;
+          user.settlementBalance = Math.round((user.settlementBalance - bet.liability) * 100) / 100;
+          applyUplinePLFlow(user, -bet.liability);
+        }
+      }
+
+      user.chips = Math.round((user.chips + payout) * 100) / 100;
+      db.ledger.unshift({
+        id: `led-${Date.now()}-${bet.id}`,
+        accountId: user.id,
+        username: user.username,
+        type: 'BET_SETTLED',
+        credit: payout,
+        debit: 0,
+        balanceAfter: user.chips,
+        remark: `Match Settled (${isVoid ? 'VOID' : `Winner: ${winnerRunner}`}): ${bet.matchTitle}`,
+        counterparty: req.auth.username,
+        createdAt: now,
+      });
+    }
+
+    match.betLocked = true;
+    match.isLive = false;
+    saveDatabase();
+    res.json({ settledCount: openBets.length });
+  });
+
+  // =========================================================================
+  // APILX Multi-Provider Live Casino / Slots Seamless Wallet & Launch Integration
+  // Supports Amatic, PGSoft, Amusnet, Pragmatic + fallback default APILX_* env vars
+  // =========================================================================
+  const APILX_PROVIDER_SPECS = [
+    { id: 'amatic' as const, name: 'Amatic', envPrefix: 'APILX_AMATIC', defaultBaseUrl: 'https://apiam.lxgame.io' },
+    { id: 'pgsoft' as const, name: 'PGSoft', envPrefix: 'APILX_PGSOFT', defaultBaseUrl: 'https://ggapi.loginxgameapi.com' },
+    { id: 'amusnet' as const, name: 'Amusnet', envPrefix: 'APILX_AMUSNET', defaultBaseUrl: 'https://apiang.gitamus.net' },
+    { id: 'pragmatic' as const, name: 'Pragmatic', envPrefix: 'APILX_PRAGMATIC', defaultBaseUrl: 'https://apipl.lxgame.io' },
+  ];
+
+  const APILX_CALLBACK_SPECS = [
+    { name: 'GetBalance', path: '/api/apilx/GetBalance', aliasPath: '/GetBalance' },
+    { name: 'Withdraw', path: '/api/apilx/Withdraw', aliasPath: '/Withdraw' },
+    { name: 'Deposit', path: '/api/apilx/Deposit', aliasPath: '/Deposit' },
+    { name: 'BetWin', path: '/api/apilx/BetWin', aliasPath: '/BetWin' },
+    { name: 'RollbackTransaction', path: '/api/apilx/RollbackTransaction', aliasPath: '/RollbackTransaction' },
+    { name: 'FreeGameStatus', path: '/api/apilx/FreeGameStatus', aliasPath: '/FreeGameStatus' },
+    { name: 'FreeGameEnd', path: '/api/apilx/FreeGameEnd', aliasPath: '/FreeGameEnd' },
+  ];
+
+  const getApilxEnvConfig = () => {
+    const rawBase = (process.env.APILX_BASE_URL || 'https://apiv2.apilx.com').trim();
+    const sharedAgentId = (process.env.APILX_AGENT_ID || '').trim();
+    const sharedApiToken = (process.env.APILX_API_TOKEN || '').trim();
+    const sharedSecretKey = (process.env.APILX_SECRET_KEY || '').trim();
+
+    const providers = APILX_PROVIDER_SPECS.map((spec) => {
+      const baseUrl = (process.env[`${spec.envPrefix}_BASE_URL`] || spec.defaultBaseUrl).trim().replace(/\/+$/, '');
+      const agentId = (process.env[`${spec.envPrefix}_AGENT_ID`] || sharedAgentId).trim();
+      const apiToken = (process.env[`${spec.envPrefix}_API_TOKEN`] || '').trim();
+      const secretKey = (process.env[`${spec.envPrefix}_SECRET_KEY`] || '').trim();
+      return {
+        id: spec.id,
+        name: spec.name,
+        baseUrl,
+        agentId,
+        apiToken,
+        secretKey,
+        configured: Boolean(agentId && apiToken && secretKey),
+      };
+    });
+
+    return {
+      baseUrl: rawBase.replace(/\/+$/, ''),
+      agentId: sharedAgentId,
+      apiToken: sharedApiToken,
+      secretKey: sharedSecretKey,
+      providers,
+    };
+  };
+
+  const computeApilxSign = (secretKey: string, message: string): string =>
+    crypto
+      .createHmac('sha256', Buffer.from(secretKey, 'utf8'))
+      .update(Buffer.from(message, 'utf8'))
+      .digest('hex')
+      .toUpperCase();
+
+  const safeEqualUtf8 = (a: string, b: string): boolean => {
+    if (!a || !b || a.length !== b.length) return false;
+    try {
+      return crypto.timingSafeEqual(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
+    } catch {
+      return false;
+    }
+  };
+
+  const verifyApilxCallbackAuth = (
+    providedAgentId: unknown,
+    providedSign: unknown,
+    candidateMessages: string[],
+    forcedProviderId?: string
+  ): { ok: true; agentId: string; providerName: string } | { ok: false; code: number; message: string } => {
+    const cfg = getApilxEnvConfig();
+    const activeSecretHolders: Array<{ name: string; agentId: string; secretKey: string }> = [];
+
+    for (const p of cfg.providers) {
+      if (forcedProviderId && p.id !== forcedProviderId) continue;
+      if (p.agentId && p.secretKey) {
+        activeSecretHolders.push({ name: p.name, agentId: p.agentId, secretKey: p.secretKey });
+      }
+    }
+    if (!forcedProviderId && cfg.agentId && cfg.secretKey) {
+      activeSecretHolders.push({ name: 'APILX', agentId: cfg.agentId, secretKey: cfg.secretKey });
+    }
+
+    if (activeSecretHolders.length === 0) {
+      return {
+        ok: false,
+        code: 4,
+        message: 'APILX agent credentials are not configured on server.',
+      };
+    }
+
+    const agentStr = String(providedAgentId ?? '').trim();
+    const matchingHolders = activeSecretHolders.filter(
+      (h) => agentStr && safeEqualUtf8(agentStr, h.agentId)
+    );
+    if (matchingHolders.length === 0) {
+      return { ok: false, code: 4, message: 'Invalid Agent' };
+    }
+
+    const signStr = String(providedSign ?? '').trim().toUpperCase();
+    if (!/^[0-9A-F]{64}$/.test(signStr)) {
+      return { ok: false, code: 3, message: 'Invalid Sign' };
+    }
+
+    for (const holder of matchingHolders) {
+      const matched = candidateMessages.some((msg) => {
+        const expected = computeApilxSign(holder.secretKey, msg);
+        return safeEqualUtf8(signStr, expected);
+      });
+      if (matched) {
+        return { ok: true, agentId: agentStr, providerName: holder.name };
+      }
+    }
+    return { ok: false, code: 3, message: 'Invalid Sign' };
+  };
+
+  const findApilxClientAccount = (rawUserId: unknown): StoredAccount | undefined => {
+    const uid = String(rawUserId ?? '').trim();
+    if (!uid) return undefined;
+    const lower = uid.toLowerCase();
+    return db.accounts.find(
+      (a) => a.role === 'CLIENT' && (a.username.toLowerCase() === lower || a.id === uid)
+    );
+  };
+
+  const ensureApilxTxList = (): ApilxTransactionRecord[] => {
+    if (!Array.isArray(db.apilxTransactions)) {
+      db.apilxTransactions = [];
+    }
+    return db.apilxTransactions;
+  };
+
+  // Admin SDM status endpoint (never exposes secrets)
+  app.get('/api/admin/apilx/status', requireAuth, requireAdminRole, (req: AuthedRequest, res) => {
+    if (req.auth?.role !== 'SDM') {
+      res.status(403).json({ error: 'Only Admin (Super Duper Master) can view APILX integration status.' });
+      return;
+    }
+    const cfg = getApilxEnvConfig();
+    const anyProviderConfigured = cfg.providers.some((p) => p.configured);
+    const defaultConfigured = Boolean(cfg.agentId && cfg.apiToken && cfg.secretKey);
+    const statusPayload: ApilxIntegrationStatus = {
+      configured: anyProviderConfigured || defaultConfigured,
+      hasAgentId: Boolean(cfg.agentId) || cfg.providers.some((p) => Boolean(p.agentId)),
+      hasApiToken: Boolean(cfg.apiToken) || cfg.providers.some((p) => Boolean(p.apiToken)),
+      hasSecretKey: Boolean(cfg.secretKey) || cfg.providers.some((p) => Boolean(p.secretKey)),
+      baseUrl: cfg.baseUrl,
+      transactionCount: ensureApilxTxList().length,
+      providers: cfg.providers.map((p) => ({
+        id: p.id,
+        name: p.name,
+        baseUrl: p.baseUrl,
+        configured: p.configured,
+        hasAgentId: Boolean(p.agentId),
+        hasApiToken: Boolean(p.apiToken),
+        hasSecretKey: Boolean(p.secretKey),
+        callbackPath: '/api/apilx',
+      })),
+      callbackPaths: APILX_CALLBACK_SPECS,
+    };
+    res.json(statusPayload);
+  });
+
+  // Cached server-side /gamelist catalog per provider (15-min TTL)
+  const APILX_GAMELIST_CACHE_TTL_MS = 15 * 60 * 1000;
+  const apilxGameListCache = new Map<
+    ApilxProviderId,
+    { fetchedAt: number; games: ApilxCatalogGame[]; lastError?: string }
+  >();
+
+  const sanitizeHttpsImageUrl = (raw: unknown): string => {
+    const val = String(raw || '').trim();
+    if (!val) return '';
+    try {
+      const parsed = new URL(val);
+      return parsed.protocol === 'https:' ? parsed.toString() : '';
+    } catch {
+      return '';
+    }
+  };
+
+  const fetchProviderGameList = async (
+    prov: ReturnType<typeof getApilxEnvConfig>['providers'][number],
+    forceRefresh = false
+  ): Promise<{ games: ApilxCatalogGame[]; error?: string }> => {
+    if (!prov.apiToken) {
+      return { games: [], error: `${prov.name} API token not configured.` };
+    }
+    const cached = apilxGameListCache.get(prov.id);
+    if (!forceRefresh && cached && Date.now() - cached.fetchedAt < APILX_GAMELIST_CACHE_TTL_MS) {
+      return { games: cached.games, ...(cached.lastError ? { error: cached.lastError } : {}) };
+    }
+
+    try {
+      const targetUrl = await assertSafePublicUrl(`${prov.baseUrl}/gamelist`);
+      if (targetUrl.protocol !== 'https:') {
+        return { games: cached?.games || [], error: `${prov.name} base URL must use https://.` };
+      }
+
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 12000);
+      let upstream = await fetch(targetUrl.toString(), {
+        method: 'GET',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${prov.apiToken}`,
+        },
+        signal: controller.signal,
+      });
+      if (upstream.status === 405) {
+        upstream = await fetch(targetUrl.toString(), {
+          method: 'POST',
+          headers: {
+            Accept: 'application/json',
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${prov.apiToken}`,
+          },
+          body: '',
+          signal: controller.signal,
+        });
+      }
+      clearTimeout(timer);
+
+      const payload = (await upstream.json().catch(() => null)) as {
+        code?: number;
+        message?: string;
+        data?: Array<Record<string, unknown>>;
+      } | null;
+
+      if (!upstream.ok || !payload || payload.code !== 0 || !Array.isArray(payload.data)) {
+        const errMsg =
+          payload?.message || `${prov.name} gamelist returned status ${upstream.status}.`;
+        apilxGameListCache.set(prov.id, {
+          fetchedAt: Date.now() - APILX_GAMELIST_CACHE_TTL_MS + 60 * 1000,
+          games: cached?.games || [],
+          lastError: errMsg,
+        });
+        return { games: cached?.games || [], error: errMsg };
+      }
+
+      const normalized: ApilxCatalogGame[] = [];
+      for (const item of payload.data) {
+        const gameid = Number(item.gameid ?? item.gameID ?? item.id);
+        const name = String(item.name ?? item.gameName ?? '').trim();
+        if (!Number.isInteger(gameid) || gameid <= 0 || !name) continue;
+        const iconUrl =
+          sanitizeHttpsImageUrl(item.iconurl3) ||
+          sanitizeHttpsImageUrl(item.iconurl2) ||
+          sanitizeHttpsImageUrl(item.iconurl1);
+        const rawMiniBet = Number(item.miniBet ?? item.minBet);
+        normalized.push({
+          provider: prov.id,
+          providerName: prov.name,
+          vendorId: String(item.vendorid || prov.name).trim(),
+          gameid,
+          name: name.slice(0, 120),
+          symbol: String(item.symbol || '').trim().slice(0, 80),
+          iconUrl,
+          ...(Number.isFinite(rawMiniBet) && rawMiniBet > 0 ? { miniBet: rawMiniBet } : {}),
+        });
+      }
+
+      apilxGameListCache.set(prov.id, {
+        fetchedAt: Date.now(),
+        games: normalized,
+      });
+      return { games: normalized };
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : `Unable to fetch ${prov.name} games.`;
+      apilxGameListCache.set(prov.id, {
+        fetchedAt: Date.now() - APILX_GAMELIST_CACHE_TTL_MS + 60 * 1000,
+        games: cached?.games || [],
+        lastError: errMsg,
+      });
+      return { games: cached?.games || [], error: errMsg };
+    }
+  };
+
+  // Public/Client list of configured APILX providers (zero secrets)
+  app.get('/api/client/apilx/providers', (_req, res) => {
+    const cfg = getApilxEnvConfig();
+    res.json({
+      providers: cfg.providers.map((p) => ({
+        id: p.id,
+        name: p.name,
+        configured: p.configured,
+      })),
+    });
+  });
+
+  // Public/Client live catalog fetched via server-side Bearer tokens (zero secrets exposed)
+  app.get('/api/client/apilx/gamelist', async (req, res) => {
+    const cfg = getApilxEnvConfig();
+    const providerParam = String(req.query.provider || 'all').trim().toLowerCase();
+    const searchQuery = String(req.query.q || '').trim().toLowerCase();
+    const forceRefresh = req.query.refresh === '1';
+
+    const targetProviders = cfg.providers.filter(
+      (p) => p.configured && (providerParam === 'all' || !providerParam || p.id === providerParam)
+    );
+
+    const results = await Promise.all(
+      targetProviders.map(async (prov) => ({
+        prov,
+        ...(await fetchProviderGameList(prov, forceRefresh)),
+      }))
+    );
+
+    const counts: Record<string, number> = {};
+    const errors: Record<string, string> = {};
+    let combined: ApilxCatalogGame[] = [];
+
+    for (const r of results) {
+      counts[r.prov.id] = r.games.length;
+      if (r.error) errors[r.prov.id] = r.error;
+      combined = combined.concat(r.games);
+    }
+
+    if (searchQuery) {
+      combined = combined.filter(
+        (g) =>
+          g.name.toLowerCase().includes(searchQuery) ||
+          g.vendorId.toLowerCase().includes(searchQuery) ||
+          String(g.gameid) === searchQuery
+      );
+    }
+
+    res.json({
+      providers: cfg.providers.map((p) => ({
+        id: p.id,
+        name: p.name,
+        configured: p.configured,
+        gameCount: counts[p.id] ?? apilxGameListCache.get(p.id)?.games.length ?? 0,
+      })),
+      total: combined.length,
+      games: combined,
+      errors,
+    });
+  });
+
+  // Admin SDM endpoint to force-refresh live /gamelist counts for all 4 providers
+  app.post('/api/admin/apilx/sync-gamelist', requireAuth, requireAdminRole, async (req: AuthedRequest, res) => {
+    if (req.auth?.role !== 'SDM') {
+      res.status(403).json({ error: 'Only Admin (Super Duper Master) can sync live provider game catalogs.' });
+      return;
+    }
+    const cfg = getApilxEnvConfig();
+    const results = await Promise.all(
+      cfg.providers.map(async (prov) => {
+        if (!prov.configured) {
+          return { id: prov.id, name: prov.name, configured: false, count: 0, error: 'Missing env keys' };
+        }
+        const fetched = await fetchProviderGameList(prov, true);
+        return {
+          id: prov.id,
+          name: prov.name,
+          configured: true,
+          count: fetched.games.length,
+          ...(fetched.error ? { error: fetched.error } : {}),
+        };
+      })
+    );
+    res.json({ ok: true, providers: results });
+  });
+
+  // Client outbound /userAuth game launch endpoint (supports Amatic, PGSoft, Amusnet, Pragmatic)
+  app.post('/api/client/apilx/launch', requireAuth, async (req: AuthedRequest, res) => {
+    const acc = db.accounts.find((a) => a.id === req.auth?.sub);
+    if (!acc || acc.role !== 'CLIENT') {
+      res.status(403).json({ error: 'Only client accounts can launch games.' });
+      return;
+    }
+    if (!requirePasswordChangeComplete(acc, res)) return;
+    const lock = isAccountEffectivelyLocked(acc);
+    if (lock.userLocked || lock.betLocked) {
+      res.status(403).json({ error: 'Account or betting is locked on your ID.' });
+      return;
+    }
+    if (!acc.enabledSports.includes('casino')) {
+      res.status(403).json({ error: 'Live Casino is not enabled on your branch.' });
+      return;
+    }
+
+    const cfg = getApilxEnvConfig();
+    const requestedProvider = String(req.body?.provider || '').trim().toLowerCase();
+    const matchedProvider =
+      cfg.providers.find((p) => p.id === requestedProvider) ||
+      cfg.providers.find((p) => p.configured);
+
+    const launchBaseUrl = matchedProvider?.baseUrl || cfg.baseUrl;
+    const launchAgentId = matchedProvider?.agentId || cfg.agentId;
+    const launchApiToken = matchedProvider?.apiToken || cfg.apiToken;
+    const launchProviderLabel = matchedProvider?.name || 'APILX';
+
+    if (!launchAgentId || !launchApiToken) {
+      res.status(503).json({
+        error: `${launchProviderLabel} server credentials are not configured yet.`,
+      });
+      return;
+    }
+
+    const gameID = Number(req.body?.gameID ?? req.body?.gameId);
+    if (!Number.isInteger(gameID) || gameID <= 0) {
+      res.status(400).json({ error: 'Valid numeric gameID is required.' });
+      return;
+    }
+    const lang =
+      String(req.body?.lang || 'en')
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z]/g, '')
+        .slice(0, 4) || 'en';
+
+    try {
+      const targetUrl = await assertSafePublicUrl(`${launchBaseUrl}/userAuth`);
+      if (targetUrl.protocol !== 'https:') {
+        res.status(400).json({ error: 'Provider base URL must use https://.' });
+        return;
+      }
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 10000);
+      const upstream = await fetch(targetUrl.toString(), {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${launchApiToken}`,
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify({
+          agentID: launchAgentId,
+          userID: acc.username,
+          gameID,
+          lang,
+        }),
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+
+      const data = (await upstream.json().catch(() => ({}))) as {
+        code?: number;
+        message?: string;
+        url?: string;
+      };
+      if (!upstream.ok || data.code !== 0 || typeof data.url !== 'string') {
+        res.status(502).json({
+          error:
+            data.message ||
+            `${launchProviderLabel} returned error code ${data.code ?? upstream.status}.`,
+        });
+        return;
+      }
+      const launchParsed = new URL(data.url);
+      if (launchParsed.protocol !== 'https:' && launchParsed.protocol !== 'http:') {
+        res.status(502).json({ error: 'Invalid launch URL returned by provider.' });
+        return;
+      }
+      res.json({
+        ok: true,
+        url: launchParsed.toString(),
+        provider: matchedProvider?.id || 'default',
+        providerName: launchProviderLabel,
+        gameID,
+      });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : `Unable to reach ${launchProviderLabel}.`,
+      });
+    }
+  });
+
+  // 1. APILX GetBalance Callback
+  const handleApilxGetBalance = (req: Request, res: Response) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const forcedProvider = typeof req.params?.provider === 'string' ? req.params.provider.toLowerCase() : undefined;
+    const agentID = String(body.agentID ?? '').trim();
+    const userID = String(body.userID ?? body.userid ?? '').trim();
+    const gameID = body.gameID !== undefined ? String(body.gameID) : body.gameid !== undefined ? String(body.gameid) : '';
+    const sign = body.sign;
+
+    const auth = verifyApilxCallbackAuth(
+      agentID,
+      sign,
+      [`${agentID}${userID}${gameID}`, `${agentID}${userID}`],
+      forcedProvider
+    );
+    if (!auth.ok) {
+      res.json({ code: auth.code, message: auth.message });
+      return;
+    }
+    if (!userID) {
+      res.json({ code: 2, message: 'Wrong input parameters' });
+      return;
+    }
+    const acc = findApilxClientAccount(userID);
+    if (!acc) {
+      res.json({ code: 5, message: 'Cannot find specified user id' });
+      return;
+    }
+    res.json({
+      code: 0,
+      message: '',
+      balance: Number(acc.chips.toFixed(2)),
+    });
+  };
+
+  // 2. APILX Withdraw Callback (Bet Debit)
+  const handleApilxWithdraw = (req: Request, res: Response) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const forcedProvider = typeof req.params?.provider === 'string' ? req.params.provider.toLowerCase() : undefined;
+    const agentID = String(body.agentID ?? '').trim();
+    const userID = String(body.userID ?? body.userid ?? '').trim();
+    const rawAmount = Number(body.amount);
+    const transactionID = String(body.transactionID ?? '').trim();
+    const roundID = String(body.roundID ?? '').trim();
+    const gameIDNum = Number(body.gameID ?? body.gameid ?? 0);
+    const gameIDStr = body.gameID !== undefined ? String(body.gameID) : body.gameid !== undefined ? String(body.gameid) : '';
+    const freeSpinID = String(body.freeSpinID ?? '').trim();
+    const isBonusWin = body.isBonusWin !== undefined ? String(body.isBonusWin) : '';
+
+    if (!userID || !transactionID || !roundID || !Number.isFinite(rawAmount) || rawAmount <= 0) {
+      const authPre = verifyApilxCallbackAuth(agentID, body.sign, [''], forcedProvider);
+      if (!authPre.ok && authPre.code === 4) {
+        res.json({ code: authPre.code, message: authPre.message });
+        return;
+      }
+      res.json({ code: 2, message: 'Wrong input parameters' });
+      return;
+    }
+
+    const amount = Math.round(rawAmount * 100) / 100;
+    const amtFixed = amount.toFixed(2);
+    const auth = verifyApilxCallbackAuth(
+      agentID,
+      body.sign,
+      [
+        `${agentID}${userID}${amtFixed}${transactionID}${roundID}`,
+        `${agentID}${userID}${amtFixed}${transactionID}${roundID}${gameIDStr}`,
+        `${agentID}${userID}${amtFixed}${transactionID}${roundID}${gameIDStr}${freeSpinID}${isBonusWin}`,
+      ],
+      forcedProvider
+    );
+    if (!auth.ok) {
+      res.json({ code: auth.code, message: auth.message });
+      return;
+    }
+
+    const acc = findApilxClientAccount(userID);
+    if (!acc) {
+      res.json({ code: 5, message: 'Cannot find specified user id' });
+      return;
+    }
+    const txList = ensureApilxTxList();
+    if (txList.some((t) => t.transactionID === transactionID)) {
+      res.json({ code: 11, message: 'Duplicate transaction.' });
+      return;
+    }
+    const lock = isAccountEffectivelyLocked(acc);
+    if (lock.userLocked || lock.betLocked) {
+      res.json({ code: 1, message: 'Account or betting is locked.' });
+      return;
+    }
+    if (acc.chips < amount) {
+      res.json({ code: 6, message: 'Insufficient funds' });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const platformTransactionID = `apx-w-${crypto.randomBytes(8).toString('hex')}`;
+    acc.chips = Math.round((acc.chips - amount) * 100) / 100;
+    acc.myPL = Math.round((acc.myPL - amount) * 100) / 100;
+    acc.settlementBalance = Math.round((acc.settlementBalance - amount) * 100) / 100;
+    applyUplinePLFlow(acc, -amount);
+
+    txList.unshift({
+      transactionID,
+      platformTransactionID,
+      type: 'WITHDRAW',
+      userId: acc.id,
+      username: acc.username,
+      gameID: Number.isFinite(gameIDNum) ? gameIDNum : 0,
+      roundID,
+      amount,
+      netChipsDelta: -amount,
+      netPLDelta: -amount,
+      rolledBack: false,
+      ...(freeSpinID ? { freeSpinID } : {}),
+      ...(isBonusWin !== '' ? { isBonusWin: Number(isBonusWin) || 0 } : {}),
+      createdAt: now,
+    });
+    if (txList.length > 5000) txList.length = 5000;
+
+    db.bets.unshift({
+      id: `apx-bet-${transactionID}`,
+      userId: acc.id,
+      username: acc.username,
+      branchName: acc.branchName,
+      sport: 'casino',
+      matchId: `apilx-game-${gameIDStr || '0'}`,
+      matchTitle: `${auth.providerName} #${gameIDStr || '0'}`,
+      marketType: 'CASINO',
+      runnerName: `Round ${roundID.slice(0, 12)}`,
+      side: 'BACK',
+      odds: 2,
+      stake: amount,
+      potentialProfit: amount,
+      liability: amount,
+      status: 'SETTLED_LOST',
+      pnl: -amount,
+      placedAt: now,
+    });
+    db.ledger.unshift({
+      id: `led-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+      accountId: acc.id,
+      username: acc.username,
+      type: 'BET_PLACED',
+      credit: 0,
+      debit: amount,
+      balanceAfter: acc.chips,
+      remark: `${auth.providerName} Bet Debit · Game #${gameIDStr || '0'} · Round ${roundID.slice(0, 10)}`,
+      counterparty: auth.providerName.toUpperCase(),
+      createdAt: now,
+    });
+    saveDatabase();
+
+    res.json({
+      code: 0,
+      message: '',
+      platformTransactionID,
+      balance: Number(acc.chips.toFixed(2)),
+    });
+  };
+
+  // 3. APILX Deposit Callback (Win Credit)
+  const handleApilxDeposit = (req: Request, res: Response) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const forcedProvider = typeof req.params?.provider === 'string' ? req.params.provider.toLowerCase() : undefined;
+    const agentID = String(body.agentID ?? '').trim();
+    const userID = String(body.userID ?? body.userid ?? '').trim();
+    const rawAmount = Number(body.amount);
+    const refTransactionID = String(body.refTransactionID ?? '').trim();
+    const transactionID = String(body.transactionID ?? '').trim();
+    const roundID = String(body.roundID ?? '').trim();
+    const gameIDNum = Number(body.gameID ?? body.gameid ?? 0);
+    const gameIDStr = body.gameID !== undefined ? String(body.gameID) : body.gameid !== undefined ? String(body.gameid) : '';
+    const freeSpinID = String(body.freeSpinID ?? '').trim();
+    const isBonusWin = body.isBonusWin !== undefined ? String(body.isBonusWin) : '';
+
+    if (!userID || !transactionID || !roundID || !Number.isFinite(rawAmount) || rawAmount < 0) {
+      res.json({ code: 2, message: 'Wrong input parameters' });
+      return;
+    }
+
+    const amount = Math.round(rawAmount * 100) / 100;
+    const amtFixed = amount.toFixed(2);
+    const auth = verifyApilxCallbackAuth(
+      agentID,
+      body.sign,
+      [
+        `${agentID}${userID}${amtFixed}${refTransactionID}${transactionID}${roundID}`,
+        `${agentID}${userID}${amtFixed}${refTransactionID}${transactionID}${roundID}${gameIDStr}`,
+        `${agentID}${userID}${amtFixed}${transactionID}${roundID}`,
+        `${agentID}${userID}${amtFixed}${transactionID}${roundID}${gameIDStr}`,
+      ],
+      forcedProvider
+    );
+    if (!auth.ok) {
+      res.json({ code: auth.code, message: auth.message });
+      return;
+    }
+
+    const acc = findApilxClientAccount(userID);
+    if (!acc) {
+      res.json({ code: 5, message: 'Cannot find specified user id' });
+      return;
+    }
+    const txList = ensureApilxTxList();
+    if (txList.some((t) => t.transactionID === transactionID)) {
+      res.json({ code: 11, message: 'Duplicate transaction.' });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const platformTransactionID = `apx-d-${crypto.randomBytes(8).toString('hex')}`;
+    if (amount > 0) {
+      acc.chips = Math.round((acc.chips + amount) * 100) / 100;
+      acc.myPL = Math.round((acc.myPL + amount) * 100) / 100;
+      acc.settlementBalance = Math.round((acc.settlementBalance + amount) * 100) / 100;
+      applyUplinePLFlow(acc, amount);
+    }
+
+    txList.unshift({
+      transactionID,
+      platformTransactionID,
+      type: 'DEPOSIT',
+      userId: acc.id,
+      username: acc.username,
+      gameID: Number.isFinite(gameIDNum) ? gameIDNum : 0,
+      roundID,
+      ...(refTransactionID ? { refTransactionID } : {}),
+      amount,
+      netChipsDelta: amount,
+      netPLDelta: amount,
+      rolledBack: false,
+      ...(freeSpinID ? { freeSpinID } : {}),
+      ...(isBonusWin !== '' ? { isBonusWin: Number(isBonusWin) || 0 } : {}),
+      createdAt: now,
+    });
+    if (txList.length > 5000) txList.length = 5000;
+
+    const matchedBet = refTransactionID
+      ? db.bets.find((b) => b.id === `apx-bet-${refTransactionID}`)
+      : db.bets.find((b) => b.userId === acc.id && b.runnerName === `Round ${roundID.slice(0, 12)}`);
+    if (matchedBet) {
+      matchedBet.pnl = Math.round((matchedBet.pnl + amount) * 100) / 100;
+      matchedBet.status = matchedBet.pnl >= 0 ? 'SETTLED_WON' : 'SETTLED_LOST';
+      if (matchedBet.stake > 0 && amount > 0) {
+        matchedBet.odds = Math.round((amount / matchedBet.stake) * 100) / 100;
+      }
+    } else if (amount > 0) {
+      db.bets.unshift({
+        id: `apx-win-${transactionID}`,
+        userId: acc.id,
+        username: acc.username,
+        branchName: acc.branchName,
+        sport: 'casino',
+        matchId: `apilx-game-${gameIDStr || '0'}`,
+        matchTitle: `${auth.providerName} #${gameIDStr || '0'}`,
+        marketType: 'CASINO',
+        runnerName: `Round ${roundID.slice(0, 12)}`,
+        side: 'BACK',
+        odds: 1,
+        stake: 0,
+        potentialProfit: amount,
+        liability: 0,
+        status: 'SETTLED_WON',
+        pnl: amount,
+        placedAt: now,
+      });
+    }
+
+    if (amount > 0) {
+      db.ledger.unshift({
+        id: `led-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+        accountId: acc.id,
+        username: acc.username,
+        type: 'BET_SETTLED',
+        credit: amount,
+        debit: 0,
+        balanceAfter: acc.chips,
+        remark: `${auth.providerName} Win Credit · Game #${gameIDStr || '0'} · Round ${roundID.slice(0, 10)}`,
+        counterparty: auth.providerName.toUpperCase(),
+        createdAt: now,
+      });
+    }
+    saveDatabase();
+
+    res.json({
+      code: 0,
+      message: '',
+      platformTransactionID,
+      balance: Number(acc.chips.toFixed(2)),
+    });
+  };
+
+  // 4. APILX BetWin Callback (Single-call Bet Debit + Win Credit)
+  const handleApilxBetWin = (req: Request, res: Response) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const forcedProvider = typeof req.params?.provider === 'string' ? req.params.provider.toLowerCase() : undefined;
+    const agentID = String(body.agentID ?? '').trim();
+    const userID = String(body.userID ?? body.userid ?? '').trim();
+    const rawBet = Number(body.betAmount);
+    const rawWin = Number(body.winAmount);
+    const transactionID = String(body.transactionID ?? '').trim();
+    const roundID = String(body.roundID ?? '').trim();
+    const gameIDNum = Number(body.gameID ?? body.gameid ?? 0);
+    const gameIDStr = body.gameID !== undefined ? String(body.gameID) : body.gameid !== undefined ? String(body.gameid) : '';
+    const freeSpinID = String(body.freeSpinID ?? '').trim();
+    const isBonusWin = body.isBonusWin !== undefined ? String(body.isBonusWin) : '';
+
+    if (
+      !userID ||
+      !transactionID ||
+      !roundID ||
+      !Number.isFinite(rawBet) ||
+      rawBet < 0 ||
+      !Number.isFinite(rawWin) ||
+      rawWin < 0
+    ) {
+      res.json({ code: 2, message: 'Wrong input parameters' });
+      return;
+    }
+
+    const betAmount = Math.round(rawBet * 100) / 100;
+    const winAmount = Math.round(rawWin * 100) / 100;
+    const betFixed = betAmount.toFixed(2);
+    const winFixed = winAmount.toFixed(2);
+
+    const auth = verifyApilxCallbackAuth(
+      agentID,
+      body.sign,
+      [
+        `${agentID}${userID}${betFixed}${winFixed}${transactionID}${roundID}`,
+        `${agentID}${userID}${betFixed}${winFixed}${transactionID}${roundID}${gameIDStr}`,
+      ],
+      forcedProvider
+    );
+    if (!auth.ok) {
+      res.json({ code: auth.code, message: auth.message });
+      return;
+    }
+
+    const acc = findApilxClientAccount(userID);
+    if (!acc) {
+      res.json({ code: 5, message: 'Cannot find specified user id' });
+      return;
+    }
+    const txList = ensureApilxTxList();
+    if (txList.some((t) => t.transactionID === transactionID)) {
+      res.json({ code: 11, message: 'Duplicate transaction.' });
+      return;
+    }
+    const lock = isAccountEffectivelyLocked(acc);
+    if (lock.userLocked || lock.betLocked) {
+      res.json({ code: 1, message: 'Account or betting is locked.' });
+      return;
+    }
+    if (acc.chips < betAmount) {
+      res.json({ code: 6, message: 'Insufficient funds' });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const net = Math.round((winAmount - betAmount) * 100) / 100;
+    const platformTransactionID = `apx-bw-${crypto.randomBytes(8).toString('hex')}`;
+
+    acc.chips = Math.round((acc.chips - betAmount + winAmount) * 100) / 100;
+    if (net !== 0) {
+      acc.myPL = Math.round((acc.myPL + net) * 100) / 100;
+      acc.settlementBalance = Math.round((acc.settlementBalance + net) * 100) / 100;
+      applyUplinePLFlow(acc, net);
+    }
+
+    txList.unshift({
+      transactionID,
+      platformTransactionID,
+      type: 'BETWIN',
+      userId: acc.id,
+      username: acc.username,
+      gameID: Number.isFinite(gameIDNum) ? gameIDNum : 0,
+      roundID,
+      amount: net,
+      betAmount,
+      winAmount,
+      netChipsDelta: net,
+      netPLDelta: net,
+      rolledBack: false,
+      ...(freeSpinID ? { freeSpinID } : {}),
+      ...(isBonusWin !== '' ? { isBonusWin: Number(isBonusWin) || 0 } : {}),
+      createdAt: now,
+    });
+    if (txList.length > 5000) txList.length = 5000;
+
+    db.bets.unshift({
+      id: `apx-bet-${transactionID}`,
+      userId: acc.id,
+      username: acc.username,
+      branchName: acc.branchName,
+      sport: 'casino',
+      matchId: `apilx-game-${gameIDStr || '0'}`,
+      matchTitle: `${auth.providerName} #${gameIDStr || '0'}`,
+      marketType: 'CASINO',
+      runnerName: `Round ${roundID.slice(0, 12)}`,
+      side: 'BACK',
+      odds: betAmount > 0 ? Math.max(1, Math.round((winAmount / betAmount) * 100) / 100) : 1,
+      stake: betAmount,
+      potentialProfit: Math.max(0, net),
+      liability: betAmount,
+      status: net >= 0 ? 'SETTLED_WON' : 'SETTLED_LOST',
+      pnl: net,
+      placedAt: now,
+    });
+    db.ledger.unshift({
+      id: `led-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+      accountId: acc.id,
+      username: acc.username,
+      type: 'BET_SETTLED',
+      credit: net > 0 ? net : 0,
+      debit: net < 0 ? Math.abs(net) : 0,
+      balanceAfter: acc.chips,
+      remark: `${auth.providerName} BetWin · Bet ${betAmount} / Win ${winAmount} · Game #${gameIDStr || '0'}`,
+      counterparty: auth.providerName.toUpperCase(),
+      createdAt: now,
+    });
+    saveDatabase();
+
+    res.json({
+      code: 0,
+      message: '',
+      platformTransactionID,
+      balance: Number(acc.chips.toFixed(2)),
+    });
+  };
+
+  // 5. APILX RollbackTransaction Callback
+  const handleApilxRollback = (req: Request, res: Response) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const forcedProvider = typeof req.params?.provider === 'string' ? req.params.provider.toLowerCase() : undefined;
+    const agentID = String(body.agentID ?? '').trim();
+    const userID = String(body.userID ?? body.userid ?? '').trim();
+    const refTransactionID = String(body.refTransactionID ?? '').trim();
+    const gameIDStr = body.gameID !== undefined ? String(body.gameID) : body.gameid !== undefined ? String(body.gameid) : '';
+
+    if (!userID || !refTransactionID) {
+      res.json({ code: 2, message: 'Wrong input parameters' });
+      return;
+    }
+
+    const auth = verifyApilxCallbackAuth(
+      agentID,
+      body.sign,
+      [`${agentID}${userID}${refTransactionID}${gameIDStr}`, `${agentID}${userID}${refTransactionID}`],
+      forcedProvider
+    );
+    if (!auth.ok) {
+      res.json({ code: auth.code, message: auth.message });
+      return;
+    }
+
+    const acc = findApilxClientAccount(userID);
+    if (!acc) {
+      res.json({ code: 5, message: 'Cannot find specified user id' });
+      return;
+    }
+
+    const txList = ensureApilxTxList();
+    const targetTx = txList.find(
+      (t) => t.transactionID === refTransactionID && t.userId === acc.id
+    );
+    if (!targetTx) {
+      res.json({ code: 8, message: 'Could not find reference transaction id.' });
+      return;
+    }
+    if (targetTx.rolledBack) {
+      res.json({ code: 9, message: 'Transaction is already rolled back' });
+      return;
+    }
+
+    const reverseChips = Math.round(-targetTx.netChipsDelta * 100) / 100;
+    const reversePL = Math.round(-targetTx.netPLDelta * 100) / 100;
+    acc.chips = Math.max(0, Math.round((acc.chips + reverseChips) * 100) / 100);
+    if (reversePL !== 0) {
+      acc.myPL = Math.round((acc.myPL + reversePL) * 100) / 100;
+      acc.settlementBalance = Math.round((acc.settlementBalance + reversePL) * 100) / 100;
+      applyUplinePLFlow(acc, reversePL);
+    }
+
+    const now = new Date().toISOString();
+    targetTx.rolledBack = true;
+    targetTx.rolledBackAt = now;
+
+    const betRec = db.bets.find(
+      (b) => b.id === `apx-bet-${refTransactionID}` || b.id === `apx-win-${refTransactionID}`
+    );
+    if (betRec) {
+      betRec.status = 'VOID';
+      betRec.pnl = 0;
+    }
+
+    db.ledger.unshift({
+      id: `led-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+      accountId: acc.id,
+      username: acc.username,
+      type: 'BET_SETTLED',
+      credit: reverseChips > 0 ? reverseChips : 0,
+      debit: reverseChips < 0 ? Math.abs(reverseChips) : 0,
+      balanceAfter: acc.chips,
+      remark: `${auth.providerName} Rollback (${refTransactionID})`,
+      counterparty: auth.providerName.toUpperCase(),
+      createdAt: now,
+    });
+    saveDatabase();
+
+    res.json({ code: 0, message: '' });
+  };
+
+  // 6 & 7. APILX FreeGameStatus & FreeGameEnd Optional Callbacks
+  const handleApilxFreeGameStatus = (req: Request, res: Response) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const forcedProvider = typeof req.params?.provider === 'string' ? req.params.provider.toLowerCase() : undefined;
+    const agentID = String(body.agentID ?? '').trim();
+    const freeSpinID = String(body.freeSpinID ?? '').trim();
+    const remainCount = String(body.remainCount ?? '');
+    const totalWinNum = Number(body.totalWin ?? 0);
+    const totalWinFixed = Number.isFinite(totalWinNum) ? totalWinNum.toFixed(2) : '0.00';
+
+    const auth = verifyApilxCallbackAuth(
+      agentID,
+      body.sign,
+      [`${agentID}${freeSpinID}${remainCount}${totalWinFixed}`],
+      forcedProvider
+    );
+    if (!auth.ok) {
+      res.json({ code: auth.code, message: auth.message });
+      return;
+    }
+    res.json({ code: 0, message: '' });
+  };
+
+  const handleApilxFreeGameEnd = (req: Request, res: Response) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const forcedProvider = typeof req.params?.provider === 'string' ? req.params.provider.toLowerCase() : undefined;
+    const agentID = String(body.agentID ?? '').trim();
+    const freeSpinID = String(body.freeSpinID ?? '').trim();
+
+    const auth = verifyApilxCallbackAuth(
+      agentID,
+      body.sign,
+      [`${agentID}${freeSpinID}`],
+      forcedProvider
+    );
+    if (!auth.ok) {
+      res.json({ code: auth.code, message: auth.message });
+      return;
+    }
+    res.json({ code: 0, message: '' });
+  };
+
+  // Mount under /api/apilx/*, /api/apilx/:provider/*, and root POST /*
+  app.post('/api/apilx/GetBalance', handleApilxGetBalance);
+  app.post('/api/apilx/:provider/GetBalance', handleApilxGetBalance);
+  app.post('/GetBalance', handleApilxGetBalance);
+
+  app.post('/api/apilx/Withdraw', handleApilxWithdraw);
+  app.post('/api/apilx/:provider/Withdraw', handleApilxWithdraw);
+  app.post('/Withdraw', handleApilxWithdraw);
+
+  app.post('/api/apilx/Deposit', handleApilxDeposit);
+  app.post('/api/apilx/:provider/Deposit', handleApilxDeposit);
+  app.post('/Deposit', handleApilxDeposit);
+
+  app.post('/api/apilx/BetWin', handleApilxBetWin);
+  app.post('/api/apilx/:provider/BetWin', handleApilxBetWin);
+  app.post('/BetWin', handleApilxBetWin);
+
+  app.post('/api/apilx/RollbackTransaction', handleApilxRollback);
+  app.post('/api/apilx/:provider/RollbackTransaction', handleApilxRollback);
+  app.post('/RollbackTransaction', handleApilxRollback);
+
+  app.post('/api/apilx/FreeGameStatus', handleApilxFreeGameStatus);
+  app.post('/api/apilx/:provider/FreeGameStatus', handleApilxFreeGameStatus);
+  app.post('/FreeGameStatus', handleApilxFreeGameStatus);
+
+  app.post('/api/apilx/FreeGameEnd', handleApilxFreeGameEnd);
+  app.post('/api/apilx/:provider/FreeGameEnd', handleApilxFreeGameEnd);
+  app.post('/FreeGameEnd', handleApilxFreeGameEnd);
+
+  if (process.env.NODE_ENV !== 'production') {
+    const vite = await createViteServer({
+      server: {
+        middlewareMode: true,
+        hmr: false,
+        ws: { server: httpServer },
+      },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distPath = path.resolve(process.cwd(), 'dist');
+    const distClientPath = path.resolve(process.cwd(), 'dist-client');
+    const distMasterPath = path.resolve(process.cwd(), 'dist-master');
+    const hasSplitBuilds = fs.existsSync(distClientPath) && fs.existsSync(distMasterPath);
+
+    if (hasSplitBuilds) {
+      const clientStatic = express.static(distClientPath);
+      const masterStatic = express.static(distMasterPath);
+      const defaultStatic = express.static(distPath);
+
+      const resolveSiteTarget = (req: express.Request): 'client' | 'master' | 'default' => {
+        const host = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+          .split(',')[0]
+          .trim()
+          .toLowerCase();
+        const isSubdomainClient = host.startsWith('client.') || host.startsWith('play.');
+        const isSubdomainMaster =
+          host.startsWith('sdm.') ||
+          host.startsWith('master.') ||
+          host.startsWith('dashboard.') ||
+          host.startsWith('dasbord.') ||
+          host.startsWith('admin.');
+
+        if (process.env.SITE_MODE === 'client') return 'client';
+        if (process.env.SITE_MODE === 'master') return 'master';
+        if (isSubdomainClient) return 'client';
+        if (isSubdomainMaster) return 'master';
+        if (req.path.startsWith('/client') || req.path.startsWith('/signup')) return 'client';
+        if (
+          req.path.startsWith('/sdm') ||
+          req.path.startsWith('/master') ||
+          req.path.startsWith('/dashboard') ||
+          req.path.startsWith('/dasbord') ||
+          req.path.startsWith('/admin')
+        ) {
+          return 'master';
+        }
+        return 'default';
+      };
+
+      app.use('/sdm', masterStatic);
+      app.use('/master', masterStatic);
+      app.use('/dashboard', masterStatic);
+      app.use('/dasbord', masterStatic);
+      app.use('/admin', masterStatic);
+      app.use('/client', clientStatic);
+      app.use((req, res, next) => {
+        const target = resolveSiteTarget(req);
+        const primary =
+          target === 'client' ? clientStatic : target === 'master' ? masterStatic : defaultStatic;
+        const fallbacks =
+          target === 'client'
+            ? [masterStatic, defaultStatic]
+            : target === 'master'
+              ? [clientStatic, defaultStatic]
+              : [clientStatic, masterStatic];
+
+        primary(req, res, (err) => {
+          if (err) return next(err);
+          fallbacks[0](req, res, (err2) => {
+            if (err2) return next(err2);
+            fallbacks[1](req, res, next);
+          });
+        });
+      });
+      app.get('*', (req, res) => {
+        if (req.path.startsWith('/assets/')) {
+          res.status(404).end();
+          return;
+        }
+        const target = resolveSiteTarget(req);
+        if (target === 'client') {
+          res.sendFile(path.join(distClientPath, 'index.html'));
+        } else if (target === 'master') {
+          res.sendFile(path.join(distMasterPath, 'index.html'));
+        } else {
+          res.sendFile(path.join(distPath, 'index.html'));
+        }
+      });
+    } else {
+      app.use(express.static(distPath));
+      app.get('*', (req, res) => {
+        if (req.path.startsWith('/assets/')) {
+          res.status(404).end();
+          return;
+        }
+        res.sendFile(path.join(distPath, 'index.html'));
+      });
+    }
+  }
+
+  // Automatic background Game API poller for connected endpoints
+  let pollInFlight = false;
+  setInterval(async () => {
+    if (pollInFlight) return;
+    pollInFlight = true;
+    try {
+      const nowMs = Date.now();
+      for (const cfg of db.gameApis) {
+        if (!cfg.enabled || !cfg.endpointUrl) continue;
+        const intervalMs = Math.max(2000, (cfg.pollIntervalSec || 5) * 1000);
+        const lastRun = lastGameApiPollAt.get(cfg.sport) || 0;
+        if (nowMs - lastRun < intervalMs) continue;
+        lastGameApiPollAt.set(cfg.sport, nowMs);
+        try {
+          await syncGameApiFromConfig(cfg, undefined, true);
+        } catch {
+          // Keep server running if an upstream feed temporarily errors
+        }
+      }
+    } finally {
+      pollInFlight = false;
+    }
+  }, 2000);
+
+  httpServer.listen(PORT, '0.0.0.0', () => {
+    console.log(`WINZILLA BOOK server running on http://0.0.0.0:${PORT} (Data: ${DB_PATH})`);
+  });
+
+  const dbLoadedAtMs = Date.now();
+  const gracefulFlush = () => {
+    try {
+      const diskMtime = fs.existsSync(DB_PATH) ? fs.statSync(DB_PATH).mtimeMs : 0;
+      // Do not overwrite external CLI resets or manual backup restores on shutdown
+      if (diskMtime <= dbLoadedAtMs) {
+        // State is already persisted synchronously on every write; avoid stale flush
+      }
+    } catch {
+      // Ignore shutdown flush check error
+    }
+    process.exit(0);
+  };
+  process.once('SIGINT', gracefulFlush);
+  process.once('SIGTERM', gracefulFlush);
+}
+
+startServer().catch((err) => {
+  console.error('Failed to start WINZILLA BOOK server:', err);
+  process.exit(1);
+});

@@ -1,0 +1,665 @@
+{
+  "entities": {
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Trusted administrator account record for role verification.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the administrator.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified administrator email address.",
+          "maxLength": 254
+        },
+        "fbCreatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when admin doc was created."
+        },
+        "fbUpdatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when admin doc was last updated."
+        }
+      },
+      "required": ["uid", "email", "fbCreatedAt", "fbUpdatedAt"]
+    },
+    "WorkspaceMeta": {
+      "title": "WorkspaceMeta",
+      "description": "Root persistent state metadata for a WINZILLA BOOK workspace.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the workspace owner.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerEmail": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified email address of the workspace owner.",
+          "maxLength": 254
+        },
+        "siteName": {
+          "type": "string",
+          "description": "Display brand name of the exchange.",
+          "maxLength": 120
+        },
+        "newsTicker": {
+          "type": "string",
+          "description": "Scrolling news ticker banner text.",
+          "maxLength": 1000
+        },
+        "sdmClaimed": {
+          "type": "boolean",
+          "description": "Whether SDM root account has been claimed."
+        },
+        "openBucketCursor": {
+          "type": "number",
+          "description": "Round-robin open bucket pointer for automatic signups."
+        },
+        "defaultSessionExpiryMinutes": {
+          "type": "number",
+          "description": "Default admin/master/dashboard session timeout in minutes."
+        },
+        "sdmRecoveryHash": {
+          "type": "string",
+          "description": "Hashed SDM recovery key.",
+          "maxLength": 512
+        },
+        "accountCount": {
+          "type": "number",
+          "description": "Total synced accounts count."
+        },
+        "dwCount": {
+          "type": "number",
+          "description": "Total synced deposit/withdraw requests count."
+        },
+        "supportPhone": {
+          "type": "string",
+          "description": "Global site support mobile phone number.",
+          "maxLength": 32
+        },
+        "supportWhatsapp": {
+          "type": "string",
+          "description": "Global site WhatsApp support link.",
+          "maxLength": 500
+        },
+        "apkDownloadUrl": {
+          "type": "string",
+          "description": "Direct Android APK download URL configured by SDM.",
+          "maxLength": 500
+        },
+        "fbCreatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp on creation."
+        },
+        "fbUpdatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp on update."
+        }
+      },
+      "required": [
+        "ownerUid",
+        "ownerEmail",
+        "siteName",
+        "newsTicker",
+        "sdmClaimed",
+        "openBucketCursor",
+        "accountCount",
+        "dwCount",
+        "fbCreatedAt",
+        "fbUpdatedAt"
+      ]
+    },
+    "WorkspaceAccount": {
+      "title": "WorkspaceAccount",
+      "description": "Persisted SDM, Super Master, Master, Branch, Dashboard Desk, or Client account.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "username": { "type": "string", "maxLength": 64 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "role": {
+          "type": "string",
+          "enum": ["SDM", "SM", "M", "BR", "DASHBOARD", "CLIENT"],
+          "maxLength": 20
+        },
+        "parentId": { "type": "string", "maxLength": 128 },
+        "branchName": { "type": "string", "maxLength": 160 },
+        "branchCode": { "type": "string", "maxLength": 64 },
+        "bucketStatus": {
+          "type": "string",
+          "enum": ["OPEN", "CLOSED"],
+          "maxLength": 16
+        },
+        "signupType": {
+          "type": "string",
+          "enum": ["MANUAL", "SIGNUP"],
+          "maxLength": 16
+        },
+        "isMultiLogin": { "type": "boolean" },
+        "multiLoginParentId": { "type": "string", "maxLength": 128 },
+        "ownerMasterId": { "type": "string", "maxLength": 128 },
+        "twoFactorEnabled": { "type": "boolean" },
+        "sessionExpiryMinutes": { "type": "number" },
+        "sessionVersion": { "type": "number" },
+        "chips": { "type": "number" },
+        "creditLimit": { "type": "number" },
+        "exposure": { "type": "number" },
+        "uplinkPL": { "type": "number" },
+        "myPL": { "type": "number" },
+        "settlementBalance": { "type": "number" },
+        "bonusRedeemed": { "type": "number" },
+        "affComm": { "type": "number" },
+        "commissionPct": { "type": "number" },
+        "partnershipPct": { "type": "number" },
+        "betLocked": { "type": "boolean" },
+        "userLocked": { "type": "boolean" },
+        "enabledSports": { "type": "array" },
+        "vipLevel": { "type": "string", "maxLength": 64 },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "otpChannel": {
+          "type": "string",
+          "enum": ["WHATSAPP", "SMS"],
+          "maxLength": 16
+        },
+        "mustChangePassword": { "type": "boolean" },
+        "buttonValues": { "type": "array" },
+        "savedWithdrawAccounts": { "type": "array" },
+        "supportPhone": { "type": "string", "maxLength": 32 },
+        "supportWhatsapp": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "passwordHash": { "type": "string", "maxLength": 512 },
+        "twoFactorSecret": { "type": "string", "maxLength": 256 },
+        "twoFactorPendingSecret": { "type": "string", "maxLength": 256 },
+        "twoFactorEnabledAt": { "type": "string", "maxLength": 64 },
+        "fbCreatedAt": { "type": "string", "format": "date-time" },
+        "fbUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerUid",
+        "id",
+        "username",
+        "displayName",
+        "role",
+        "branchName",
+        "branchCode",
+        "bucketStatus",
+        "chips",
+        "creditLimit",
+        "exposure",
+        "uplinkPL",
+        "myPL",
+        "settlementBalance",
+        "commissionPct",
+        "partnershipPct",
+        "betLocked",
+        "userLocked",
+        "enabledSports",
+        "createdAt",
+        "passwordHash",
+        "fbCreatedAt",
+        "fbUpdatedAt"
+      ]
+    },
+    "WorkspacePaymentAccount": {
+      "title": "WorkspacePaymentAccount",
+      "description": "Bank / UPI / QR Scanner payment account configured from a Dashboard Desk.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "accountId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "upiId": { "type": "string", "maxLength": 160 },
+        "upiName": { "type": "string", "maxLength": 160 },
+        "bankName": { "type": "string", "maxLength": 160 },
+        "accountHolder": { "type": "string", "maxLength": 160 },
+        "accountNumber": { "type": "string", "maxLength": 64 },
+        "ifscCode": { "type": "string", "maxLength": 32 },
+        "note": { "type": "string", "maxLength": 500 },
+        "scannerImage": { "type": "string", "maxLength": 750000 },
+        "minAmount": { "type": "number" },
+        "maxAmount": { "type": "number" },
+        "isActive": { "type": "boolean" },
+        "updatedAt": { "type": "string", "maxLength": 64 },
+        "fbCreatedAt": { "type": "string", "format": "date-time" },
+        "fbUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerUid",
+        "accountId",
+        "id",
+        "upiId",
+        "upiName",
+        "bankName",
+        "accountHolder",
+        "accountNumber",
+        "ifscCode",
+        "note",
+        "isActive",
+        "fbCreatedAt",
+        "fbUpdatedAt"
+      ]
+    },
+    "WorkspaceDwRequest": {
+      "title": "WorkspaceDwRequest",
+      "description": "Client or Dashboard deposit/withdraw request record.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": { "type": "string", "maxLength": 128 },
+        "username": { "type": "string", "maxLength": 64 },
+        "branchId": { "type": "string", "maxLength": 128 },
+        "branchName": { "type": "string", "maxLength": 160 },
+        "type": { "type": "string", "enum": ["DEPOSIT", "WITHDRAW"], "maxLength": 16 },
+        "amount": { "type": "number" },
+        "method": { "type": "string", "enum": ["UPI", "BANK", "CASH"], "maxLength": 16 },
+        "reference": { "type": "string", "maxLength": 200 },
+        "accountDetails": { "type": "string", "maxLength": 500 },
+        "payoutUtr": { "type": "string", "maxLength": 200 },
+        "sourceMode": { "type": "string", "enum": ["CLIENT", "MANUAL", "UTR_FORM"], "maxLength": 24 },
+        "addedBy": { "type": "string", "maxLength": 64 },
+        "removedBy": { "type": "string", "maxLength": 64 },
+        "removedAt": { "type": "string", "maxLength": 64 },
+        "slipImage": { "type": "string", "maxLength": 750000 },
+        "paymentAccountId": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["PENDING", "APPROVED", "REJECTED"], "maxLength": 16 },
+        "decisionReason": { "type": "string", "maxLength": 500 },
+        "processedBy": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "processedAt": { "type": "string", "maxLength": 64 },
+        "fbCreatedAt": { "type": "string", "format": "date-time" },
+        "fbUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerUid",
+        "id",
+        "userId",
+        "username",
+        "branchId",
+        "branchName",
+        "type",
+        "amount",
+        "method",
+        "reference",
+        "status",
+        "createdAt",
+        "fbCreatedAt",
+        "fbUpdatedAt"
+      ]
+    },
+    "WorkspaceBet": {
+      "title": "WorkspaceBet",
+      "description": "Persisted bet record.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128 },
+        "username": { "type": "string", "maxLength": 64 },
+        "branchName": { "type": "string", "maxLength": 160 },
+        "sport": { "type": "string", "maxLength": 32 },
+        "matchId": { "type": "string", "maxLength": 128 },
+        "matchTitle": { "type": "string", "maxLength": 200 },
+        "marketType": { "type": "string", "maxLength": 24 },
+        "runnerName": { "type": "string", "maxLength": 200 },
+        "side": { "type": "string", "enum": ["BACK", "LAY"], "maxLength": 8 },
+        "odds": { "type": "number" },
+        "stake": { "type": "number" },
+        "potentialProfit": { "type": "number" },
+        "liability": { "type": "number" },
+        "status": { "type": "string", "maxLength": 24 },
+        "pnl": { "type": "number" },
+        "placedAt": { "type": "string", "maxLength": 64 },
+        "fbCreatedAt": { "type": "string", "format": "date-time" },
+        "fbUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerUid",
+        "id",
+        "userId",
+        "username",
+        "branchName",
+        "sport",
+        "matchId",
+        "matchTitle",
+        "marketType",
+        "runnerName",
+        "side",
+        "odds",
+        "stake",
+        "potentialProfit",
+        "liability",
+        "status",
+        "pnl",
+        "placedAt",
+        "fbCreatedAt",
+        "fbUpdatedAt"
+      ]
+    },
+    "WorkspaceLedgerEntry": {
+      "title": "WorkspaceLedgerEntry",
+      "description": "Account ledger entry.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "accountId": { "type": "string", "maxLength": 128 },
+        "username": { "type": "string", "maxLength": 64 },
+        "type": { "type": "string", "maxLength": 32 },
+        "credit": { "type": "number" },
+        "debit": { "type": "number" },
+        "balanceAfter": { "type": "number" },
+        "remark": { "type": "string", "maxLength": 500 },
+        "counterparty": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "fbCreatedAt": { "type": "string", "format": "date-time" },
+        "fbUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerUid",
+        "id",
+        "accountId",
+        "username",
+        "type",
+        "credit",
+        "debit",
+        "balanceAfter",
+        "remark",
+        "counterparty",
+        "createdAt",
+        "fbCreatedAt",
+        "fbUpdatedAt"
+      ]
+    },
+    "WorkspaceSettlement": {
+      "title": "WorkspaceSettlement",
+      "description": "Settlement history record.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "accountId": { "type": "string", "maxLength": 128 },
+        "username": { "type": "string", "maxLength": 64 },
+        "role": { "type": "string", "maxLength": 20 },
+        "amount": { "type": "number" },
+        "direction": { "type": "string", "maxLength": 32 },
+        "reportSign": { "type": "string", "maxLength": 16 },
+        "method": { "type": "string", "maxLength": 32 },
+        "remark": { "type": "string", "maxLength": 500 },
+        "settledBy": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "fbCreatedAt": { "type": "string", "format": "date-time" },
+        "fbUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerUid",
+        "id",
+        "accountId",
+        "username",
+        "role",
+        "amount",
+        "direction",
+        "method",
+        "remark",
+        "settledBy",
+        "createdAt",
+        "fbCreatedAt",
+        "fbUpdatedAt"
+      ]
+    },
+    "WorkspaceMatch": {
+      "title": "WorkspaceMatch",
+      "description": "Managed or API-synced sportsbook market.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sport": { "type": "string", "maxLength": 32 },
+        "league": { "type": "string", "maxLength": 120 },
+        "title": { "type": "string", "maxLength": 200 },
+        "startTime": { "type": "string", "maxLength": 80 },
+        "scoreText": { "type": "string", "maxLength": 200 },
+        "isLive": { "type": "boolean" },
+        "hasMO": { "type": "boolean" },
+        "hasBM": { "type": "boolean" },
+        "hasFancy": { "type": "boolean" },
+        "betLocked": { "type": "boolean" },
+        "source": { "type": "string", "enum": ["api", "managed"], "maxLength": 16 },
+        "runners": { "type": "array" },
+        "bmRunners": { "type": "array" },
+        "fancyLines": { "type": "array" },
+        "fbCreatedAt": { "type": "string", "format": "date-time" },
+        "fbUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerUid",
+        "id",
+        "sport",
+        "league",
+        "title",
+        "startTime",
+        "isLive",
+        "hasMO",
+        "hasBM",
+        "hasFancy",
+        "betLocked",
+        "source",
+        "runners",
+        "fbCreatedAt",
+        "fbUpdatedAt"
+      ]
+    },
+    "WorkspaceGameApi": {
+      "title": "WorkspaceGameApi",
+      "description": "External sportsbook/casino game API configuration.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sport": { "type": "string", "maxLength": 32 },
+        "label": { "type": "string", "maxLength": 64 },
+        "enabled": { "type": "boolean" },
+        "endpointUrl": { "type": "string", "maxLength": 500 },
+        "authType": { "type": "string", "maxLength": 24 },
+        "authHeaderName": { "type": "string", "maxLength": 80 },
+        "apiKey": { "type": "string", "maxLength": 512 },
+        "pollIntervalSec": { "type": "number" },
+        "dataPath": { "type": "string", "maxLength": 120 },
+        "lastSyncAt": { "type": "string", "maxLength": 64 },
+        "lastStatus": { "type": "string", "maxLength": 24 },
+        "lastMessage": { "type": "string", "maxLength": 500 },
+        "fbCreatedAt": { "type": "string", "format": "date-time" },
+        "fbUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerUid",
+        "sport",
+        "label",
+        "enabled",
+        "endpointUrl",
+        "authType",
+        "authHeaderName",
+        "apiKey",
+        "pollIntervalSec",
+        "dataPath",
+        "lastStatus",
+        "lastMessage",
+        "fbCreatedAt",
+        "fbUpdatedAt"
+      ]
+    },
+    "WorkspaceCasinoGame": {
+      "title": "WorkspaceCasinoGame",
+      "description": "Live casino table configuration.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "slug": { "type": "string", "maxLength": 64 },
+        "title": { "type": "string", "maxLength": 160 },
+        "subtitle": { "type": "string", "maxLength": 240 },
+        "enabled": { "type": "boolean" },
+        "freePlayEnabled": { "type": "boolean" },
+        "minBet": { "type": "number" },
+        "maxBet": { "type": "number" },
+        "source": { "type": "string", "maxLength": 24 },
+        "launchUrl": { "type": "string", "maxLength": 500 },
+        "options": { "type": "array" },
+        "fbCreatedAt": { "type": "string", "format": "date-time" },
+        "fbUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerUid",
+        "id",
+        "slug",
+        "title",
+        "subtitle",
+        "enabled",
+        "freePlayEnabled",
+        "minBet",
+        "maxBet",
+        "options",
+        "fbCreatedAt",
+        "fbUpdatedAt"
+      ]
+    },
+    "WorkspaceHistoryEntry": {
+      "title": "WorkspaceHistoryEntry",
+      "description": "Audit log entry for account actions.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "accountId": { "type": "string", "maxLength": 128 },
+        "username": { "type": "string", "maxLength": 64 },
+        "action": { "type": "string", "maxLength": 64 },
+        "detail": { "type": "string", "maxLength": 500 },
+        "ip": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "fbCreatedAt": { "type": "string", "format": "date-time" },
+        "fbUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerUid",
+        "id",
+        "accountId",
+        "username",
+        "action",
+        "detail",
+        "ip",
+        "createdAt",
+        "fbCreatedAt",
+        "fbUpdatedAt"
+      ]
+    },
+    "WorkspaceDailyBranchPL": {
+      "title": "WorkspaceDailyBranchPL",
+      "description": "Daily P/L snapshot for a branch.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "date": { "type": "string", "maxLength": 32 },
+        "branchId": { "type": "string", "maxLength": 128 },
+        "pnl": { "type": "number" },
+        "fbCreatedAt": { "type": "string", "format": "date-time" },
+        "fbUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "date", "branchId", "pnl", "fbCreatedAt", "fbUpdatedAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Verified administrator role documents."
+    },
+    "/workspaces/{workspaceId}": {
+      "schema": { "$ref": "#/entities/WorkspaceMeta" },
+      "description": "Root workspace metadata document keyed by owner Firebase UID."
+    },
+    "/workspaces/{workspaceId}/accounts/{accountDocId}": {
+      "schema": { "$ref": "#/entities/WorkspaceAccount" },
+      "description": "All hierarchy and client accounts in the workspace."
+    },
+    "/workspaces/{workspaceId}/paymentAccounts/{paymentDocId}": {
+      "schema": { "$ref": "#/entities/WorkspacePaymentAccount" },
+      "description": "Dashboard Desk payment accounts and QR scanner images."
+    },
+    "/workspaces/{workspaceId}/dwRequests/{dwDocId}": {
+      "schema": { "$ref": "#/entities/WorkspaceDwRequest" },
+      "description": "Deposit and withdrawal requests."
+    },
+    "/workspaces/{workspaceId}/bets/{betDocId}": {
+      "schema": { "$ref": "#/entities/WorkspaceBet" },
+      "description": "Sportsbook and casino bet records."
+    },
+    "/workspaces/{workspaceId}/ledger/{ledgerDocId}": {
+      "schema": { "$ref": "#/entities/WorkspaceLedgerEntry" },
+      "description": "Financial ledger transactions."
+    },
+    "/workspaces/{workspaceId}/settlements/{settlementDocId}": {
+      "schema": { "$ref": "#/entities/WorkspaceSettlement" },
+      "description": "Upline and branch settlement records."
+    },
+    "/workspaces/{workspaceId}/matches/{matchDocId}": {
+      "schema": { "$ref": "#/entities/WorkspaceMatch" },
+      "description": "Active and historical match markets."
+    },
+    "/workspaces/{workspaceId}/gameApis/{apiDocId}": {
+      "schema": { "$ref": "#/entities/WorkspaceGameApi" },
+      "description": "Game API configuration entries."
+    },
+    "/workspaces/{workspaceId}/casinoGames/{gameDocId}": {
+      "schema": { "$ref": "#/entities/WorkspaceCasinoGame" },
+      "description": "Casino game configurations."
+    },
+    "/workspaces/{workspaceId}/history/{historyDocId}": {
+      "schema": { "$ref": "#/entities/WorkspaceHistoryEntry" },
+      "description": "Action audit trail entries."
+    },
+    "/workspaces/{workspaceId}/dailyBranchHistory/{dailyDocId}": {
+      "schema": { "$ref": "#/entities/WorkspaceDailyBranchPL" },
+      "description": "Daily branch P/L analytics history."
+    }
+  }
+}

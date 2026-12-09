@@ -1,0 +1,618 @@
+{
+  "siteName": "WINZILLA BOOK",
+  "newsTicker": "WELCOME TO WINZILLA BOOK · INSTANT DEPOSIT & WITHDRAW · LIVE CASINO & SPORTS EXCHANGE",
+  "sdmClaimed": true,
+  "openBucketCursor": 0,
+  "defaultSessionExpiryMinutes": 720,
+  "supportPhone": "",
+  "supportWhatsapp": "https://wa.me/919999999999",
+  "apkDownloadUrl": "",
+  "accounts": [
+    {
+      "id": "acc-sdm-root",
+      "username": "sdmwinzilla",
+      "displayName": "Winzilla Admin (SDM)",
+      "role": "SDM",
+      "parentId": null,
+      "branchName": "Head Office · Super Duper Master",
+      "branchCode": "SDM-HO-01",
+      "chips": 1000000000,
+      "creditLimit": 1000200000,
+      "exposure": 0,
+      "uplinkPL": 0,
+      "myPL": 0,
+      "settlementBalance": 0,
+      "commissionPct": 0,
+      "partnershipPct": 100,
+      "betLocked": false,
+      "userLocked": false,
+      "enabledSports": [
+        "cricket",
+        "football",
+        "tennis",
+        "horserace",
+        "greyhound",
+        "baseball",
+        "basketball",
+        "binary",
+        "casino",
+        "fantasy"
+      ],
+      "createdAt": "2026-11-28T20:36:13.257Z",
+      "passwordHash": "d29154fe7de1b115a39f4de8e5c72f0c:e5f8cf2efdc534095009c57ea645f55f2ba10d92f1071aec503db2f8b3f1c5a016c32a14f0eedff15dbea6e8b60bb25427d519c937fee72832ff30a3daf2c4fe",
+      "bucketStatus": "CLOSED",
+      "paymentDetails": {
+        "upiId": "winzilla.sdmho01@ybl",
+        "upiName": "Head Office · Super Duper Master Desk",
+        "bankName": "HDFC Bank",
+        "accountHolder": "Winzilla Head Office · Super Duper Master",
+        "accountNumber": "502000sdmh8821",
+        "ifscCode": "HDFC0000412",
+        "note": "Send payment to this branch account & submit UTR number for instant deposit approval.",
+        "updatedAt": "2026-11-28T21:55:26.697Z"
+      },
+      "sessionVersion": 4,
+      "commissionEarned": 0
+    },
+    {
+      "id": "acc-demo-1796576854306",
+      "username": "demouser",
+      "displayName": "Demo User",
+      "role": "CLIENT",
+      "parentId": "acc-sdm-root",
+      "branchName": "Head Office · Super Duper Master",
+      "branchCode": "SDM-HO-01",
+      "bucketStatus": "CLOSED",
+      "chips": 0,
+      "creditLimit": 0,
+      "exposure": 0,
+      "uplinkPL": 0,
+      "myPL": 0,
+      "settlementBalance": 0,
+      "bonusRedeemed": 0,
+      "affComm": 0,
+      "commissionPct": 0,
+      "partnershipPct": 0,
+      "betLocked": false,
+      "userLocked": false,
+      "enabledSports": [
+        "cricket",
+        "football",
+        "tennis",
+        "horserace",
+        "greyhound",
+        "baseball",
+        "basketball",
+        "binary",
+        "casino",
+        "fantasy"
+      ],
+      "notes": "1-Click Demo Player Account",
+      "createdAt": "2026-12-06T17:07:34.306Z",
+      "passwordHash": "108c0c016672ec1cae3fc7bb647f29d9:36d9800ff26dee34e7d22819a6a7c661929168970af63ebe234ddddf44fde1f10bb0ffddae761cac2d8dde78a28367bed93e27da5eb788d6c2c4b75d89db340a",
+      "sessionVersion": 1,
+      "buttonValues": [
+        100,
+        500,
+        1000,
+        5000,
+        10000,
+        25000,
+        50000
+      ],
+      "savedWithdrawAccounts": []
+    }
+  ],
+  "gameApis": [
+    {
+      "sport": "cricket",
+      "label": "Cricket",
+      "enabled": true,
+      "endpointUrl": "",
+      "authType": "bearer",
+      "authHeaderName": "Authorization",
+      "apiKey": "",
+      "pollIntervalSec": 5,
+      "dataPath": "data",
+      "lastSyncAt": null,
+      "lastStatus": "unconfigured",
+      "lastMessage": "Ready for your Cricket API endpoint"
+    },
+    {
+      "sport": "football",
+      "label": "Football",
+      "enabled": true,
+      "endpointUrl": "",
+      "authType": "bearer",
+      "authHeaderName": "Authorization",
+      "apiKey": "",
+      "pollIntervalSec": 5,
+      "dataPath": "data",
+      "lastSyncAt": null,
+      "lastStatus": "unconfigured",
+      "lastMessage": "Ready for your Football API endpoint"
+    },
+    {
+      "sport": "tennis",
+      "label": "Tennis",
+      "enabled": true,
+      "endpointUrl": "",
+      "authType": "bearer",
+      "authHeaderName": "Authorization",
+      "apiKey": "",
+      "pollIntervalSec": 5,
+      "dataPath": "data",
+      "lastSyncAt": null,
+      "lastStatus": "unconfigured",
+      "lastMessage": "Ready for your Tennis API endpoint"
+    },
+    {
+      "sport": "horserace",
+      "label": "Horserace",
+      "enabled": true,
+      "endpointUrl": "",
+      "authType": "bearer",
+      "authHeaderName": "Authorization",
+      "apiKey": "",
+      "pollIntervalSec": 10,
+      "dataPath": "races",
+      "lastSyncAt": null,
+      "lastStatus": "unconfigured",
+      "lastMessage": "Ready for your Horserace API endpoint"
+    },
+    {
+      "sport": "greyhound",
+      "label": "Greyhound",
+      "enabled": true,
+      "endpointUrl": "",
+      "authType": "bearer",
+      "authHeaderName": "Authorization",
+      "apiKey": "",
+      "pollIntervalSec": 10,
+      "dataPath": "races",
+      "lastSyncAt": null,
+      "lastStatus": "unconfigured",
+      "lastMessage": "Ready for your Greyhound API endpoint"
+    },
+    {
+      "sport": "baseball",
+      "label": "Baseball",
+      "enabled": true,
+      "endpointUrl": "",
+      "authType": "bearer",
+      "authHeaderName": "Authorization",
+      "apiKey": "",
+      "pollIntervalSec": 15,
+      "dataPath": "games",
+      "lastSyncAt": null,
+      "lastStatus": "unconfigured",
+      "lastMessage": "Ready for your Baseball API endpoint"
+    },
+    {
+      "sport": "basketball",
+      "label": "Basketball",
+      "enabled": true,
+      "endpointUrl": "",
+      "authType": "bearer",
+      "authHeaderName": "Authorization",
+      "apiKey": "",
+      "pollIntervalSec": 10,
+      "dataPath": "games",
+      "lastSyncAt": null,
+      "lastStatus": "unconfigured",
+      "lastMessage": "Ready for your Basketball API endpoint"
+    },
+    {
+      "sport": "binary",
+      "label": "Binary",
+      "enabled": true,
+      "endpointUrl": "",
+      "authType": "bearer",
+      "authHeaderName": "Authorization",
+      "apiKey": "",
+      "pollIntervalSec": 3,
+      "dataPath": "ticks",
+      "lastSyncAt": null,
+      "lastStatus": "unconfigured",
+      "lastMessage": "Ready for your Binary Market API endpoint"
+    },
+    {
+      "sport": "casino",
+      "label": "Live Casino",
+      "enabled": true,
+      "endpointUrl": "",
+      "authType": "header",
+      "authHeaderName": "x-api-key",
+      "apiKey": "",
+      "pollIntervalSec": 10,
+      "dataPath": "tables",
+      "lastSyncAt": null,
+      "lastStatus": "unconfigured",
+      "lastMessage": "Ready for your Casino Provider API endpoint"
+    },
+    {
+      "sport": "fantasy",
+      "label": "Fantasy Sports",
+      "enabled": true,
+      "endpointUrl": "",
+      "authType": "bearer",
+      "authHeaderName": "Authorization",
+      "apiKey": "",
+      "pollIntervalSec": 15,
+      "dataPath": "contests",
+      "lastSyncAt": null,
+      "lastStatus": "unconfigured",
+      "lastMessage": "Ready for your Fantasy Sports API endpoint"
+    }
+  ],
+  "casinoGames": [
+    {
+      "id": "cas-teen-patti",
+      "slug": "teen_patti",
+      "title": "Teen Patti 20-20",
+      "subtitle": "Free Watch & Instant Bet · Player A vs Player B",
+      "enabled": true,
+      "freePlayEnabled": true,
+      "minBet": 100,
+      "maxBet": 100000,
+      "options": [
+        {
+          "label": "Player A",
+          "odds": 1.96
+        },
+        {
+          "label": "Player B",
+          "odds": 1.96
+        }
+      ]
+    },
+    {
+      "id": "cas-dragon-tiger",
+      "slug": "dragon_tiger",
+      "title": "Dragon Tiger Live",
+      "subtitle": "High Card Showdown · Fast 1-Card Deal",
+      "enabled": true,
+      "freePlayEnabled": true,
+      "minBet": 100,
+      "maxBet": 100000,
+      "options": [
+        {
+          "label": "Dragon",
+          "odds": 1.98
+        },
+        {
+          "label": "Tiger",
+          "odds": 1.98
+        },
+        {
+          "label": "Tie",
+          "odds": 8.5
+        }
+      ]
+    },
+    {
+      "id": "cas-lucky-7",
+      "slug": "lucky_7",
+      "title": "Lucky 7 (7 Up / Down)",
+      "subtitle": "Watch Card Reveal & Bet Low / 7 / High",
+      "enabled": true,
+      "freePlayEnabled": true,
+      "minBet": 100,
+      "maxBet": 50000,
+      "options": [
+        {
+          "label": "7 Down (A-6)",
+          "odds": 1.98
+        },
+        {
+          "label": "Lucky 7",
+          "odds": 11
+        },
+        {
+          "label": "7 Up (8-K)",
+          "odds": 1.98
+        }
+      ]
+    },
+    {
+      "id": "cas-andar-bahar",
+      "slug": "andar_bahar",
+      "title": "Andar Bahar Express",
+      "subtitle": "Classic Indian Card Exchange Table",
+      "enabled": true,
+      "freePlayEnabled": true,
+      "minBet": 100,
+      "maxBet": 100000,
+      "options": [
+        {
+          "label": "Andar",
+          "odds": 1.95
+        },
+        {
+          "label": "Bahar",
+          "odds": 1.98
+        }
+      ]
+    },
+    {
+      "id": "cas-rooster",
+      "slug": "rooster_knockout",
+      "title": "Rooster Knockout",
+      "subtitle": "Instant Arcade Clash · Red vs Gold",
+      "enabled": true,
+      "freePlayEnabled": true,
+      "minBet": 100,
+      "maxBet": 50000,
+      "options": [
+        {
+          "label": "Red Corner",
+          "odds": 1.95
+        },
+        {
+          "label": "Gold Corner",
+          "odds": 1.95
+        }
+      ]
+    }
+  ],
+  "matches": [
+    {
+      "id": "match-nz-ind-test",
+      "sport": "cricket",
+      "league": "Test Matches",
+      "title": "New Zealand V India",
+      "startTime": "Today 02:00 AM",
+      "isLive": true,
+      "hasMO": true,
+      "hasBM": true,
+      "hasFancy": true,
+      "betLocked": false,
+      "source": "managed",
+      "runners": [
+        {
+          "name": "New Zealand",
+          "backPrice": 1.87,
+          "backSize": "22K",
+          "layPrice": 1.88,
+          "laySize": "22K"
+        },
+        {
+          "name": "India",
+          "backPrice": 2.42,
+          "backSize": "44K",
+          "layPrice": 2.46,
+          "laySize": "220K"
+        },
+        {
+          "name": "The Draw",
+          "backPrice": 17,
+          "backSize": "243K",
+          "layPrice": 17.5,
+          "laySize": "831K"
+        }
+      ],
+      "fancyLines": [
+        {
+          "id": "f-1",
+          "title": "1st Session NZ Runs",
+          "noRun": 82,
+          "noPrice": 100,
+          "yesRun": 84,
+          "yesPrice": 100
+        },
+        {
+          "id": "f-2",
+          "title": "IND 20 Over Runs",
+          "noRun": 74,
+          "noPrice": 95,
+          "yesRun": 76,
+          "yesPrice": 105
+        }
+      ]
+    },
+    {
+      "id": "match-wbbl-bris",
+      "sport": "cricket",
+      "league": "WBBL",
+      "title": "Brisbane Heat W V Sydney Sixers W",
+      "startTime": "Today 05:00 AM",
+      "isLive": false,
+      "hasMO": true,
+      "hasBM": true,
+      "hasFancy": false,
+      "betLocked": false,
+      "source": "managed",
+      "runners": [
+        {
+          "name": "Brisbane Heat W",
+          "backPrice": 1.94,
+          "backSize": "18K",
+          "layPrice": 1.97,
+          "laySize": "15K"
+        },
+        {
+          "name": "Sydney Sixers W",
+          "backPrice": 2.02,
+          "backSize": "14K",
+          "layPrice": 2.06,
+          "laySize": "19K"
+        }
+      ]
+    },
+    {
+      "id": "match-epl-ars-liv",
+      "sport": "football",
+      "league": "Premier League",
+      "title": "Arsenal V Liverpool",
+      "startTime": "Today 09:30 PM",
+      "isLive": true,
+      "hasMO": true,
+      "hasBM": false,
+      "hasFancy": false,
+      "betLocked": false,
+      "source": "managed",
+      "runners": [
+        {
+          "name": "Arsenal",
+          "backPrice": 2.34,
+          "backSize": "95K",
+          "layPrice": 2.38,
+          "laySize": "88K"
+        },
+        {
+          "name": "Liverpool",
+          "backPrice": 3.15,
+          "backSize": "74K",
+          "layPrice": 3.22,
+          "laySize": "61K"
+        },
+        {
+          "name": "The Draw",
+          "backPrice": 3.45,
+          "backSize": "52K",
+          "layPrice": 3.55,
+          "laySize": "49K"
+        }
+      ]
+    },
+    {
+      "id": "match-atp-sin-alc",
+      "sport": "tennis",
+      "league": "ATP Tour Finals",
+      "title": "Jannik Sinner V Carlos Alcaraz",
+      "startTime": "Today 07:15 PM",
+      "isLive": true,
+      "hasMO": true,
+      "hasBM": false,
+      "hasFancy": false,
+      "betLocked": false,
+      "source": "managed",
+      "runners": [
+        {
+          "name": "Jannik Sinner",
+          "backPrice": 1.72,
+          "backSize": "64K",
+          "layPrice": 1.75,
+          "laySize": "58K"
+        },
+        {
+          "name": "Carlos Alcaraz",
+          "backPrice": 2.28,
+          "backSize": "51K",
+          "layPrice": 2.32,
+          "laySize": "47K"
+        }
+      ]
+    },
+    {
+      "id": "match-ascot-r4",
+      "sport": "horserace",
+      "league": "Royal Ascot R4",
+      "title": "Gold Cup 2m4f Sprint",
+      "startTime": "Today 06:40 PM",
+      "isLive": false,
+      "hasMO": true,
+      "hasBM": false,
+      "hasFancy": false,
+      "betLocked": false,
+      "source": "managed",
+      "runners": [
+        {
+          "name": "Royal Sovereign",
+          "backPrice": 3.2,
+          "backSize": "12K",
+          "layPrice": 3.35,
+          "laySize": "10K"
+        },
+        {
+          "name": "Thunderbolt",
+          "backPrice": 4.5,
+          "backSize": "9K",
+          "layPrice": 4.8,
+          "laySize": "8K"
+        }
+      ]
+    },
+    {
+      "id": "match-bin-nifty",
+      "sport": "binary",
+      "league": "Index Binary",
+      "title": "NIFTY 50 · Hourly Over/Under",
+      "startTime": "Live Session",
+      "isLive": true,
+      "hasMO": true,
+      "hasBM": false,
+      "hasFancy": true,
+      "betLocked": false,
+      "source": "managed",
+      "runners": [
+        {
+          "name": "Bullish Above 24,500",
+          "backPrice": 1.92,
+          "backSize": "40K",
+          "layPrice": 1.96,
+          "laySize": "38K"
+        },
+        {
+          "name": "Bearish Below 24,500",
+          "backPrice": 1.98,
+          "backSize": "35K",
+          "layPrice": 2.04,
+          "laySize": "33K"
+        }
+      ]
+    }
+  ],
+  "bets": [],
+  "ledger": [],
+  "settlements": [],
+  "dwRequests": [],
+  "history": [
+    {
+      "id": "hist-1796669088059",
+      "accountId": "acc-demo-1796576854306",
+      "username": "demouser",
+      "action": "LOGIN",
+      "detail": "Signed into Client Exchange via Demo Login",
+      "ip": "127.0.0.1",
+      "createdAt": "2026-12-07T18:44:48.059Z"
+    },
+    {
+      "id": "hist-1796669062519",
+      "accountId": "acc-demo-1796576854306",
+      "username": "demouser",
+      "action": "LOGIN",
+      "detail": "Signed into Client Exchange via Demo Login",
+      "ip": "127.0.0.1",
+      "createdAt": "2026-12-07T18:44:22.519Z"
+    },
+    {
+      "id": "hist-1796669052451",
+      "accountId": "acc-demo-1796576854306",
+      "username": "demouser",
+      "action": "LOGIN",
+      "detail": "Signed into Client Exchange via Demo Login",
+      "ip": "127.0.0.1",
+      "createdAt": "2026-12-07T18:44:12.451Z"
+    },
+    {
+      "id": "hist-1796576938919",
+      "accountId": "acc-demo-1796576854306",
+      "username": "demouser",
+      "action": "LOGIN",
+      "detail": "Signed into Client Exchange via Demo Login",
+      "ip": "127.0.0.1",
+      "createdAt": "2026-12-06T17:08:58.920Z"
+    },
+    {
+      "id": "hist-1796576854383",
+      "accountId": "acc-demo-1796576854306",
+      "username": "demouser",
+      "action": "LOGIN",
+      "detail": "Signed into Client Exchange via Demo Login",
+      "ip": "127.0.0.1",
+      "createdAt": "2026-12-06T17:07:34.383Z"
+    }
+  ],
+  "dailyBranchHistory": []
+}

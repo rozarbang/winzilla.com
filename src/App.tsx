@@ -1,0 +1,254 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { useCallback, useEffect, useState } from 'react';
+import { AdminPortal } from './components/AdminPortal';
+import { ClientExchange } from './components/ClientExchange';
+import { useCloudBackup } from './hooks/useCloudBackup';
+import type {
+  AccountPublic,
+  BetRecord,
+  ClientExchangeBootstrap,
+  DepositWithdrawRequest,
+  LedgerEntry,
+  PaymentAccountDetails,
+} from './types';
+
+export type PortalRoute = 'admin' | 'sdm' | 'master' | 'dashboard' | 'client';
+
+const INITIAL_BOOTSTRAP: ClientExchangeBootstrap = {
+  siteName: 'WINZILLA BOOK',
+  newsTicker: 'WELCOME TO WINZILLA BOOK · INSTANT DEPOSIT & WITHDRAW · FREE LIVE CASINO & SPORTS EXCHANGE',
+  supportPhone: '',
+  supportWhatsapp: 'https://wa.me/919999999999',
+  apkDownloadUrl: '',
+  sports: [],
+  matches: [],
+  casinoGames: [],
+};
+
+const FIXED_SITE_MODE = import.meta.env.VITE_SITE_MODE as 'client' | 'master' | undefined;
+
+function detectPortalFromLocation(): PortalRoute {
+  if (FIXED_SITE_MODE === 'client') return 'client';
+  if (typeof window === 'undefined') return FIXED_SITE_MODE === 'master' ? 'master' : 'admin';
+
+  const host = window.location.hostname.toLowerCase();
+  const path = window.location.pathname.toLowerCase();
+  const params = new URLSearchParams(window.location.search);
+  const queryPortal = params.get('portal')?.toLowerCase();
+
+  if (FIXED_SITE_MODE !== 'master') {
+    if (
+      host.startsWith('client.') ||
+      host.startsWith('play.') ||
+      path.startsWith('/client') ||
+      path.startsWith('/signup') ||
+      window.location.hash === '#client' ||
+      queryPortal === 'client'
+    ) {
+      return 'client';
+    }
+  }
+
+  if (
+    host.startsWith('dashboard.') ||
+    host.startsWith('dasbord.') ||
+    path.startsWith('/dashboard') ||
+    path.startsWith('/dasbord') ||
+    path.startsWith('/dash') ||
+    queryPortal === 'dashboard'
+  ) {
+    return 'dashboard';
+  }
+
+  if (
+    host.startsWith('master.') ||
+    host.startsWith('admin.') ||
+    path.startsWith('/master') ||
+    path.startsWith('/admin') ||
+    queryPortal === 'master'
+  ) {
+    return 'master';
+  }
+
+  if (host.startsWith('sdm.') || path.startsWith('/sdm') || queryPortal === 'sdm') {
+    return 'sdm';
+  }
+
+  return FIXED_SITE_MODE === 'master' ? 'master' : 'admin';
+}
+
+function detectInitialSignupFlag(): boolean {
+  if (typeof window === 'undefined') return false;
+  const path = window.location.pathname.toLowerCase();
+  const params = new URLSearchParams(window.location.search);
+  return path.startsWith('/client/signup') || path.startsWith('/signup') || params.get('signup') === '1';
+}
+
+export default function App() {
+  const [portalRoute, setPortalRoute] = useState<PortalRoute>(detectPortalFromLocation);
+  const [initialSignupOpen] = useState<boolean>(detectInitialSignupFlag);
+
+  const [bootstrap, setBootstrap] = useState<ClientExchangeBootstrap>(INITIAL_BOOTSTRAP);
+  const [authToken, setAuthToken] = useState<string | null>(null);
+  const [currentAccount, setCurrentAccount] = useState<AccountPublic | null>(null);
+  const [clientBets, setClientBets] = useState<BetRecord[]>([]);
+  const [clientLedger, setClientLedger] = useState<LedgerEntry[]>([]);
+  const [clientDwRequests, setClientDwRequests] = useState<DepositWithdrawRequest[]>([]);
+  const [branchPaymentDetails, setBranchPaymentDetails] = useState<PaymentAccountDetails | null>(null);
+  const [branchPaymentAccounts, setBranchPaymentAccounts] = useState<PaymentAccountDetails[]>([]);
+  const [branchSupportContact, setBranchSupportContact] = useState<{ phone: string; whatsappUrl: string } | null>(null);
+
+  const fetchBootstrap = useCallback(async () => {
+    try {
+      const res = await fetch('/api/client/bootstrap');
+      if (res.ok) {
+        const data = (await res.json()) as ClientExchangeBootstrap;
+        setBootstrap(data);
+      }
+    } catch {
+      // Ignore transient network errors on initial load
+    }
+  }, []);
+
+  const cloudSync = useCloudBackup(fetchBootstrap);
+
+  const fetchClientMe = useCallback(async (tok: string) => {
+    try {
+      const res = await fetch('/api/client/me', {
+        headers: { Authorization: `Bearer ${tok}` },
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setCurrentAccount(data.account);
+        setClientBets(data.bets || []);
+        setClientLedger(data.ledger || []);
+        setClientDwRequests(data.dwRequests || []);
+        setBranchPaymentDetails(data.branchPaymentDetails || null);
+        setBranchPaymentAccounts(
+          Array.isArray(data.branchPaymentAccounts)
+            ? data.branchPaymentAccounts
+            : data.branchPaymentDetails
+            ? [data.branchPaymentDetails]
+            : []
+        );
+        if (data.supportContact) {
+          setBranchSupportContact(data.supportContact);
+        }
+      }
+    } catch {
+      // Ignore transient error
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchBootstrap();
+  }, [fetchBootstrap]);
+
+  useEffect(() => {
+    if (portalRoute !== 'client') return;
+    const bootstrapTimer = setInterval(() => {
+      fetchBootstrap();
+    }, 4000);
+    const meTimer = authToken
+      ? setInterval(() => {
+          fetchClientMe(authToken);
+        }, 6000)
+      : null;
+    return () => {
+      clearInterval(bootstrapTimer);
+      if (meTimer) clearInterval(meTimer);
+    };
+  }, [portalRoute, authToken, fetchBootstrap, fetchClientMe]);
+
+  const handleAuthSuccess = (token: string, account: AccountPublic) => {
+    setAuthToken(token);
+    setCurrentAccount(account);
+    fetchClientMe(token);
+  };
+
+  const handleLogout = () => {
+    setAuthToken(null);
+    setCurrentAccount(null);
+    setClientBets([]);
+    setClientLedger([]);
+    setClientDwRequests([]);
+    setBranchPaymentDetails(null);
+    setBranchPaymentAccounts([]);
+    setBranchSupportContact(null);
+  };
+
+  const switchPortal = useCallback((target: PortalRoute) => {
+    if (FIXED_SITE_MODE === 'client' && target !== 'client') return;
+    if (FIXED_SITE_MODE === 'master' && target === 'client') return;
+    setPortalRoute(target);
+    if (typeof window !== 'undefined') {
+      window.history.pushState(null, '', target === 'admin' ? '/' : `/${target}`);
+    }
+  }, []);
+
+  useEffect(() => {
+    const syncFromLocation = () => {
+      setPortalRoute(detectPortalFromLocation());
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (FIXED_SITE_MODE) return;
+      if (
+        (e.altKey && e.shiftKey && e.key.toLowerCase() === 'a') ||
+        ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'x')
+      ) {
+        e.preventDefault();
+        switchPortal(portalRoute === 'client' ? 'admin' : 'client');
+      }
+    };
+    window.addEventListener('popstate', syncFromLocation);
+    window.addEventListener('hashchange', syncFromLocation);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('popstate', syncFromLocation);
+      window.removeEventListener('hashchange', syncFromLocation);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [portalRoute, switchPortal]);
+
+  if (portalRoute !== 'client') {
+    return (
+      <AdminPortal
+        token={authToken}
+        account={currentAccount}
+        portalRoute={portalRoute}
+        onAuthSuccess={handleAuthSuccess}
+        onLogout={handleLogout}
+        onBackToClient={() => switchPortal('client')}
+        onSwitchPortalRoute={switchPortal}
+        onBootstrapRefresh={fetchBootstrap}
+        cloudSync={cloudSync}
+        isDedicatedMasterBuild={FIXED_SITE_MODE === 'master'}
+      />
+    );
+  }
+
+  return (
+    <ClientExchange
+      bootstrap={bootstrap}
+      clientAccount={currentAccount}
+      clientBets={clientBets}
+      clientLedger={clientLedger}
+      clientDwRequests={clientDwRequests}
+      branchPaymentDetails={branchPaymentDetails}
+      branchPaymentAccounts={branchPaymentAccounts}
+      supportContact={branchSupportContact}
+      authToken={authToken}
+      initialAuthModal={initialSignupOpen && !currentAccount ? 'signup' : null}
+      onClientAuthSuccess={handleAuthSuccess}
+      onClientAccountPatched={(acc) => setCurrentAccount(acc)}
+      onRefreshClientData={async () => {
+        if (authToken) await fetchClientMe(authToken);
+      }}
+      onClientLogout={handleLogout}
+    />
+  );
+}

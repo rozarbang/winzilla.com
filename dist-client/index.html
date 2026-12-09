@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#18150b" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="WINZILLA" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <script>
+      (function () {
+        function isExtensionError(src, stack, msg) {
+          return (
+            (src && src.indexOf('chrome-extension://') === 0) ||
+            (stack && stack.indexOf('chrome-extension://') !== -1) ||
+            (msg && msg.indexOf('Cannot set property fetch of #<Window>') !== -1)
+          );
+        }
+        window.addEventListener(
+          'error',
+          function (e) {
+            var stack = e.error && e.error.stack ? String(e.error.stack) : '';
+            if (isExtensionError(e.filename || '', stack, e.message || '')) {
+              e.preventDefault();
+              e.stopImmediatePropagation();
+            }
+          },
+          true
+        );
+        window.addEventListener(
+          'unhandledrejection',
+          function (e) {
+            var reason = e.reason;
+            var stack = reason && reason.stack ? String(reason.stack) : '';
+            var msg = reason && reason.message ? String(reason.message) : String(reason || '');
+            if (isExtensionError('', stack, msg)) {
+              e.preventDefault();
+              e.stopImmediatePropagation();
+            }
+          },
+          true
+        );
+      })();
+    </script>
+    <title>WINZILLA BOOK — Sportsbook & Casino Exchange</title>
+    <meta name="description" content="Multi-branch sportsbook and casino exchange with Super Duper Master branch management and custom per-game APIs." />
+    <meta property="og:title" content="WINZILLA BOOK — Sportsbook & Casino Exchange" />
+    <meta property="og:description" content="Multi-branch sportsbook and casino exchange with Super Duper Master branch management and custom per-game APIs." />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Outfit:wght@500;600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-rT5i8Lzs.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-Dyv3gHZz.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script></head>
+  <body class="bg-[#16140c] text-[#f5f3ea] antialiased selection:bg-[#f5cc2e] selection:text-[#14120a]">
+    <div id="root"></div>
+  </body>
+</html>

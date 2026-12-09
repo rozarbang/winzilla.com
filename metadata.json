@@ -1,0 +1,8 @@
+{
+  "name": "WINZILLA BOOK",
+  "description": "Multi-branch sportsbook & casino exchange client, Admin Super Duper Master branch management portal, and custom per-game API hub.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

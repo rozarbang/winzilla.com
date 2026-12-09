@@ -1,0 +1,317 @@
+export type UserRole = 'SDM' | 'SM' | 'M' | 'BR' | 'DASHBOARD' | 'CLIENT';
+
+export type BucketStatus = 'OPEN' | 'CLOSED';
+
+export type SportKey =
+  | 'cricket'
+  | 'football'
+  | 'tennis'
+  | 'horserace'
+  | 'greyhound'
+  | 'baseball'
+  | 'basketball'
+  | 'binary'
+  | 'casino'
+  | 'fantasy';
+
+export interface PaymentAccountDetails {
+  id?: string;
+  upiId: string;
+  upiName: string;
+  bankName: string;
+  accountHolder: string;
+  accountNumber: string;
+  ifscCode: string;
+  note: string;
+  scannerImage?: string;
+  minAmount?: number;
+  maxAmount?: number;
+  isActive?: boolean;
+  updatedAt?: string;
+}
+
+export interface ClientWithdrawBankAccount {
+  id: string;
+  accountNumber: string;
+  ifscCode: string;
+  accountHolder: string;
+  bankName: string;
+  createdAt: string;
+}
+
+export interface AccountPublic {
+  id: string;
+  username: string;
+  displayName: string;
+  role: UserRole;
+  parentId: string | null;
+  branchName: string;
+  branchCode: string;
+  bucketStatus: BucketStatus;
+  signupType?: 'MANUAL' | 'SIGNUP';
+  isMultiLogin?: boolean;
+  multiLoginParentId?: string | null;
+  ownerMasterId?: string | null;
+  twoFactorEnabled?: boolean;
+  sessionExpiryMinutes?: number;
+  sessionVersion?: number;
+  chips: number;
+  creditLimit: number;
+  exposure: number;
+  downlevelBalance?: number;
+  clientDownlineChips?: number;
+  clientCount?: number;
+  depositCount?: number;
+  uplinkPL: number;
+  myPL: number;
+  settlementBalance: number;
+  bonusRedeemed?: number;
+  affComm?: number;
+  commissionPct: number;
+  partnershipPct: number;
+  betLocked: boolean;
+  userLocked: boolean;
+  enabledSports: SportKey[];
+  vipLevel?: string;
+  notes?: string;
+  phone?: string;
+  otpChannel?: 'WHATSAPP' | 'SMS';
+  mustChangePassword?: boolean;
+  buttonValues?: number[];
+  supportPhone?: string;
+  supportWhatsapp?: string;
+  paymentDetails?: PaymentAccountDetails;
+  paymentAccounts?: PaymentAccountDetails[];
+  savedWithdrawAccounts?: ClientWithdrawBankAccount[];
+  createdAt: string;
+}
+
+export interface GameApiConfigPublic {
+  sport: SportKey;
+  label: string;
+  enabled: boolean;
+  endpointUrl: string;
+  authType: 'none' | 'bearer' | 'header' | 'query';
+  authHeaderName: string;
+  hasApiKey: boolean;
+  maskedApiKey: string;
+  pollIntervalSec: number;
+  dataPath: string;
+  lastSyncAt: string | null;
+  lastStatus: 'unconfigured' | 'connected' | 'error';
+  lastMessage: string;
+}
+
+export interface OddsRunner {
+  name: string;
+  backPrice: number;
+  backSize: string;
+  layPrice: number;
+  laySize: string;
+}
+
+export interface FancyLine {
+  id: string;
+  title: string;
+  noRun: number;
+  noPrice: number;
+  yesRun: number;
+  yesPrice: number;
+  locked?: boolean;
+}
+
+export interface MatchMarket {
+  id: string;
+  sport: SportKey;
+  league: string;
+  title: string;
+  startTime: string;
+  scoreText?: string;
+  isLive: boolean;
+  hasMO: boolean;
+  hasBM: boolean;
+  hasFancy: boolean;
+  betLocked: boolean;
+  source: 'api' | 'managed';
+  runners: OddsRunner[];
+  bmRunners?: OddsRunner[];
+  fancyLines?: FancyLine[];
+}
+
+export interface BetRecord {
+  id: string;
+  userId: string;
+  username: string;
+  branchName: string;
+  sport: SportKey;
+  matchId: string;
+  matchTitle: string;
+  marketType: 'MO' | 'BM' | 'FANCY' | 'CASINO';
+  runnerName: string;
+  side: 'BACK' | 'LAY';
+  odds: number;
+  stake: number;
+  potentialProfit: number;
+  liability: number;
+  status: 'MATCHED' | 'SETTLED_WON' | 'SETTLED_LOST' | 'VOID';
+  pnl: number;
+  placedAt: string;
+}
+
+export interface LedgerEntry {
+  id: string;
+  accountId: string;
+  username: string;
+  type: 'DEPOSIT' | 'WITHDRAW' | 'SETTLEMENT' | 'BET_PLACED' | 'BET_SETTLED' | 'COMMISSION' | 'MINT';
+  credit: number;
+  debit: number;
+  balanceAfter: number;
+  remark: string;
+  counterparty: string;
+  createdAt: string;
+}
+
+export interface SettlementRecord {
+  id: string;
+  accountId: string;
+  username: string;
+  role: UserRole;
+  amount: number;
+  direction: 'RECEIVABLE_CLEARED' | 'PAYABLE_CLEARED';
+  reportSign?: 'PLUS' | 'MINUS';
+  method: 'CASH' | 'BANK' | 'CHIP_ADJUSTMENT';
+  remark: string;
+  settledBy: string;
+  createdAt: string;
+}
+
+export interface UserHistoryEntry {
+  id: string;
+  accountId: string;
+  username: string;
+  action: string;
+  detail: string;
+  ip: string;
+  createdAt: string;
+}
+
+export interface DepositWithdrawRequest {
+  id: string;
+  userId: string;
+  username: string;
+  branchId: string;
+  branchName: string;
+  type: 'DEPOSIT' | 'WITHDRAW';
+  amount: number;
+  method: 'UPI' | 'BANK' | 'CASH';
+  reference: string;
+  accountDetails?: string;
+  payoutUtr?: string;
+  sourceMode?: 'CLIENT' | 'MANUAL' | 'UTR_FORM';
+  addedBy?: string;
+  removedBy?: string;
+  removedAt?: string;
+  slipImage?: string;
+  paymentAccountId?: string;
+  status: 'PENDING' | 'APPROVED' | 'REJECTED';
+  decisionReason?: string;
+  processedBy?: string;
+  createdAt: string;
+  processedAt?: string;
+}
+
+export type CasinoSlug =
+  | 'teen_patti'
+  | 'dragon_tiger'
+  | 'lucky_7'
+  | 'andar_bahar'
+  | 'rooster_knockout'
+  | string;
+
+export interface CasinoGameItem {
+  id: string;
+  slug: CasinoSlug;
+  title: string;
+  subtitle: string;
+  enabled: boolean;
+  freePlayEnabled: boolean;
+  minBet: number;
+  maxBet: number;
+  source?: 'api' | 'managed';
+  launchUrl?: string;
+  options: { label: string; odds: number }[];
+}
+
+export interface ClientExchangeBootstrap {
+  siteName: string;
+  newsTicker: string;
+  supportPhone?: string;
+  supportWhatsapp?: string;
+  apkDownloadUrl?: string;
+  sports: {
+    sport: SportKey;
+    label: string;
+    enabled: boolean;
+    apiConnected: boolean;
+  }[];
+  matches: MatchMarket[];
+  casinoGames: CasinoGameItem[];
+}
+
+export interface DailyBranchPLEntry {
+  date: string;
+  branchId: string;
+  pnl: number;
+}
+
+export interface BranchTrendSeriesMeta {
+  id: string;
+  branchName: string;
+  branchCode: string;
+  username: string;
+  totalPL30d: number;
+}
+
+export interface PLTrends30d {
+  branches: BranchTrendSeriesMeta[];
+  series: Array<Record<string, string | number>>;
+}
+
+export type ApilxProviderId = 'amatic' | 'pgsoft' | 'amusnet' | 'pragmatic';
+
+export interface ApilxProviderStatus {
+  id: ApilxProviderId;
+  name: string;
+  baseUrl: string;
+  configured: boolean;
+  hasAgentId: boolean;
+  hasApiToken: boolean;
+  hasSecretKey: boolean;
+  callbackPath: string;
+}
+
+export interface ApilxCatalogGame {
+  provider: ApilxProviderId;
+  providerName: string;
+  vendorId: string;
+  gameid: number;
+  name: string;
+  symbol: string;
+  iconUrl: string;
+  miniBet?: number;
+}
+
+export interface ApilxIntegrationStatus {
+  configured: boolean;
+  hasAgentId: boolean;
+  hasApiToken: boolean;
+  hasSecretKey: boolean;
+  baseUrl: string;
+  transactionCount: number;
+  providers: ApilxProviderStatus[];
+  callbackPaths: {
+    name: string;
+    path: string;
+    aliasPath: string;
+  }[];
+}
