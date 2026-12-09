@@ -332,6 +332,26 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
   } | null>(null);
 
   useEffect(() => {
+    if (!authToken || !activeApilxSession) return;
+    void onRefreshClientData();
+    const timer = window.setInterval(() => {
+      void onRefreshClientData();
+    }, 2500);
+    const handleFocusRefresh = () => {
+      if (document.visibilityState === 'visible') {
+        void onRefreshClientData();
+      }
+    };
+    window.addEventListener('focus', handleFocusRefresh);
+    document.addEventListener('visibilitychange', handleFocusRefresh);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', handleFocusRefresh);
+      document.removeEventListener('visibilitychange', handleFocusRefresh);
+    };
+  }, [authToken, activeApilxSession, onRefreshClientData]);
+
+  useEffect(() => {
     let active = true;
     setApilxCatalogLoading(true);
     fetch('/api/client/apilx/gamelist')
@@ -5017,7 +5037,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                   }}
                   className="px-3 py-1.5 rounded-lg bg-[#f5cc2e] hover:bg-[#ffd94a] text-[#14120a] text-xs font-extrabold"
                 >
-                  Close &amp; Sync Balance
+                  Close Game
                 </button>
               </div>
             </div>

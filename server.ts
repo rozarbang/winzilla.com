@@ -1725,6 +1725,13 @@ async function startServer(): Promise<void> {
   const httpServer = http.createServer(app);
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '15mb' }));
+  app.use(express.urlencoded({ extended: true }));
+  app.use((req, _res, next) => {
+    if (req.url.startsWith('/api/apilx//')) {
+      req.url = req.url.replace(/\/{2,}/g, '/');
+    }
+    next();
+  });
 
   // Public bootstrap for Client Exchange page (no admin info exposed)
   app.get('/api/client/bootstrap', (_req, res) => {
@@ -5870,7 +5877,7 @@ async function startServer(): Promise<void> {
   const handleApilxGetBalance = (req: Request, res: Response) => {
     const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
     const forcedProvider = typeof req.params?.provider === 'string' ? req.params.provider.toLowerCase() : undefined;
-    const agentID = String(body.agentID ?? '').trim();
+    const agentID = String(body.agentID ?? body.agentid ?? '').trim();
     const userID = String(body.userID ?? body.userid ?? '').trim();
     const gameID = body.gameID !== undefined ? String(body.gameID) : body.gameid !== undefined ? String(body.gameid) : '';
     const sign = body.sign;
@@ -5905,7 +5912,7 @@ async function startServer(): Promise<void> {
   const handleApilxWithdraw = (req: Request, res: Response) => {
     const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
     const forcedProvider = typeof req.params?.provider === 'string' ? req.params.provider.toLowerCase() : undefined;
-    const agentID = String(body.agentID ?? '').trim();
+    const agentID = String(body.agentID ?? body.agentid ?? '').trim();
     const userID = String(body.userID ?? body.userid ?? '').trim();
     const rawAmount = Number(body.amount);
     const transactionID = String(body.transactionID ?? '').trim();
@@ -6032,7 +6039,7 @@ async function startServer(): Promise<void> {
   const handleApilxDeposit = (req: Request, res: Response) => {
     const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
     const forcedProvider = typeof req.params?.provider === 'string' ? req.params.provider.toLowerCase() : undefined;
-    const agentID = String(body.agentID ?? '').trim();
+    const agentID = String(body.agentID ?? body.agentid ?? '').trim();
     const userID = String(body.userID ?? body.userid ?? '').trim();
     const rawAmount = Number(body.amount);
     const refTransactionID = String(body.refTransactionID ?? '').trim();
@@ -6164,7 +6171,7 @@ async function startServer(): Promise<void> {
   const handleApilxBetWin = (req: Request, res: Response) => {
     const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
     const forcedProvider = typeof req.params?.provider === 'string' ? req.params.provider.toLowerCase() : undefined;
-    const agentID = String(body.agentID ?? '').trim();
+    const agentID = String(body.agentID ?? body.agentid ?? '').trim();
     const userID = String(body.userID ?? body.userid ?? '').trim();
     const rawBet = Number(body.betAmount);
     const rawWin = Number(body.winAmount);
@@ -6303,7 +6310,7 @@ async function startServer(): Promise<void> {
   const handleApilxRollback = (req: Request, res: Response) => {
     const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
     const forcedProvider = typeof req.params?.provider === 'string' ? req.params.provider.toLowerCase() : undefined;
-    const agentID = String(body.agentID ?? '').trim();
+    const agentID = String(body.agentID ?? body.agentid ?? '').trim();
     const userID = String(body.userID ?? body.userid ?? '').trim();
     const refTransactionID = String(body.refTransactionID ?? '').trim();
     const gameIDStr = body.gameID !== undefined ? String(body.gameID) : body.gameid !== undefined ? String(body.gameid) : '';
@@ -6385,7 +6392,7 @@ async function startServer(): Promise<void> {
   const handleApilxFreeGameStatus = (req: Request, res: Response) => {
     const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
     const forcedProvider = typeof req.params?.provider === 'string' ? req.params.provider.toLowerCase() : undefined;
-    const agentID = String(body.agentID ?? '').trim();
+    const agentID = String(body.agentID ?? body.agentid ?? '').trim();
     const freeSpinID = String(body.freeSpinID ?? '').trim();
     const remainCount = String(body.remainCount ?? '');
     const totalWinNum = Number(body.totalWin ?? 0);
@@ -6407,7 +6414,7 @@ async function startServer(): Promise<void> {
   const handleApilxFreeGameEnd = (req: Request, res: Response) => {
     const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
     const forcedProvider = typeof req.params?.provider === 'string' ? req.params.provider.toLowerCase() : undefined;
-    const agentID = String(body.agentID ?? '').trim();
+    const agentID = String(body.agentID ?? body.agentid ?? '').trim();
     const freeSpinID = String(body.freeSpinID ?? '').trim();
 
     const auth = verifyApilxCallbackAuth(
