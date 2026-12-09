@@ -2,7 +2,8 @@ module.exports = {
   apps: [
     {
       name: 'winzilla-book',
-      script: 'server.ts',
+      script: 'node_modules/tsx/dist/cli.mjs',
+      args: 'server.ts',
       interpreter: 'node',
       instances: 1,
       exec_mode: 'fork',
