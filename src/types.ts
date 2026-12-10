@@ -315,3 +315,34 @@ export interface ApilxIntegrationStatus {
     aliasPath: string;
   }[];
 }
+
+export interface BetnexProviderItem {
+  code: string;
+  name: string;
+  currency?: string;
+  lang?: string;
+  status: number;
+}
+
+export interface BetnexCatalogGame {
+  id: string;
+  name: string;
+  img: string;
+  type: string;
+  provider: string;
+  status?: number;
+}
+
+export interface BetnexIntegrationStatus {
+  configured: boolean;
+  hasApiKey: boolean;
+  hasEncryptionKey: boolean;
+  mode: 'test' | 'production';
+  baseUrl: string;
+  userPrefix: string;
+  currency: string;
+  allowedIpsConfigured: boolean;
+  roundCount: number;
+  callbackPath: string;
+}
+

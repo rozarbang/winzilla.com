@@ -43,6 +43,7 @@ import {
 import type {
   AccountPublic,
   ApilxIntegrationStatus,
+  BetnexIntegrationStatus,
   BetRecord,
   BucketStatus,
   CasinoGameItem,
@@ -234,6 +235,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const [sessionExpiresAt, setSessionExpiresAt] = useState<number | null>(null);
   const [gameApis, setGameApis] = useState<GameApiConfigPublic[]>([]);
   const [apilxStatus, setApilxStatus] = useState<ApilxIntegrationStatus | null>(null);
+  const [betnexStatus, setBetnexStatus] = useState<BetnexIntegrationStatus | null>(null);
+  const [betnexSyncBusy, setBetnexSyncBusy] = useState(false);
+  const [betnexSyncMessage, setBetnexSyncMessage] = useState<string>('');
   const [copiedCallbackPath, setCopiedCallbackPath] = useState<string | null>(null);
   const [apilxSyncBusy, setApilxSyncBusy] = useState(false);
   const [apilxSyncCounts, setApilxSyncCounts] = useState<Record<string, { count: number; error?: string }>>({});
@@ -555,10 +559,42 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               if (st) setApilxStatus(st);
             })
             .catch(() => {});
+          fetch('/api/admin/betnex/status', {
+            headers: { Authorization: `Bearer ${authTok}` },
+          })
+            .then((r) => (r.ok ? r.json() : null))
+            .then((st) => {
+              if (st) setBetnexStatus(st);
+            })
+            .catch(() => {});
         }
       }
     } finally {
       if (!silent) setLoadingOverview(false);
+    }
+  };
+
+  const handleSyncBetnexProviders = async () => {
+    if (!token) return;
+    setBetnexSyncBusy(true);
+    setBetnexSyncMessage('');
+    try {
+      const res = await fetch('/api/admin/betnex/sync-providers', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        count?: number;
+        error?: string;
+      } | null;
+      if (data?.error && !data?.count) {
+        setBetnexSyncMessage(data.error);
+      } else {
+        setBetnexSyncMessage(`Synced ${data?.count ?? 0} active providers from BETNEX.`);
+      }
+    } finally {
+      setBetnexSyncBusy(false);
     }
   };
 
@@ -5590,6 +5626,98 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                   );
                 })}
               </div>
+            </section>
+
+            {/* BETNEX API v1 (175+ Providers / 17,500+ Games) Integration & System Callback */}
+            <section className="rounded-lg bg-white border border-slate-200 p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200">
+                <div>
+                  <h2 className="font-display font-bold text-lg text-slate-900">
+                    BETNEX Live Casino API (Test &amp; Production)
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    Set <span className="font-mono">BETNEX_API_KEY</span> and <span className="font-mono">BETNEX_MODE</span> (<span className="font-mono">test</span> or <span className="font-mono">production</span>) in server environment variables.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span
+                    className={`text-[11px] font-bold px-2.5 py-1 rounded ${
+                      betnexStatus?.configured
+                        ? 'bg-emerald-100 text-emerald-800'
+                        : 'bg-amber-100 text-amber-800'
+                    }`}
+                  >
+                    {betnexStatus?.configured
+                      ? `Ready (${betnexStatus.mode.toUpperCase()} · ${betnexStatus.currency}) · ${betnexStatus.roundCount} Rounds`
+                      : 'Set BETNEX_API_KEY on Server'}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={betnexSyncBusy}
+                    onClick={handleSyncBetnexProviders}
+                    className="px-3 py-1 rounded bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-[11px] font-bold"
+                  >
+                    {betnexSyncBusy ? 'Syncing Providers...' : 'Sync BETNEX Providers'}
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-4 gap-2.5 text-xs">
+                <div className="p-2.5 rounded border border-slate-200 bg-slate-50">
+                  <div className="text-slate-500">Environment</div>
+                  <div className="font-bold text-slate-900 uppercase">{betnexStatus?.mode || 'test'}</div>
+                </div>
+                <div className="p-2.5 rounded border border-slate-200 bg-slate-50">
+                  <div className="text-slate-500">API Key (`x-betnex-key`)</div>
+                  <div className={`font-bold ${betnexStatus?.hasApiKey ? 'text-emerald-700' : 'text-amber-700'}`}>
+                    {betnexStatus?.hasApiKey ? 'Configured' : 'Missing'}
+                  </div>
+                </div>
+                <div className="p-2.5 rounded border border-slate-200 bg-slate-50">
+                  <div className="text-slate-500">Username Prefix</div>
+                  <div className="font-mono font-bold text-slate-900">{betnexStatus?.userPrefix || 'wz'}</div>
+                </div>
+                <div className="p-2.5 rounded border border-slate-200 bg-slate-50">
+                  <div className="text-slate-500">Payload Encryption</div>
+                  <div className="font-bold text-slate-900">
+                    {betnexStatus?.hasEncryptionKey ? 'AES Enabled' : 'Plain JSON (Test)'}
+                  </div>
+                </div>
+              </div>
+
+              {betnexSyncMessage && (
+                <div className="p-2.5 rounded border border-slate-200 bg-slate-50 text-xs text-slate-700">
+                  {betnexSyncMessage}
+                </div>
+              )}
+
+              {(() => {
+                const origin = typeof window !== 'undefined' ? window.location.origin : '';
+                const cbUrl = `${origin}${betnexStatus?.callbackPath || '/api/betnex/callback'}`;
+                return (
+                  <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded border border-slate-200 bg-slate-50 text-xs">
+                    <div className="min-w-0">
+                      <div className="font-bold text-slate-900">BETNEX System Callback URL (HTTP 200 / 400 / 500)</div>
+                      <div className="font-mono text-[11px] text-slate-600 break-all">POST {cbUrl}</div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (typeof navigator !== 'undefined' && navigator.clipboard) {
+                          navigator.clipboard.writeText(cbUrl).then(() => {
+                            setCopiedCallbackPath('betnex-cb');
+                            setTimeout(() => setCopiedCallbackPath(null), 1800);
+                          }).catch(() => {});
+                        }
+                      }}
+                      className="px-2.5 py-1.5 rounded bg-slate-900 hover:bg-slate-800 text-white font-semibold inline-flex items-center gap-1 shrink-0"
+                    >
+                      <Copy className="w-3 h-3" />
+                      <span>{copiedCallbackPath === 'betnex-cb' ? 'Copied' : 'Copy Callback URL'}</span>
+                    </button>
+                  </div>
+                );
+              })()}
             </section>
 
             {/* Free Casino Games Showcase Toggle */}

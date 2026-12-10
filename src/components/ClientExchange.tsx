@@ -49,6 +49,8 @@ import type {
   AccountPublic,
   ApilxCatalogGame,
   ApilxProviderId,
+  BetnexCatalogGame,
+  BetnexProviderItem,
   BetRecord,
   CasinoGameItem,
   ClientExchangeBootstrap,
@@ -328,8 +330,20 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
   const [activeApilxSession, setActiveApilxSession] = useState<{
     url: string;
     providerName: string;
-    gameID: number;
+    gameID: number | string;
+    gameName?: string;
   } | null>(null);
+
+  // BETNEX Live Casino Catalog State (175+ Providers / 17,500+ Games)
+  const [betnexConfigured, setBetnexConfigured] = useState<boolean>(false);
+  const [betnexProviders, setBetnexProviders] = useState<BetnexProviderItem[]>([]);
+  const [betnexSelectedProvider, setBetnexSelectedProvider] = useState<string>('');
+  const [betnexGames, setBetnexGames] = useState<BetnexCatalogGame[]>([]);
+  const [betnexGamesLoading, setBetnexGamesLoading] = useState<boolean>(false);
+  const [betnexSearch, setBetnexSearch] = useState<string>('');
+  const [betnexVisibleCount, setBetnexVisibleCount] = useState<number>(24);
+  const [betnexLaunching, setBetnexLaunching] = useState<boolean>(false);
+  const [betnexLaunchError, setBetnexLaunchError] = useState<string>('');
 
   useEffect(() => {
     if (!authToken || !activeApilxSession) return;
@@ -380,6 +394,115 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
       active = false;
     };
   }, [activeBottomTab]);
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/client/betnex/providers')
+      .then((r) => (r.ok ? r.json() : null))
+      .then(
+        (
+          data: {
+            configured?: boolean;
+            providers?: BetnexProviderItem[];
+          } | null
+        ) => {
+          if (!active || !data) return;
+          setBetnexConfigured(Boolean(data.configured));
+          const list = Array.isArray(data.providers) ? data.providers : [];
+          setBetnexProviders(list);
+          if (list.length > 0) {
+            setBetnexSelectedProvider((prev) => prev || list[0].code);
+          }
+        }
+      )
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [activeBottomTab]);
+
+  useEffect(() => {
+    if (!betnexConfigured || !betnexSelectedProvider) return;
+    let active = true;
+    setBetnexGamesLoading(true);
+    setBetnexLaunchError('');
+    fetch(`/api/client/betnex/games?provider=${encodeURIComponent(betnexSelectedProvider)}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { games?: BetnexCatalogGame[]; error?: string } | null) => {
+        if (!active || !data) return;
+        setBetnexGames(Array.isArray(data.games) ? data.games : []);
+        if (data.error && (!data.games || data.games.length === 0)) {
+          setBetnexLaunchError(data.error);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setBetnexGamesLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [betnexConfigured, betnexSelectedProvider]);
+
+  const filteredBetnexGames = useMemo(() => {
+    const q = betnexSearch.trim().toLowerCase();
+    if (!q) return betnexGames;
+    return betnexGames.filter(
+      (g) => g.name.toLowerCase().includes(q) || g.type.toLowerCase().includes(q)
+    );
+  }, [betnexGames, betnexSearch]);
+
+  const handleLaunchBetnexGame = async (game: BetnexCatalogGame) => {
+    setBetnexLaunchError('');
+    if (!authToken || !clientAccount) {
+      setAuthModalMode('login');
+      return;
+    }
+    setBetnexLaunching(true);
+    try {
+      const isMobile = typeof window !== 'undefined' && window.innerWidth < 768;
+      const resp = await fetch('/api/client/betnex/launch', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({
+          gameId: game.id,
+          provider: game.provider,
+          platform: isMobile ? 2 : 1,
+          homeUrl: typeof window !== 'undefined' ? window.location.href : undefined,
+          lang: 'en',
+        }),
+      });
+      const data = (await resp.json().catch(() => ({}))) as {
+        ok?: boolean;
+        url?: string;
+        gameName?: string;
+        provider?: string;
+        error?: string;
+      };
+      if (!resp.ok || !data.url) {
+        setBetnexLaunchError(data.error || 'Could not launch game.');
+        return;
+      }
+      const safeLaunchUrl = sanitizeExternalHref(data.url, false);
+      if (!safeLaunchUrl) {
+        setBetnexLaunchError('Provider returned an invalid game URL.');
+        return;
+      }
+      setActiveApilxSession({
+        url: safeLaunchUrl,
+        providerName: data.provider || game.provider,
+        gameID: game.id,
+        gameName: data.gameName || game.name,
+      });
+    } catch {
+      setBetnexLaunchError('Network error while connecting to live game server.');
+    } finally {
+      setBetnexLaunching(false);
+    }
+  };
 
   const filteredApilxGames = useMemo(() => {
     const q = apilxCatalogSearch.trim().toLowerCase();
@@ -2960,6 +3083,140 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                     </div>
                   )}
 
+                  {/* BETNEX Live Casino Providers & Games (175+ Providers / 17,500+ Games) */}
+                  {betnexConfigured && (
+                    <div className="rounded-xl bg-[#14120a] border border-[#f5cc2e]/40 p-4 space-y-3.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <h3 className="font-display italic font-extrabold text-sm tracking-wider text-[#f5cc2e] uppercase">
+                            BETNEX LIVE CASINO LOBBY
+                          </h3>
+                          <p className="text-[11px] text-[#c7bfa2]">
+                            Select any provider and click a game to play directly with your wallet ({betnexProviders.length} active providers).
+                          </p>
+                        </div>
+                        <span className="text-[11px] font-semibold text-emerald-400">
+                          {betnexProviders.length} Providers Ready
+                        </span>
+                      </div>
+
+                      {betnexProviders.length > 0 && (
+                        <div className="flex items-center gap-2 overflow-x-auto pb-1">
+                          {betnexProviders.slice(0, 40).map((prov) => {
+                            const active = betnexSelectedProvider === prov.code;
+                            return (
+                              <button
+                                key={prov.code}
+                                type="button"
+                                onClick={() => {
+                                  setBetnexSelectedProvider(prov.code);
+                                  setBetnexVisibleCount(24);
+                                }}
+                                className={`px-3 py-1.5 rounded-lg border text-xs font-extrabold uppercase shrink-0 transition-colors ${
+                                  active
+                                    ? 'bg-[#f5cc2e] border-[#f5cc2e] text-[#14120a]'
+                                    : 'bg-[#211d0f] border-white/15 text-white hover:border-[#f5cc2e]/60'
+                                }`}
+                              >
+                                {prov.name || prov.code}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      <div className="relative">
+                        <Search className="w-3.5 h-3.5 text-[#f5cc2e] absolute left-3 top-1/2 -translate-y-1/2" />
+                        <input
+                          type="text"
+                          value={betnexSearch}
+                          onChange={(e) => {
+                            setBetnexSearch(e.target.value);
+                            setBetnexVisibleCount(24);
+                          }}
+                          placeholder="Search BETNEX games (e.g. Aviator, Mahjong, Roulette)..."
+                          className="w-full pl-8 pr-8 py-2 rounded-lg bg-[#241f0c] border border-[#f5cc2e]/40 text-xs text-white placeholder:text-[#b9b092] focus:outline-none focus:border-[#f5cc2e]"
+                        />
+                        {betnexSearch && (
+                          <button
+                            type="button"
+                            onClick={() => setBetnexSearch('')}
+                            className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#c7bfa2] hover:text-white"
+                            aria-label="Clear search"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+
+                      {betnexLaunchError && (
+                        <div className="p-2.5 rounded-lg bg-rose-500/15 border border-rose-500/40 text-xs text-rose-200">
+                          {betnexLaunchError}
+                        </div>
+                      )}
+
+                      {betnexGamesLoading ? (
+                        <div className="rounded-lg bg-[#1d190d] border border-white/10 p-6 text-center text-xs text-[#c7bfa2]">
+                          Loading games for {betnexSelectedProvider}...
+                        </div>
+                      ) : filteredBetnexGames.length > 0 ? (
+                        <div className="space-y-3">
+                          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5">
+                            {filteredBetnexGames.slice(0, betnexVisibleCount).map((game) => (
+                              <button
+                                key={`${game.provider}-${game.id}`}
+                                type="button"
+                                disabled={betnexLaunching}
+                                onClick={() => void handleLaunchBetnexGame(game)}
+                                className="group rounded-xl overflow-hidden bg-[#1e1a0d] border border-white/15 hover:border-[#f5cc2e] text-left transition-all flex flex-col"
+                              >
+                                <div className="relative aspect-[4/3] w-full bg-[#100e07] overflow-hidden">
+                                  {game.img ? (
+                                    <img
+                                      src={game.img}
+                                      alt={game.name}
+                                      loading="lazy"
+                                      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                                    />
+                                  ) : (
+                                    <div className="w-full h-full flex items-center justify-center text-[#f5cc2e]/40">
+                                      <Dice5 className="w-8 h-8" />
+                                    </div>
+                                  )}
+                                  <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-black/75 text-[9px] font-bold text-[#f5cc2e] uppercase">
+                                    {game.provider}
+                                  </span>
+                                  <span className="absolute bottom-1.5 right-1.5 px-2.5 py-0.5 rounded bg-[#f5cc2e] text-[#14120a] text-[10px] font-extrabold opacity-95 group-hover:opacity-100">
+                                    PLAY NOW
+                                  </span>
+                                </div>
+                                <div className="p-2.5 space-y-0.5">
+                                  <div className="text-xs font-bold text-white truncate">{game.name}</div>
+                                  <div className="text-[10px] text-[#c7bfa2] uppercase truncate">{game.type}</div>
+                                </div>
+                              </button>
+                            ))}
+                          </div>
+                          {filteredBetnexGames.length > betnexVisibleCount && (
+                            <div className="flex justify-center">
+                              <button
+                                type="button"
+                                onClick={() => setBetnexVisibleCount((c) => c + 24)}
+                                className="px-5 py-2 rounded-lg bg-[#241f0c] hover:bg-[#332c11] border border-[#f5cc2e]/45 text-[#f5cc2e] text-xs font-bold"
+                              >
+                                Show More Games ({filteredBetnexGames.length - betnexVisibleCount} remaining)
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      ) : (
+                        <div className="rounded-lg bg-[#1d190d] border border-white/10 p-4 text-center text-xs text-[#c7bfa2]">
+                          No games found for {betnexSelectedProvider}.
+                        </div>
+                      )}
+                    </div>
+                  )}
+
                   {/* Live Provider Slots & Tables Catalog (Amatic, PGSoft, Amusnet, Pragmatic) */}
                   <div className="rounded-xl bg-[#14120a] border border-[#f5cc2e]/35 p-4 space-y-3.5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -5010,7 +5267,8 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                 <Dice5 className="w-4 h-4 text-[#f5cc2e]" />
                 <div>
                   <div className="font-display font-extrabold text-sm text-white uppercase">
-                    {activeApilxSession.providerName} · Game #{activeApilxSession.gameID}
+                    {activeApilxSession.providerName} ·{' '}
+                    {activeApilxSession.gameName || `Game #${activeApilxSession.gameID}`}
                   </div>
                   <div className="text-[11px] text-[#c7bfa2]">
                     Wallet Balance:{' '}

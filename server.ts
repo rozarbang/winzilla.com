@@ -19,6 +19,9 @@ import type {
   ApilxCatalogGame,
   ApilxIntegrationStatus,
   ApilxProviderId,
+  BetnexCatalogGame,
+  BetnexIntegrationStatus,
+  BetnexProviderItem,
   BetRecord,
   BranchTrendSeriesMeta,
   BucketStatus,
@@ -152,6 +155,35 @@ interface WinzillDatabase {
   history: UserHistoryEntry[];
   dailyBranchHistory: DailyBranchPLEntry[];
   apilxTransactions?: ApilxTransactionRecord[];
+  betnexRounds?: BetnexRoundRecord[];
+  betnexCallbackLogs?: BetnexCallbackLogEntry[];
+}
+
+interface BetnexRoundRecord {
+  username: string;
+  accountId: string;
+  game_uid: string;
+  game_round: string;
+  game_name?: string;
+  provider?: string;
+  currency_code?: string;
+  betAmount: number;
+  winAmount: number;
+  processed_serials: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+interface BetnexCallbackLogEntry {
+  receivedAt: string;
+  status: number;
+  msg: string;
+  member_account?: string;
+  game_uid?: string;
+  game_round?: string;
+  serial_number?: string;
+  bet_amount?: number;
+  win_amount?: number;
 }
 
 const DEFAULT_SDM_PASSWORD = process.env.ADMIN_DEFAULT_PASSWORD || 'Winzilla@2026';
@@ -1727,7 +1759,7 @@ async function startServer(): Promise<void> {
   app.use(express.json({ limit: '15mb' }));
   app.use(express.urlencoded({ extended: true }));
   app.use((req, _res, next) => {
-    if (req.url.startsWith('/api/apilx//')) {
+    if (req.url.startsWith('/api/apilx//') || req.url.startsWith('/api/betnex//')) {
       req.url = req.url.replace(/\/{2,}/g, '/');
     }
     next();
@@ -6458,6 +6490,777 @@ async function startServer(): Promise<void> {
   app.post('/api/apilx/FreeGameEnd', handleApilxFreeGameEnd);
   app.post('/api/apilx/:provider/FreeGameEnd', handleApilxFreeGameEnd);
   app.post('/FreeGameEnd', handleApilxFreeGameEnd);
+
+  // =========================================================================
+  // BETNEX API v1 (Document v2.2) Live Casino Integration & System Callback
+  // Test Base: http://livecasinoapi.betnex.co:8055/casino
+  // Prod Base: https://livecasinoapi.betnex.co/casino
+  // =========================================================================
+  const BETNEX_CATALOG_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+  let betnexProvidersCache: { fetchedAt: number; providers: BetnexProviderItem[] } | null = null;
+  const betnexGamesCache = new Map<string, { fetchedAt: number; games: BetnexCatalogGame[] }>();
+  const betnexGameMetaById = new Map<string, { name: string; provider: string }>();
+
+  const getBetnexConfig = () => {
+    const mode: 'test' | 'production' =
+      process.env.BETNEX_MODE?.trim().toLowerCase() === 'production' ? 'production' : 'test';
+    const baseUrl = (process.env.BETNEX_BASE_URL || 'https://livecasinoapi.betnex.co/casino')
+      .trim()
+      .replace(/\/+$/, '');
+    const catalogBaseUrl = baseUrl.includes(':8055')
+      ? 'https://livecasinoapi.betnex.co/casino'
+      : baseUrl;
+    const apiKey = (process.env.BETNEX_API_KEY || '').trim();
+    const encryptionKey = (process.env.BETNEX_ENCRYPTION_KEY || '').trim();
+    const rawPrefix = (process.env.BETNEX_USER_PREFIX || 'wz')
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9]/g, '');
+    const userPrefix = (rawPrefix.length >= 2 ? rawPrefix.slice(0, 3) : 'wz');
+    const currency = (process.env.BETNEX_CURRENCY || 'INR').trim().toUpperCase() || 'INR';
+    const allowedIps = (process.env.BETNEX_ALLOWED_IPS || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    return {
+      mode,
+      baseUrl,
+      catalogBaseUrl,
+      apiKey,
+      encryptionKey,
+      userPrefix,
+      currency,
+      allowedIps,
+      configured: Boolean(apiKey),
+    };
+  };
+
+  const assertBetnexSafeUrl = async (rawUrl: string): Promise<URL> => {
+    const parsed = await assertSafePublicUrl(rawUrl);
+    if (parsed.protocol === 'https:') return parsed;
+    if (parsed.protocol === 'http:' && parsed.hostname.toLowerCase() === 'livecasinoapi.betnex.co') {
+      return parsed;
+    }
+    throw new Error('BETNEX base URL must use https:// (except official port 8055 test endpoint).');
+  };
+
+  // OpenSSL / CryptoJS compatible EVP_BytesToKey AES-256-CBC helpers for Production encryption
+  const deriveOpenSslKeyIv = (passphrase: string, salt: Buffer) => {
+    const passBuf = Buffer.from(passphrase, 'utf8');
+    const hashes: Buffer[] = [];
+    let prev = Buffer.alloc(0);
+    let totalLen = 0;
+    while (totalLen < 48) {
+      const md5 = crypto.createHash('md5').update(prev).update(passBuf).update(salt).digest();
+      hashes.push(md5);
+      prev = md5;
+      totalLen += md5.length;
+    }
+    const keyIv = Buffer.concat(hashes);
+    return { key: keyIv.subarray(0, 32), iv: keyIv.subarray(32, 48) };
+  };
+
+  const encryptBetnexPayload = (data: Record<string, unknown>, passphrase: string): string => {
+    const salt = crypto.randomBytes(8);
+    const { key, iv } = deriveOpenSslKeyIv(passphrase, salt);
+    const cipher = crypto.createCipheriv('aes-256-cbc', key, iv);
+    const encrypted = Buffer.concat([cipher.update(JSON.stringify(data), 'utf8'), cipher.final()]);
+    return Buffer.concat([Buffer.from('Salted__', 'utf8'), salt, encrypted]).toString('base64');
+  };
+
+  const decryptBetnexPayload = (ciphertextB64: string, passphrase: string): Record<string, unknown> | null => {
+    try {
+      const raw = Buffer.from(ciphertextB64, 'base64');
+      if (raw.length > 16 && raw.subarray(0, 8).toString('utf8') === 'Salted__') {
+        const salt = raw.subarray(8, 16);
+        const body = raw.subarray(16);
+        const { key, iv } = deriveOpenSslKeyIv(passphrase, salt);
+        const decipher = crypto.createDecipheriv('aes-256-cbc', key, iv);
+        const plain = Buffer.concat([decipher.update(body), decipher.final()]).toString('utf8');
+        const parsed = JSON.parse(plain);
+        return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null;
+      }
+      // Fallback: 64-hex key with 16-byte IV prefix or CryptoJS UTF-8 key + zero IV
+      const keyBuf =
+        /^[0-9a-fA-F]{64}$/.test(passphrase)
+          ? Buffer.from(passphrase, 'hex')
+          : crypto.createHash('sha256').update(passphrase, 'utf8').digest();
+      if (raw.length > 16) {
+        const decipher = crypto.createDecipheriv('aes-256-cbc', keyBuf, raw.subarray(0, 16));
+        const plain = Buffer.concat([decipher.update(raw.subarray(16)), decipher.final()]).toString('utf8');
+        const parsed = JSON.parse(plain);
+        if (parsed && typeof parsed === 'object') return parsed as Record<string, unknown>;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  };
+
+  const toBetnexUsername = (acc: StoredAccount, prefix: string): string => {
+    const clean = acc.username.toLowerCase().replace(/[^a-z0-9]/g, '');
+    const fallback = acc.id.toLowerCase().replace(/[^a-z0-9]/g, '');
+    return `${prefix}${clean || fallback}`;
+  };
+
+  const findBetnexClientAccount = (memberAccount: string, prefix: string): StoredAccount | undefined => {
+    const normalized = memberAccount.trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+    if (!normalized) return undefined;
+    return db.accounts.find((a) => {
+      if (a.role !== 'CLIENT') return false;
+      if (toBetnexUsername(a, prefix) === normalized) return true;
+      return a.username.toLowerCase().replace(/[^a-z0-9]/g, '') === normalized;
+    });
+  };
+
+  const ensureBetnexRounds = (): BetnexRoundRecord[] => {
+    if (!Array.isArray(db.betnexRounds)) {
+      db.betnexRounds = [];
+    }
+    return db.betnexRounds;
+  };
+
+  const appendBetnexLog = (entry: BetnexCallbackLogEntry) => {
+    if (!Array.isArray(db.betnexCallbackLogs)) {
+      db.betnexCallbackLogs = [];
+    }
+    db.betnexCallbackLogs.unshift(entry);
+    if (db.betnexCallbackLogs.length > 500) {
+      db.betnexCallbackLogs.length = 500;
+    }
+  };
+
+  const betnexFetchJson = async <T,>(
+    pathAndQuery: string,
+    init?: RequestInit,
+    useCatalogBase = false
+  ): Promise<{ ok: boolean; status: number; data: T | null; error?: string }> => {
+    const cfg = getBetnexConfig();
+    if (!cfg.apiKey) {
+      return { ok: false, status: 503, data: null, error: 'BETNEX_API_KEY is not configured.' };
+    }
+    try {
+      const targetBase = useCatalogBase ? cfg.catalogBaseUrl : cfg.baseUrl;
+      const targetUrl = await assertBetnexSafeUrl(`${targetBase}${pathAndQuery}`);
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 10000);
+      const res = await fetch(targetUrl.toString(), {
+        ...init,
+        headers: {
+          'x-betnex-key': cfg.apiKey,
+          Accept: 'application/json',
+          ...(init?.headers || {}),
+        },
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+      const data = (await res.json().catch(() => null)) as T | null;
+      return { ok: res.ok, status: res.status, data };
+    } catch (err) {
+      return {
+        ok: false,
+        status: 502,
+        data: null,
+        error: err instanceof Error ? err.message : 'Unable to reach BETNEX API.',
+      };
+    }
+  };
+
+  const fetchBetnexProviders = async (forceRefresh = false): Promise<{ providers: BetnexProviderItem[]; error?: string }> => {
+    const cfg = getBetnexConfig();
+    if (!cfg.configured) return { providers: [], error: 'BETNEX_API_KEY is not configured.' };
+    const now = Date.now();
+    if (!forceRefresh && betnexProvidersCache && now - betnexProvidersCache.fetchedAt < BETNEX_CATALOG_CACHE_TTL_MS) {
+      return { providers: betnexProvidersCache.providers };
+    }
+
+    const filteredRes = await betnexFetchJson<{
+      success?: boolean;
+      message?: string;
+      data?: Array<{ code?: string; name?: string; currency?: string; lang?: string; status?: number }>;
+    }>(`/filterproviders?currency=${encodeURIComponent(cfg.currency)}`, undefined, true);
+
+    if (filteredRes.ok && Array.isArray(filteredRes.data?.data)) {
+      const providers: BetnexProviderItem[] = filteredRes.data.data
+        .filter((p) => p && (p.code || p.name) && (p.status === undefined || Number(p.status) === 1))
+        .map((p) => ({
+          code: String(p.code || p.name || '').trim(),
+          name: String(p.name || p.code || '').trim(),
+          currency: typeof p.currency === 'string' ? p.currency : undefined,
+          lang: typeof p.lang === 'string' ? p.lang : undefined,
+          status: p.status !== undefined ? Number(p.status) : 1,
+        }));
+      betnexProvidersCache = { fetchedAt: now, providers };
+      return { providers };
+    }
+
+    const allRes = await betnexFetchJson<{ success?: boolean; games?: string[]; message?: string }>(
+      '/getallproviders',
+      undefined,
+      true
+    );
+    if (allRes.ok && Array.isArray(allRes.data?.games)) {
+      const providers: BetnexProviderItem[] = allRes.data.games
+        .map((g) => String(g || '').trim())
+        .filter(Boolean)
+        .map((code) => ({ code, name: code, status: 1 }));
+      betnexProvidersCache = { fetchedAt: now, providers };
+      return { providers };
+    }
+
+    return {
+      providers: betnexProvidersCache?.providers || [],
+      error: filteredRes.error || allRes.error || 'Failed to load BETNEX providers.',
+    };
+  };
+
+  const fetchBetnexGamesByProvider = async (
+    providerCode: string,
+    forceRefresh = false
+  ): Promise<{ games: BetnexCatalogGame[]; error?: string }> => {
+    const cfg = getBetnexConfig();
+    const cleanProvider = providerCode.trim();
+    if (!cleanProvider) return { games: [] };
+    if (!cfg.configured) return { games: [], error: 'BETNEX_API_KEY is not configured.' };
+
+    const cacheKey = `${cfg.currency}:${cleanProvider.toUpperCase()}`;
+    const now = Date.now();
+    const cached = betnexGamesCache.get(cacheKey);
+    if (!forceRefresh && cached && now - cached.fetchedAt < BETNEX_CATALOG_CACHE_TTL_MS) {
+      return { games: cached.games };
+    }
+
+    if (!betnexProvidersCache) {
+      await fetchBetnexProviders(false);
+    }
+    const matchedProv = betnexProvidersCache?.providers.find(
+      (p) => p.code.toLowerCase() === cleanProvider.toLowerCase() || p.name.toLowerCase() === cleanProvider.toLowerCase()
+    );
+    const catalogProviderCandidates = Array.from(
+      new Set([
+        matchedProv?.name?.toUpperCase(),
+        cleanProvider.toUpperCase(),
+        matchedProv?.code?.toUpperCase(),
+      ].filter((v): v is string => Boolean(v)))
+    );
+
+    const filteredPromise = betnexFetchJson<{
+      success?: boolean;
+      data?: Array<{
+        game_uid?: string;
+        game_name?: string;
+        game_type?: string;
+        status?: number;
+      }>;
+    }>(
+      `/filtergames?providercode=${encodeURIComponent(cleanProvider)}&currency=${encodeURIComponent(cfg.currency)}`,
+      undefined,
+      true
+    );
+
+    let catalogRes: {
+      ok: boolean;
+      status: number;
+      data: { success?: boolean; games?: Array<{ name?: string; id?: string; img?: string; type?: string; provider?: string }> } | null;
+      error?: string;
+    } = { ok: false, status: 0, data: null };
+
+    for (const candidate of catalogProviderCandidates) {
+      const attempt = await betnexFetchJson<{
+        success?: boolean;
+        games?: Array<{ name?: string; id?: string; img?: string; type?: string; provider?: string }>;
+      }>(`/getallgamesandprovider?provider=${encodeURIComponent(candidate)}`, undefined, true);
+      if (attempt.ok && Array.isArray(attempt.data?.games) && attempt.data.games.length > 0) {
+        catalogRes = attempt;
+        break;
+      }
+      catalogRes = attempt;
+    }
+
+    const filteredRes = await filteredPromise;
+
+    const imgById = new Map<string, { img: string; name?: string; type?: string }>();
+    const rawCatalogGames = Array.isArray(catalogRes.data?.games) ? catalogRes.data.games : [];
+    for (const g of rawCatalogGames) {
+      const gid = String(g.id || '').trim();
+      if (!gid) continue;
+      let safeImg = '';
+      if (typeof g.img === 'string' && g.img.trim()) {
+        try {
+          const parsedImg = new URL(g.img.trim());
+          if (parsedImg.protocol === 'https:') safeImg = parsedImg.toString();
+        } catch {
+          safeImg = '';
+        }
+      }
+      imgById.set(gid, { img: safeImg, name: g.name, type: g.type });
+    }
+
+    let games: BetnexCatalogGame[] = [];
+    const filteredList = Array.isArray(filteredRes.data?.data) ? filteredRes.data.data : [];
+    if (filteredList.length > 0) {
+      games = filteredList
+        .filter((g) => g && g.game_uid && (g.status === undefined || Number(g.status) === 1))
+        .map((g) => {
+          const id = String(g.game_uid || '').trim();
+          const meta = imgById.get(id);
+          const name = String(g.game_name || meta?.name || id).trim();
+          betnexGameMetaById.set(id, { name, provider: cleanProvider });
+          return {
+            id,
+            name,
+            img: meta?.img || '',
+            type: String(g.game_type || meta?.type || 'casino').trim(),
+            provider: cleanProvider,
+            status: 1,
+          };
+        });
+    } else if (rawCatalogGames.length > 0) {
+      games = rawCatalogGames
+        .filter((g) => g && g.id && g.name)
+        .map((g) => {
+          const id = String(g.id || '').trim();
+          const name = String(g.name || id).trim();
+          betnexGameMetaById.set(id, { name, provider: String(g.provider || cleanProvider).trim() });
+          return {
+            id,
+            name,
+            img: imgById.get(id)?.img || '',
+            type: String(g.type || 'casino').trim(),
+            provider: String(g.provider || cleanProvider).trim(),
+            status: 1,
+          };
+        });
+    }
+
+    if (games.length > 0) {
+      betnexGamesCache.set(cacheKey, { fetchedAt: now, games });
+      return { games };
+    }
+
+    return {
+      games: cached?.games || [],
+      error: catalogRes.error || filteredRes.error || `No active ${cfg.currency} games found for ${cleanProvider}.`,
+    };
+  };
+
+  // SDM-only BETNEX Status & Catalog Sync
+  app.get('/api/admin/betnex/status', requireAuth, requireAdminRole, (req: AuthedRequest, res) => {
+    if (req.auth?.role !== 'SDM') {
+      res.status(403).json({ error: 'Only Admin (Super Duper Master) can view BETNEX API configuration.' });
+      return;
+    }
+    const cfg = getBetnexConfig();
+    const status: BetnexIntegrationStatus = {
+      configured: cfg.configured,
+      hasApiKey: Boolean(cfg.apiKey),
+      hasEncryptionKey: Boolean(cfg.encryptionKey),
+      mode: cfg.mode,
+      baseUrl: cfg.baseUrl,
+      userPrefix: cfg.userPrefix,
+      currency: cfg.currency,
+      allowedIpsConfigured: cfg.allowedIps.length > 0,
+      roundCount: ensureBetnexRounds().length,
+      callbackPath: '/api/betnex/callback',
+    };
+    res.json(status);
+  });
+
+  app.post('/api/admin/betnex/sync-providers', requireAuth, requireAdminRole, async (req: AuthedRequest, res) => {
+    if (req.auth?.role !== 'SDM') {
+      res.status(403).json({ error: 'Only Admin (Super Duper Master) can sync BETNEX providers.' });
+      return;
+    }
+    betnexGamesCache.clear();
+    const result = await fetchBetnexProviders(true);
+    res.json({
+      ok: !result.error || result.providers.length > 0,
+      count: result.providers.length,
+      providers: result.providers,
+      ...(result.error ? { error: result.error } : {}),
+    });
+  });
+
+  // Public/Client BETNEX Lobby Catalog
+  app.get('/api/client/betnex/providers', async (_req, res) => {
+    const cfg = getBetnexConfig();
+    if (!cfg.configured) {
+      res.json({ configured: false, mode: cfg.mode, providers: [] });
+      return;
+    }
+    const result = await fetchBetnexProviders(false);
+    res.json({
+      configured: true,
+      mode: cfg.mode,
+      providers: result.providers,
+      ...(result.error ? { error: result.error } : {}),
+    });
+  });
+
+  app.get('/api/client/betnex/games', async (req, res) => {
+    const cfg = getBetnexConfig();
+    if (!cfg.configured) {
+      res.json({ configured: false, games: [] });
+      return;
+    }
+    const provider = String(req.query.provider || '').trim();
+    const search = String(req.query.search || '').trim().toLowerCase();
+    if (!provider) {
+      res.status(400).json({ error: 'provider query parameter is required.' });
+      return;
+    }
+    const result = await fetchBetnexGamesByProvider(provider, req.query.refresh === '1');
+    const games = search
+      ? result.games.filter(
+          (g) => g.name.toLowerCase().includes(search) || g.type.toLowerCase().includes(search)
+        )
+      : result.games;
+    res.json({
+      configured: true,
+      provider,
+      total: games.length,
+      games,
+      ...(result.error ? { error: result.error } : {}),
+    });
+  });
+
+  // Client Outbound BETNEX /getgameurl Game Launch (60-second fresh launch URL, never cached)
+  app.post('/api/client/betnex/launch', requireAuth, async (req: AuthedRequest, res) => {
+    const acc = db.accounts.find((a) => a.id === req.auth?.sub);
+    if (!acc || acc.role !== 'CLIENT') {
+      res.status(403).json({ error: 'Only client accounts can launch games.' });
+      return;
+    }
+    if (!requirePasswordChangeComplete(acc, res)) return;
+    const lock = isAccountEffectivelyLocked(acc);
+    if (lock.userLocked || lock.betLocked) {
+      res.status(403).json({ error: 'Account or betting is locked on your ID.' });
+      return;
+    }
+    if (!acc.enabledSports.includes('casino')) {
+      res.status(403).json({ error: 'Live Casino is not enabled on your branch.' });
+      return;
+    }
+
+    const cfg = getBetnexConfig();
+    if (!cfg.configured) {
+      res.status(503).json({ error: 'BETNEX API key is not configured on server yet.' });
+      return;
+    }
+
+    const gameId = String(req.body?.gameId ?? req.body?.game_uid ?? '').trim();
+    if (!gameId) {
+      res.status(400).json({ error: 'Valid gameId is required.' });
+      return;
+    }
+
+    const platform = Number(req.body?.platform) === 2 ? 2 : 1;
+    const lang =
+      String(req.body?.lang || 'en')
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z-]/g, '')
+        .slice(0, 8) || 'en';
+    const originHeader = String(req.headers.origin || '').trim();
+    const hostHeader = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+    const fallbackHome = originHeader || (hostHeader ? `https://${hostHeader}/client` : 'https://winzilla-book.com/client');
+    const homeUrl = String(req.body?.homeUrl || fallbackHome).trim();
+
+    const plainPayload: Record<string, unknown> = {
+      username: toBetnexUsername(acc, cfg.userPrefix),
+      gameId,
+      money: Number(acc.chips.toFixed(2)),
+      platform,
+      currency: cfg.currency,
+      home_url: homeUrl,
+      lang,
+    };
+
+    const requestBody =
+      cfg.mode === 'production' && cfg.encryptionKey
+        ? { payload: encryptBetnexPayload(plainPayload, cfg.encryptionKey) }
+        : plainPayload;
+
+    const launchRes = await betnexFetchJson<{
+      code?: number;
+      msg?: string;
+      message?: string;
+      payload?: {
+        game_launch_url?: string;
+        game_name?: string;
+        provider?: string;
+        expires_in?: number;
+      };
+    }>('/getgameurl', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(requestBody),
+    });
+
+    const launchUrl = launchRes.data?.payload?.game_launch_url;
+    if (!launchRes.ok || launchRes.data?.code !== 0 || typeof launchUrl !== 'string') {
+      res.status(502).json({
+        error:
+          launchRes.data?.msg ||
+          launchRes.data?.message ||
+          launchRes.error ||
+          `BETNEX returned error code ${launchRes.data?.code ?? launchRes.status}.`,
+      });
+      return;
+    }
+
+    try {
+      const parsed = new URL(launchUrl);
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+        res.status(502).json({ error: 'Invalid launch URL returned by BETNEX.' });
+        return;
+      }
+      res.json({
+        ok: true,
+        url: parsed.toString(),
+        gameName: launchRes.data?.payload?.game_name || 'Live Game',
+        provider: launchRes.data?.payload?.provider || String(req.body?.provider || 'BETNEX'),
+        expiresIn: Number(launchRes.data?.payload?.expires_in) || 60,
+      });
+    } catch {
+      res.status(502).json({ error: 'Malformed launch URL returned by BETNEX.' });
+    }
+  });
+
+  // Inbound BETNEX System Callback (Strict HTTP 200 / 400 / 500 only per Document v2.2 Section 7)
+  app.post('/api/betnex/callback', (req: Request, res: Response) => {
+    const nowIso = new Date().toISOString();
+    try {
+      const cfg = getBetnexConfig();
+
+      // 1. Optional Source IP Verification (when BETNEX_ALLOWED_IPS is configured)
+      if (cfg.allowedIps.length > 0) {
+        const remoteIp = String(req.ip || req.socket.remoteAddress || '')
+          .replace(/^::ffff:/i, '')
+          .trim();
+        if (!remoteIp || !cfg.allowedIps.includes(remoteIp)) {
+          appendBetnexLog({ receivedAt: nowIso, status: 400, msg: `Blocked IP: ${remoteIp || 'unknown'}` });
+          res.status(400).json({ success: false, msg: 'Invalid callback', handle: false });
+          return;
+        }
+      }
+
+      const rawBody = (req.body && typeof req.body === 'object' ? req.body : null) as Record<string, unknown> | null;
+      if (!rawBody) {
+        appendBetnexLog({ receivedAt: nowIso, status: 400, msg: 'Empty callback body' });
+        res.status(400).json({ success: false, msg: 'Invalid callback', handle: false });
+        return;
+      }
+
+      // 2. Decrypt payload if production encryption key is set (or encrypted payload sent)
+      let payload: Record<string, unknown> | null = rawBody;
+      if (typeof rawBody.payload === 'string') {
+        if (!cfg.encryptionKey) {
+          appendBetnexLog({ receivedAt: nowIso, status: 400, msg: 'Encrypted callback received without BETNEX_ENCRYPTION_KEY' });
+          res.status(400).json({ success: false, msg: 'Invalid callback', handle: false });
+          return;
+        }
+        payload = decryptBetnexPayload(rawBody.payload, cfg.encryptionKey);
+      } else if (cfg.mode === 'production' && cfg.encryptionKey) {
+        payload = null;
+      }
+
+      if (!payload) {
+        appendBetnexLog({ receivedAt: nowIso, status: 400, msg: 'Payload decryption failed' });
+        res.status(400).json({ success: false, msg: 'Invalid callback', handle: false });
+        return;
+      }
+
+      // 3. Validate API Key & Required Numeric/String Fields
+      const incomingApiKey = String(payload.api_key ?? '').trim();
+      if (!cfg.apiKey || !safeEqualUtf8(incomingApiKey, cfg.apiKey)) {
+        appendBetnexLog({ receivedAt: nowIso, status: 400, msg: 'Invalid api_key' });
+        res.status(400).json({ success: false, msg: 'Invalid callback', handle: false });
+        return;
+      }
+
+      const memberAccount = String(payload.member_account ?? '').trim();
+      const gameUid = String(payload.game_uid ?? '').trim();
+      const gameRound = String(payload.game_round ?? '').trim();
+      const serialNumber = String(payload.serial_number ?? '').trim();
+      const currencyCode = String(payload.currency_code ?? cfg.currency).trim().toUpperCase();
+      const betAmount = Number(payload.bet_amount);
+      const winAmount = Number(payload.win_amount);
+
+      if (
+        !memberAccount ||
+        !gameUid ||
+        !gameRound ||
+        !serialNumber ||
+        !Number.isFinite(betAmount) ||
+        !Number.isFinite(winAmount)
+      ) {
+        appendBetnexLog({
+          receivedAt: nowIso,
+          status: 400,
+          msg: 'Missing or non-numeric callback fields',
+          member_account: memberAccount,
+          game_uid: gameUid,
+          game_round: gameRound,
+          serial_number: serialNumber,
+        });
+        res.status(400).json({ success: false, msg: 'Invalid callback', handle: false });
+        return;
+      }
+
+      const acc = findBetnexClientAccount(memberAccount, cfg.userPrefix);
+      if (!acc) {
+        appendBetnexLog({
+          receivedAt: nowIso,
+          status: 400,
+          msg: 'Unknown member_account',
+          member_account: memberAccount,
+          game_uid: gameUid,
+          game_round: gameRound,
+          serial_number: serialNumber,
+        });
+        res.status(400).json({ success: false, msg: 'Invalid callback', handle: false });
+        return;
+      }
+
+      const normUsername = memberAccount.toLowerCase();
+      const rounds = ensureBetnexRounds();
+      let roundRec = rounds.find(
+        (r) => r.username === normUsername && r.game_uid === gameUid && r.game_round === gameRound
+      );
+
+      // 4. Idempotency check: serial_number unique WITHIN (username + game_uid + game_round)
+      if (roundRec && roundRec.processed_serials.includes(serialNumber)) {
+        appendBetnexLog({
+          receivedAt: nowIso,
+          status: 200,
+          msg: 'Duplicate callback ignored',
+          member_account: memberAccount,
+          game_uid: gameUid,
+          game_round: gameRound,
+          serial_number: serialNumber,
+          bet_amount: betAmount,
+          win_amount: winAmount,
+        });
+        res.status(200).json({
+          success: true,
+          msg: 'Duplicate callback ignored',
+          handle: true,
+          money: Number(acc.chips.toFixed(2)),
+        });
+        return;
+      }
+
+      const meta = betnexGameMetaById.get(gameUid);
+      if (!roundRec) {
+        roundRec = {
+          username: normUsername,
+          accountId: acc.id,
+          game_uid: gameUid,
+          game_round: gameRound,
+          game_name: meta?.name || `Game ${gameUid.slice(0, 8)}`,
+          provider: meta?.provider || 'BETNEX',
+          currency_code: currencyCode,
+          betAmount: Math.round(betAmount * 100) / 100,
+          winAmount: Math.round(winAmount * 100) / 100,
+          processed_serials: [serialNumber],
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+        rounds.unshift(roundRec);
+        if (rounds.length > 5000) rounds.length = 5000;
+      } else {
+        roundRec.betAmount = Math.round((roundRec.betAmount + betAmount) * 100) / 100;
+        roundRec.winAmount = Math.round((roundRec.winAmount + winAmount) * 100) / 100;
+        roundRec.processed_serials.push(serialNumber);
+        roundRec.updatedAt = nowIso;
+      }
+
+      // 5. Exact Balance Calculation Reference: current_balance - bet_amount + win_amount
+      const netDelta = Math.round((-betAmount + winAmount) * 100) / 100;
+      if (netDelta !== 0) {
+        acc.chips = Math.round((acc.chips + netDelta) * 100) / 100;
+        acc.myPL = Math.round((acc.myPL + netDelta) * 100) / 100;
+        acc.settlementBalance = Math.round((acc.settlementBalance + netDelta) * 100) / 100;
+        applyUplinePLFlow(acc, netDelta);
+      }
+
+      const betId = `betnex-${normUsername}-${gameUid}-${gameRound}`;
+      const existingBet = db.bets.find((b) => b.id === betId);
+      const roundNet = Math.round((roundRec.winAmount - roundRec.betAmount) * 100) / 100;
+      if (existingBet) {
+        existingBet.stake = Math.max(0, roundRec.betAmount);
+        existingBet.liability = Math.max(0, roundRec.betAmount);
+        existingBet.potentialProfit = Math.max(0, roundNet);
+        existingBet.pnl = roundNet;
+        existingBet.status = roundNet >= 0 ? 'SETTLED_WON' : 'SETTLED_LOST';
+      } else {
+        db.bets.unshift({
+          id: betId,
+          userId: acc.id,
+          username: acc.username,
+          branchName: acc.branchName,
+          sport: 'casino',
+          matchId: `betnex-${gameUid}`,
+          matchTitle: `${roundRec.provider || 'BETNEX'} · ${roundRec.game_name || gameUid}`,
+          marketType: 'CASINO',
+          runnerName: `Round ${gameRound.slice(0, 12)}`,
+          side: 'BACK',
+          odds: roundRec.betAmount > 0 ? Math.max(1, Math.round((roundRec.winAmount / roundRec.betAmount) * 100) / 100) : 1,
+          stake: Math.max(0, roundRec.betAmount),
+          potentialProfit: Math.max(0, roundNet),
+          liability: Math.max(0, roundRec.betAmount),
+          status: roundNet >= 0 ? 'SETTLED_WON' : 'SETTLED_LOST',
+          pnl: roundNet,
+          placedAt: nowIso,
+        });
+      }
+
+      if (netDelta !== 0) {
+        db.ledger.unshift({
+          id: `led-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+          accountId: acc.id,
+          username: acc.username,
+          type: 'BET_SETTLED',
+          credit: netDelta > 0 ? netDelta : 0,
+          debit: netDelta < 0 ? Math.abs(netDelta) : 0,
+          balanceAfter: acc.chips,
+          remark: `${roundRec.provider || 'BETNEX'} · ${roundRec.game_name || gameUid} · Round ${gameRound.slice(0, 10)} (${serialNumber})`,
+          counterparty: 'BETNEX',
+          createdAt: nowIso,
+        });
+      }
+
+      saveDatabase();
+      appendBetnexLog({
+        receivedAt: nowIso,
+        status: 200,
+        msg: 'Callback processed successfully',
+        member_account: memberAccount,
+        game_uid: gameUid,
+        game_round: gameRound,
+        serial_number: serialNumber,
+        bet_amount: betAmount,
+        win_amount: winAmount,
+      });
+
+      // 6. Strict HTTP 200 Response Format
+      res.status(200).json({
+        success: true,
+        msg: 'Callback processed successfully',
+        handle: true,
+        money: Number(acc.chips.toFixed(2)),
+      });
+    } catch (err) {
+      console.error('BETNEX callback error:', err);
+      appendBetnexLog({
+        receivedAt: nowIso,
+        status: 500,
+        msg: err instanceof Error ? err.message : 'Callback failed',
+      });
+      res.status(500).json({ success: false, msg: 'Callback failed', handle: false });
+    }
+  });
 
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
