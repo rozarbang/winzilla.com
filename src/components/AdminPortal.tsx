@@ -42,11 +42,9 @@ import {
 } from 'lucide-react';
 import type {
   AccountPublic,
-  ApilxIntegrationStatus,
   BetnexIntegrationStatus,
   BetRecord,
   BucketStatus,
-  CasinoGameItem,
   DepositWithdrawRequest,
   GameApiConfigPublic,
   LedgerEntry,
@@ -234,14 +232,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const [hasSdmRecoveryKey, setHasSdmRecoveryKey] = useState<boolean>(false);
   const [sessionExpiresAt, setSessionExpiresAt] = useState<number | null>(null);
   const [gameApis, setGameApis] = useState<GameApiConfigPublic[]>([]);
-  const [apilxStatus, setApilxStatus] = useState<ApilxIntegrationStatus | null>(null);
   const [betnexStatus, setBetnexStatus] = useState<BetnexIntegrationStatus | null>(null);
   const [betnexSyncBusy, setBetnexSyncBusy] = useState(false);
   const [betnexSyncMessage, setBetnexSyncMessage] = useState<string>('');
   const [copiedCallbackPath, setCopiedCallbackPath] = useState<string | null>(null);
-  const [apilxSyncBusy, setApilxSyncBusy] = useState(false);
-  const [apilxSyncCounts, setApilxSyncCounts] = useState<Record<string, { count: number; error?: string }>>({});
-  const [casinoGames, setCasinoGames] = useState<CasinoGameItem[]>([]);
   const [matches, setMatches] = useState<MatchMarket[]>([]);
   const [bets, setBets] = useState<BetRecord[]>([]);
   const [ledger, setLedger] = useState<LedgerEntry[]>([]);
@@ -537,7 +531,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           setSessionExpiresAt(data.sessionExpiresAt);
         }
         setGameApis(data.gameApis || []);
-        setCasinoGames(data.casinoGames || []);
         setMatches(data.matches || []);
         setBets(data.bets || []);
         setLedger(data.ledger || []);
@@ -551,14 +544,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           cloudSync?.notifyRevision(data.dbRevision);
         }
         if (data.caller?.role === 'SDM') {
-          fetch('/api/admin/apilx/status', {
-            headers: { Authorization: `Bearer ${authTok}` },
-          })
-            .then((r) => (r.ok ? r.json() : null))
-            .then((st) => {
-              if (st) setApilxStatus(st);
-            })
-            .catch(() => {});
           fetch('/api/admin/betnex/status', {
             headers: { Authorization: `Bearer ${authTok}` },
           })
@@ -595,30 +580,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       }
     } finally {
       setBetnexSyncBusy(false);
-    }
-  };
-
-  const handleSyncApilxGameCatalog = async () => {
-    if (!token) return;
-    setApilxSyncBusy(true);
-    try {
-      const res = await fetch('/api/admin/apilx/sync-gamelist', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      const data = (await res.json().catch(() => null)) as {
-        ok?: boolean;
-        providers?: Array<{ id: string; count: number; error?: string }>;
-      } | null;
-      if (data?.providers) {
-        const next: Record<string, { count: number; error?: string }> = {};
-        for (const p of data.providers) {
-          next[p.id] = { count: p.count, ...(p.error ? { error: p.error } : {}) };
-        }
-        setApilxSyncCounts(next);
-      }
-    } finally {
-      setApilxSyncBusy(false);
     }
   };
 
@@ -1445,20 +1406,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     } finally {
       setProcessingDwId(null);
     }
-  };
-
-  const handleToggleCasinoGame = async (game: CasinoGameItem, field: 'enabled' | 'freePlayEnabled') => {
-    if (!token || !isAdminRoot) return;
-    await fetch(`/api/admin/casino-games/${game.id}`, {
-      method: 'PATCH',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify({ [field]: !game[field] }),
-    });
-    await loadOverview(token);
-    await onBootstrapRefresh();
   };
 
   const handleChipTransfer = async (e: React.FormEvent) => {
@@ -5476,159 +5423,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               </div>
             </section>
 
-            {/* APILX Seamless Wallet Callback Endpoints (Multi-Provider: Amatic, PGSoft, Amusnet, Pragmatic) */}
-            <section className="rounded-lg bg-white border border-slate-200 p-5 space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200">
-                <div>
-                  <h2 className="font-display font-bold text-lg text-slate-900">
-                    APILX Seamless Wallet Callbacks (4 Live Providers)
-                  </h2>
-                  <p className="text-xs text-slate-500">
-                    All 4 providers share your public callback base URL. Add per-provider tokens and secret keys in Cloud Run Variables &amp; Secrets (never in frontend UI).
-                  </p>
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <span
-                    className={`text-[11px] font-bold px-2.5 py-1 rounded ${
-                      apilxStatus?.configured
-                        ? 'bg-emerald-100 text-emerald-800'
-                        : 'bg-amber-100 text-amber-800'
-                    }`}
-                  >
-                    {apilxStatus?.configured
-                      ? `Active (${(apilxStatus.providers || []).filter((p) => p.configured).length}/4 Ready) · ${apilxStatus.transactionCount} Tx Logged`
-                      : 'Set Provider Env Vars on Server'}
-                  </span>
-                  <button
-                    type="button"
-                    disabled={apilxSyncBusy}
-                    onClick={handleSyncApilxGameCatalog}
-                    className="px-3 py-1 rounded bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-[11px] font-bold"
-                  >
-                    {apilxSyncBusy ? 'Syncing Catalog...' : 'Sync Live Game Lists'}
-                  </button>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                {(
-                  apilxStatus?.providers || [
-                    { id: 'amatic', name: 'Amatic', baseUrl: 'https://apiam.lxgame.io', configured: false, hasAgentId: false, hasApiToken: false, hasSecretKey: false, callbackPath: '/api/apilx' },
-                    { id: 'pgsoft', name: 'PGSoft', baseUrl: 'https://ggapi.loginxgameapi.com', configured: false, hasAgentId: false, hasApiToken: false, hasSecretKey: false, callbackPath: '/api/apilx' },
-                    { id: 'amusnet', name: 'Amusnet', baseUrl: 'https://apiang.gitamus.net', configured: false, hasAgentId: false, hasApiToken: false, hasSecretKey: false, callbackPath: '/api/apilx' },
-                    { id: 'pragmatic', name: 'Pragmatic', baseUrl: 'https://apipl.lxgame.io', configured: false, hasAgentId: false, hasApiToken: false, hasSecretKey: false, callbackPath: '/api/apilx' },
-                  ]
-                ).map((prov) => {
-                  const envPrefix = `APILX_${prov.id.toUpperCase()}`;
-                  const syncInfo = apilxSyncCounts[prov.id];
-                  return (
-                    <div
-                      key={prov.id}
-                      className="p-3.5 rounded-lg border border-slate-200 bg-slate-50 space-y-2 text-xs"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <div>
-                          <div className="font-display font-bold text-sm text-slate-900">
-                            {prov.name}
-                            {syncInfo ? (
-                              <span className="ml-2 text-[11px] font-mono text-emerald-700">
-                                ({syncInfo.count} games)
-                              </span>
-                            ) : null}
-                          </div>
-                          <div className="font-mono text-[11px] text-slate-500 break-all">{prov.baseUrl}</div>
-                        </div>
-                        <span
-                          className={`text-[11px] font-bold px-2 py-0.5 rounded shrink-0 ${
-                            prov.configured
-                              ? 'bg-emerald-100 text-emerald-800'
-                              : 'bg-amber-100 text-amber-800'
-                          }`}
-                        >
-                          {prov.configured ? 'Ready' : 'Needs Env Keys'}
-                        </span>
-                      </div>
-
-                      <div className="grid grid-cols-3 gap-1.5 text-[11px]">
-                        <div className="px-2 py-1 rounded bg-white border border-slate-200 flex items-center justify-between">
-                          <span className="text-slate-600">Agent</span>
-                          <span className={`font-bold ${prov.hasAgentId ? 'text-emerald-700' : 'text-amber-700'}`}>
-                            {prov.hasAgentId ? 'OK' : 'Missing'}
-                          </span>
-                        </div>
-                        <div className="px-2 py-1 rounded bg-white border border-slate-200 flex items-center justify-between">
-                          <span className="text-slate-600">Token</span>
-                          <span className={`font-bold ${prov.hasApiToken ? 'text-emerald-700' : 'text-amber-700'}`}>
-                            {prov.hasApiToken ? 'OK' : 'Missing'}
-                          </span>
-                        </div>
-                        <div className="px-2 py-1 rounded bg-white border border-slate-200 flex items-center justify-between">
-                          <span className="text-slate-600">Secret</span>
-                          <span className={`font-bold ${prov.hasSecretKey ? 'text-emerald-700' : 'text-amber-700'}`}>
-                            {prov.hasSecretKey ? 'OK' : 'Missing'}
-                          </span>
-                        </div>
-                      </div>
-
-                      {syncInfo?.error && (
-                        <div className="text-[11px] text-rose-700 font-medium">{syncInfo.error}</div>
-                      )}
-
-                      <div className="font-mono text-[10px] text-slate-500">
-                        Env keys: {envPrefix}_AGENT_ID (or APILX_AGENT_ID), {envPrefix}_API_TOKEN, {envPrefix}_SECRET_KEY, {envPrefix}_BASE_URL
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-
-              <div className="space-y-2">
-                {(
-                  apilxStatus?.callbackPaths || [
-                    { name: 'GetBalance', path: '/api/apilx/GetBalance', aliasPath: '/GetBalance' },
-                    { name: 'Withdraw', path: '/api/apilx/Withdraw', aliasPath: '/Withdraw' },
-                    { name: 'Deposit', path: '/api/apilx/Deposit', aliasPath: '/Deposit' },
-                    { name: 'BetWin', path: '/api/apilx/BetWin', aliasPath: '/BetWin' },
-                    { name: 'RollbackTransaction', path: '/api/apilx/RollbackTransaction', aliasPath: '/RollbackTransaction' },
-                    { name: 'FreeGameStatus', path: '/api/apilx/FreeGameStatus', aliasPath: '/FreeGameStatus' },
-                    { name: 'FreeGameEnd', path: '/api/apilx/FreeGameEnd', aliasPath: '/FreeGameEnd' },
-                  ]
-                ).map((cb) => {
-                  const origin = typeof window !== 'undefined' ? window.location.origin : '';
-                  const fullUrl = `${origin}${cb.path}`;
-                  return (
-                    <div
-                      key={cb.name}
-                      className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded border border-slate-200 bg-slate-50 text-xs"
-                    >
-                      <div className="min-w-0">
-                        <div className="font-bold text-slate-900">{cb.name}</div>
-                        <div className="font-mono text-[11px] text-slate-600 break-all">
-                          POST {fullUrl} <span className="text-slate-400">(or {cb.aliasPath})</span>
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (typeof navigator !== 'undefined' && navigator.clipboard) {
-                            navigator.clipboard.writeText(fullUrl).then(() => {
-                              setCopiedCallbackPath(cb.name);
-                              setTimeout(() => setCopiedCallbackPath(null), 1800);
-                            }).catch(() => {});
-                          }
-                        }}
-                        className="px-2.5 py-1.5 rounded bg-slate-900 hover:bg-slate-800 text-white font-semibold inline-flex items-center gap-1 shrink-0"
-                      >
-                        <Copy className="w-3 h-3" />
-                        <span>{copiedCallbackPath === cb.name ? 'Copied' : 'Copy URL'}</span>
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
-            </section>
-
-            {/* BETNEX API v1 (175+ Providers / 17,500+ Games) Integration & System Callback */}
+            {/* BETNEX API v1 Live Casino Integration & System Callback */}
             <section className="rounded-lg bg-white border border-slate-200 p-5 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200">
                 <div>
@@ -5718,66 +5513,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                   </div>
                 );
               })()}
-            </section>
-
-            {/* Free Casino Games Showcase Toggle */}
-            <section className="rounded-lg bg-white border border-slate-200 p-5 space-y-4">
-              <div>
-                <h2 className="font-display font-bold text-lg text-slate-900">
-                  Free Play & Live Casino Games Control
-                </h2>
-                <p className="text-xs text-slate-500">
-                  Enable Free Play tables on the Client site so players can watch and test rounds before betting real chips.
-                </p>
-              </div>
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs border-collapse">
-                  <thead>
-                    <tr className="bg-slate-900 text-white">
-                      <th className="px-3 py-2.5">Game</th>
-                      <th className="px-3 py-2.5">Description</th>
-                      <th className="px-3 py-2.5">Min / Max Bet</th>
-                      <th className="px-3 py-2.5">Free Play Mode</th>
-                      <th className="px-3 py-2.5">Visible on Client</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-200 tabular-nums">
-                    {casinoGames.map((g) => (
-                      <tr key={g.id} className="hover:bg-slate-50">
-                        <td className="px-3 py-2.5 font-bold text-slate-900">{g.title}</td>
-                        <td className="px-3 py-2.5 text-slate-600">{g.subtitle}</td>
-                        <td className="px-3 py-2.5 font-mono">
-                          {g.minBet} – {g.maxBet.toLocaleString()}
-                        </td>
-                        <td className="px-3 py-2.5">
-                          <button
-                            type="button"
-                            onClick={() => handleToggleCasinoGame(g, 'freePlayEnabled')}
-                            className={`px-2.5 py-1 rounded text-[11px] font-bold ${
-                              g.freePlayEnabled
-                                ? 'bg-emerald-600 text-white'
-                                : 'bg-slate-200 text-slate-700'
-                            }`}
-                          >
-                            {g.freePlayEnabled ? 'Free Play ON' : 'Free Play OFF'}
-                          </button>
-                        </td>
-                        <td className="px-3 py-2.5">
-                          <button
-                            type="button"
-                            onClick={() => handleToggleCasinoGame(g, 'enabled')}
-                            className={`px-2.5 py-1 rounded text-[11px] font-bold ${
-                              g.enabled ? 'bg-slate-900 text-[#f5cc2e]' : 'bg-rose-100 text-rose-800'
-                            }`}
-                          >
-                            {g.enabled ? 'Active' : 'Hidden'}
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
             </section>
           </div>
         )}

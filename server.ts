@@ -1781,7 +1781,7 @@ async function startServer(): Promise<void> {
         apiConnected: g.lastStatus === 'connected',
       })),
       matches: db.matches.filter((m) => enabledSports.has(m.sport)),
-      casinoGames: db.casinoGames.filter((c) => c.enabled),
+      casinoGames: [],
     });
   });
 
@@ -5430,65 +5430,6 @@ async function startServer(): Promise<void> {
     res.json({ settledCount: openBets.length });
   });
 
-  // =========================================================================
-  // APILX Multi-Provider Live Casino / Slots Seamless Wallet & Launch Integration
-  // Supports Amatic, PGSoft, Amusnet, Pragmatic + fallback default APILX_* env vars
-  // =========================================================================
-  const APILX_PROVIDER_SPECS = [
-    { id: 'amatic' as const, name: 'Amatic', envPrefix: 'APILX_AMATIC', defaultBaseUrl: 'https://apiam.lxgame.io' },
-    { id: 'pgsoft' as const, name: 'PGSoft', envPrefix: 'APILX_PGSOFT', defaultBaseUrl: 'https://ggapi.loginxgameapi.com' },
-    { id: 'amusnet' as const, name: 'Amusnet', envPrefix: 'APILX_AMUSNET', defaultBaseUrl: 'https://apiang.gitamus.net' },
-    { id: 'pragmatic' as const, name: 'Pragmatic', envPrefix: 'APILX_PRAGMATIC', defaultBaseUrl: 'https://apipl.lxgame.io' },
-  ];
-
-  const APILX_CALLBACK_SPECS = [
-    { name: 'GetBalance', path: '/api/apilx/GetBalance', aliasPath: '/GetBalance' },
-    { name: 'Withdraw', path: '/api/apilx/Withdraw', aliasPath: '/Withdraw' },
-    { name: 'Deposit', path: '/api/apilx/Deposit', aliasPath: '/Deposit' },
-    { name: 'BetWin', path: '/api/apilx/BetWin', aliasPath: '/BetWin' },
-    { name: 'RollbackTransaction', path: '/api/apilx/RollbackTransaction', aliasPath: '/RollbackTransaction' },
-    { name: 'FreeGameStatus', path: '/api/apilx/FreeGameStatus', aliasPath: '/FreeGameStatus' },
-    { name: 'FreeGameEnd', path: '/api/apilx/FreeGameEnd', aliasPath: '/FreeGameEnd' },
-  ];
-
-  const getApilxEnvConfig = () => {
-    const rawBase = (process.env.APILX_BASE_URL || 'https://apiv2.apilx.com').trim();
-    const sharedAgentId = (process.env.APILX_AGENT_ID || '').trim();
-    const sharedApiToken = (process.env.APILX_API_TOKEN || '').trim();
-    const sharedSecretKey = (process.env.APILX_SECRET_KEY || '').trim();
-
-    const providers = APILX_PROVIDER_SPECS.map((spec) => {
-      const baseUrl = (process.env[`${spec.envPrefix}_BASE_URL`] || spec.defaultBaseUrl).trim().replace(/\/+$/, '');
-      const agentId = (process.env[`${spec.envPrefix}_AGENT_ID`] || sharedAgentId).trim();
-      const apiToken = (process.env[`${spec.envPrefix}_API_TOKEN`] || '').trim();
-      const secretKey = (process.env[`${spec.envPrefix}_SECRET_KEY`] || '').trim();
-      return {
-        id: spec.id,
-        name: spec.name,
-        baseUrl,
-        agentId,
-        apiToken,
-        secretKey,
-        configured: Boolean(agentId && apiToken && secretKey),
-      };
-    });
-
-    return {
-      baseUrl: rawBase.replace(/\/+$/, ''),
-      agentId: sharedAgentId,
-      apiToken: sharedApiToken,
-      secretKey: sharedSecretKey,
-      providers,
-    };
-  };
-
-  const computeApilxSign = (secretKey: string, message: string): string =>
-    crypto
-      .createHmac('sha256', Buffer.from(secretKey, 'utf8'))
-      .update(Buffer.from(message, 'utf8'))
-      .digest('hex')
-      .toUpperCase();
-
   const safeEqualUtf8 = (a: string, b: string): boolean => {
     if (!a || !b || a.length !== b.length) return false;
     try {
@@ -5498,999 +5439,6 @@ async function startServer(): Promise<void> {
     }
   };
 
-  const verifyApilxCallbackAuth = (
-    providedAgentId: unknown,
-    providedSign: unknown,
-    candidateMessages: string[],
-    forcedProviderId?: string
-  ): { ok: true; agentId: string; providerName: string } | { ok: false; code: number; message: string } => {
-    const cfg = getApilxEnvConfig();
-    const activeSecretHolders: Array<{ name: string; agentId: string; secretKey: string }> = [];
-
-    for (const p of cfg.providers) {
-      if (forcedProviderId && p.id !== forcedProviderId) continue;
-      if (p.agentId && p.secretKey) {
-        activeSecretHolders.push({ name: p.name, agentId: p.agentId, secretKey: p.secretKey });
-      }
-    }
-    if (!forcedProviderId && cfg.agentId && cfg.secretKey) {
-      activeSecretHolders.push({ name: 'APILX', agentId: cfg.agentId, secretKey: cfg.secretKey });
-    }
-
-    if (activeSecretHolders.length === 0) {
-      return {
-        ok: false,
-        code: 4,
-        message: 'APILX agent credentials are not configured on server.',
-      };
-    }
-
-    const agentStr = String(providedAgentId ?? '').trim();
-    const matchingHolders = activeSecretHolders.filter(
-      (h) => agentStr && safeEqualUtf8(agentStr, h.agentId)
-    );
-    if (matchingHolders.length === 0) {
-      return { ok: false, code: 4, message: 'Invalid Agent' };
-    }
-
-    const signStr = String(providedSign ?? '').trim().toUpperCase();
-    if (!/^[0-9A-F]{64}$/.test(signStr)) {
-      return { ok: false, code: 3, message: 'Invalid Sign' };
-    }
-
-    for (const holder of matchingHolders) {
-      const matched = candidateMessages.some((msg) => {
-        const expected = computeApilxSign(holder.secretKey, msg);
-        return safeEqualUtf8(signStr, expected);
-      });
-      if (matched) {
-        return { ok: true, agentId: agentStr, providerName: holder.name };
-      }
-    }
-    return { ok: false, code: 3, message: 'Invalid Sign' };
-  };
-
-  const findApilxClientAccount = (rawUserId: unknown): StoredAccount | undefined => {
-    const uid = String(rawUserId ?? '').trim();
-    if (!uid) return undefined;
-    const lower = uid.toLowerCase();
-    return db.accounts.find(
-      (a) => a.role === 'CLIENT' && (a.username.toLowerCase() === lower || a.id === uid)
-    );
-  };
-
-  const ensureApilxTxList = (): ApilxTransactionRecord[] => {
-    if (!Array.isArray(db.apilxTransactions)) {
-      db.apilxTransactions = [];
-    }
-    return db.apilxTransactions;
-  };
-
-  // Admin SDM status endpoint (never exposes secrets)
-  app.get('/api/admin/apilx/status', requireAuth, requireAdminRole, (req: AuthedRequest, res) => {
-    if (req.auth?.role !== 'SDM') {
-      res.status(403).json({ error: 'Only Admin (Super Duper Master) can view APILX integration status.' });
-      return;
-    }
-    const cfg = getApilxEnvConfig();
-    const anyProviderConfigured = cfg.providers.some((p) => p.configured);
-    const defaultConfigured = Boolean(cfg.agentId && cfg.apiToken && cfg.secretKey);
-    const statusPayload: ApilxIntegrationStatus = {
-      configured: anyProviderConfigured || defaultConfigured,
-      hasAgentId: Boolean(cfg.agentId) || cfg.providers.some((p) => Boolean(p.agentId)),
-      hasApiToken: Boolean(cfg.apiToken) || cfg.providers.some((p) => Boolean(p.apiToken)),
-      hasSecretKey: Boolean(cfg.secretKey) || cfg.providers.some((p) => Boolean(p.secretKey)),
-      baseUrl: cfg.baseUrl,
-      transactionCount: ensureApilxTxList().length,
-      providers: cfg.providers.map((p) => ({
-        id: p.id,
-        name: p.name,
-        baseUrl: p.baseUrl,
-        configured: p.configured,
-        hasAgentId: Boolean(p.agentId),
-        hasApiToken: Boolean(p.apiToken),
-        hasSecretKey: Boolean(p.secretKey),
-        callbackPath: '/api/apilx',
-      })),
-      callbackPaths: APILX_CALLBACK_SPECS,
-    };
-    res.json(statusPayload);
-  });
-
-  // Cached server-side /gamelist catalog per provider (15-min TTL)
-  const APILX_GAMELIST_CACHE_TTL_MS = 15 * 60 * 1000;
-  const apilxGameListCache = new Map<
-    ApilxProviderId,
-    { fetchedAt: number; games: ApilxCatalogGame[]; lastError?: string }
-  >();
-
-  const sanitizeHttpsImageUrl = (raw: unknown): string => {
-    const val = String(raw || '').trim();
-    if (!val) return '';
-    try {
-      const parsed = new URL(val);
-      return parsed.protocol === 'https:' ? parsed.toString() : '';
-    } catch {
-      return '';
-    }
-  };
-
-  const fetchProviderGameList = async (
-    prov: ReturnType<typeof getApilxEnvConfig>['providers'][number],
-    forceRefresh = false
-  ): Promise<{ games: ApilxCatalogGame[]; error?: string }> => {
-    if (!prov.apiToken) {
-      return { games: [], error: `${prov.name} API token not configured.` };
-    }
-    const cached = apilxGameListCache.get(prov.id);
-    if (!forceRefresh && cached && Date.now() - cached.fetchedAt < APILX_GAMELIST_CACHE_TTL_MS) {
-      return { games: cached.games, ...(cached.lastError ? { error: cached.lastError } : {}) };
-    }
-
-    try {
-      const targetUrl = await assertSafePublicUrl(`${prov.baseUrl}/gamelist`);
-      if (targetUrl.protocol !== 'https:') {
-        return { games: cached?.games || [], error: `${prov.name} base URL must use https://.` };
-      }
-
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 12000);
-      let upstream = await fetch(targetUrl.toString(), {
-        method: 'GET',
-        headers: {
-          Accept: 'application/json',
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${prov.apiToken}`,
-        },
-        signal: controller.signal,
-      });
-      if (upstream.status === 405) {
-        upstream = await fetch(targetUrl.toString(), {
-          method: 'POST',
-          headers: {
-            Accept: 'application/json',
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${prov.apiToken}`,
-          },
-          body: '',
-          signal: controller.signal,
-        });
-      }
-      clearTimeout(timer);
-
-      const payload = (await upstream.json().catch(() => null)) as {
-        code?: number;
-        message?: string;
-        data?: Array<Record<string, unknown>>;
-      } | null;
-
-      if (!upstream.ok || !payload || payload.code !== 0 || !Array.isArray(payload.data)) {
-        const errMsg =
-          payload?.message || `${prov.name} gamelist returned status ${upstream.status}.`;
-        apilxGameListCache.set(prov.id, {
-          fetchedAt: Date.now() - APILX_GAMELIST_CACHE_TTL_MS + 60 * 1000,
-          games: cached?.games || [],
-          lastError: errMsg,
-        });
-        return { games: cached?.games || [], error: errMsg };
-      }
-
-      const normalized: ApilxCatalogGame[] = [];
-      for (const item of payload.data) {
-        const gameid = Number(item.gameid ?? item.gameID ?? item.id);
-        const name = String(item.name ?? item.gameName ?? '').trim();
-        if (!Number.isInteger(gameid) || gameid <= 0 || !name) continue;
-        const iconUrl =
-          sanitizeHttpsImageUrl(item.iconurl3) ||
-          sanitizeHttpsImageUrl(item.iconurl2) ||
-          sanitizeHttpsImageUrl(item.iconurl1);
-        const rawMiniBet = Number(item.miniBet ?? item.minBet);
-        normalized.push({
-          provider: prov.id,
-          providerName: prov.name,
-          vendorId: String(item.vendorid || prov.name).trim(),
-          gameid,
-          name: name.slice(0, 120),
-          symbol: String(item.symbol || '').trim().slice(0, 80),
-          iconUrl,
-          ...(Number.isFinite(rawMiniBet) && rawMiniBet > 0 ? { miniBet: rawMiniBet } : {}),
-        });
-      }
-
-      apilxGameListCache.set(prov.id, {
-        fetchedAt: Date.now(),
-        games: normalized,
-      });
-      return { games: normalized };
-    } catch (err) {
-      const errMsg = err instanceof Error ? err.message : `Unable to fetch ${prov.name} games.`;
-      apilxGameListCache.set(prov.id, {
-        fetchedAt: Date.now() - APILX_GAMELIST_CACHE_TTL_MS + 60 * 1000,
-        games: cached?.games || [],
-        lastError: errMsg,
-      });
-      return { games: cached?.games || [], error: errMsg };
-    }
-  };
-
-  // Public/Client list of configured APILX providers (zero secrets)
-  app.get('/api/client/apilx/providers', (_req, res) => {
-    const cfg = getApilxEnvConfig();
-    res.json({
-      providers: cfg.providers.map((p) => ({
-        id: p.id,
-        name: p.name,
-        configured: p.configured,
-      })),
-    });
-  });
-
-  // Public/Client live catalog fetched via server-side Bearer tokens (zero secrets exposed)
-  app.get('/api/client/apilx/gamelist', async (req, res) => {
-    const cfg = getApilxEnvConfig();
-    const providerParam = String(req.query.provider || 'all').trim().toLowerCase();
-    const searchQuery = String(req.query.q || '').trim().toLowerCase();
-    const forceRefresh = req.query.refresh === '1';
-
-    const targetProviders = cfg.providers.filter(
-      (p) => p.configured && (providerParam === 'all' || !providerParam || p.id === providerParam)
-    );
-
-    const results = await Promise.all(
-      targetProviders.map(async (prov) => ({
-        prov,
-        ...(await fetchProviderGameList(prov, forceRefresh)),
-      }))
-    );
-
-    const counts: Record<string, number> = {};
-    const errors: Record<string, string> = {};
-    let combined: ApilxCatalogGame[] = [];
-
-    for (const r of results) {
-      counts[r.prov.id] = r.games.length;
-      if (r.error) errors[r.prov.id] = r.error;
-      combined = combined.concat(r.games);
-    }
-
-    if (searchQuery) {
-      combined = combined.filter(
-        (g) =>
-          g.name.toLowerCase().includes(searchQuery) ||
-          g.vendorId.toLowerCase().includes(searchQuery) ||
-          String(g.gameid) === searchQuery
-      );
-    }
-
-    res.json({
-      providers: cfg.providers.map((p) => ({
-        id: p.id,
-        name: p.name,
-        configured: p.configured,
-        gameCount: counts[p.id] ?? apilxGameListCache.get(p.id)?.games.length ?? 0,
-      })),
-      total: combined.length,
-      games: combined,
-      errors,
-    });
-  });
-
-  // Admin SDM endpoint to force-refresh live /gamelist counts for all 4 providers
-  app.post('/api/admin/apilx/sync-gamelist', requireAuth, requireAdminRole, async (req: AuthedRequest, res) => {
-    if (req.auth?.role !== 'SDM') {
-      res.status(403).json({ error: 'Only Admin (Super Duper Master) can sync live provider game catalogs.' });
-      return;
-    }
-    const cfg = getApilxEnvConfig();
-    const results = await Promise.all(
-      cfg.providers.map(async (prov) => {
-        if (!prov.configured) {
-          return { id: prov.id, name: prov.name, configured: false, count: 0, error: 'Missing env keys' };
-        }
-        const fetched = await fetchProviderGameList(prov, true);
-        return {
-          id: prov.id,
-          name: prov.name,
-          configured: true,
-          count: fetched.games.length,
-          ...(fetched.error ? { error: fetched.error } : {}),
-        };
-      })
-    );
-    res.json({ ok: true, providers: results });
-  });
-
-  // Client outbound /userAuth game launch endpoint (supports Amatic, PGSoft, Amusnet, Pragmatic)
-  app.post('/api/client/apilx/launch', requireAuth, async (req: AuthedRequest, res) => {
-    const acc = db.accounts.find((a) => a.id === req.auth?.sub);
-    if (!acc || acc.role !== 'CLIENT') {
-      res.status(403).json({ error: 'Only client accounts can launch games.' });
-      return;
-    }
-    if (!requirePasswordChangeComplete(acc, res)) return;
-    const lock = isAccountEffectivelyLocked(acc);
-    if (lock.userLocked || lock.betLocked) {
-      res.status(403).json({ error: 'Account or betting is locked on your ID.' });
-      return;
-    }
-    if (!acc.enabledSports.includes('casino')) {
-      res.status(403).json({ error: 'Live Casino is not enabled on your branch.' });
-      return;
-    }
-
-    const cfg = getApilxEnvConfig();
-    const requestedProvider = String(req.body?.provider || '').trim().toLowerCase();
-    const matchedProvider =
-      cfg.providers.find((p) => p.id === requestedProvider) ||
-      cfg.providers.find((p) => p.configured);
-
-    const launchBaseUrl = matchedProvider?.baseUrl || cfg.baseUrl;
-    const launchAgentId = matchedProvider?.agentId || cfg.agentId;
-    const launchApiToken = matchedProvider?.apiToken || cfg.apiToken;
-    const launchProviderLabel = matchedProvider?.name || 'APILX';
-
-    if (!launchAgentId || !launchApiToken) {
-      res.status(503).json({
-        error: `${launchProviderLabel} server credentials are not configured yet.`,
-      });
-      return;
-    }
-
-    const gameID = Number(req.body?.gameID ?? req.body?.gameId);
-    if (!Number.isInteger(gameID) || gameID <= 0) {
-      res.status(400).json({ error: 'Valid numeric gameID is required.' });
-      return;
-    }
-    const lang =
-      String(req.body?.lang || 'en')
-        .trim()
-        .toLowerCase()
-        .replace(/[^a-z]/g, '')
-        .slice(0, 4) || 'en';
-
-    try {
-      const targetUrl = await assertSafePublicUrl(`${launchBaseUrl}/userAuth`);
-      if (targetUrl.protocol !== 'https:') {
-        res.status(400).json({ error: 'Provider base URL must use https://.' });
-        return;
-      }
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 10000);
-      const upstream = await fetch(targetUrl.toString(), {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${launchApiToken}`,
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-        },
-        body: JSON.stringify({
-          agentID: launchAgentId,
-          userID: acc.username,
-          gameID,
-          lang,
-        }),
-        signal: controller.signal,
-      });
-      clearTimeout(timer);
-
-      const data = (await upstream.json().catch(() => ({}))) as {
-        code?: number;
-        message?: string;
-        url?: string;
-      };
-      if (!upstream.ok || data.code !== 0 || typeof data.url !== 'string') {
-        res.status(502).json({
-          error:
-            data.message ||
-            `${launchProviderLabel} returned error code ${data.code ?? upstream.status}.`,
-        });
-        return;
-      }
-      const launchParsed = new URL(data.url);
-      if (launchParsed.protocol !== 'https:' && launchParsed.protocol !== 'http:') {
-        res.status(502).json({ error: 'Invalid launch URL returned by provider.' });
-        return;
-      }
-      res.json({
-        ok: true,
-        url: launchParsed.toString(),
-        provider: matchedProvider?.id || 'default',
-        providerName: launchProviderLabel,
-        gameID,
-      });
-    } catch (err) {
-      res.status(502).json({
-        error: err instanceof Error ? err.message : `Unable to reach ${launchProviderLabel}.`,
-      });
-    }
-  });
-
-  // 1. APILX GetBalance Callback
-  const handleApilxGetBalance = (req: Request, res: Response) => {
-    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
-    const forcedProvider = typeof req.params?.provider === 'string' ? req.params.provider.toLowerCase() : undefined;
-    const agentID = String(body.agentID ?? body.agentid ?? '').trim();
-    const userID = String(body.userID ?? body.userid ?? '').trim();
-    const gameID = body.gameID !== undefined ? String(body.gameID) : body.gameid !== undefined ? String(body.gameid) : '';
-    const sign = body.sign;
-
-    const auth = verifyApilxCallbackAuth(
-      agentID,
-      sign,
-      [`${agentID}${userID}${gameID}`, `${agentID}${userID}`],
-      forcedProvider
-    );
-    if (!auth.ok) {
-      res.json({ code: auth.code, message: auth.message });
-      return;
-    }
-    if (!userID) {
-      res.json({ code: 2, message: 'Wrong input parameters' });
-      return;
-    }
-    const acc = findApilxClientAccount(userID);
-    if (!acc) {
-      res.json({ code: 5, message: 'Cannot find specified user id' });
-      return;
-    }
-    res.json({
-      code: 0,
-      message: '',
-      balance: Number(acc.chips.toFixed(2)),
-    });
-  };
-
-  // 2. APILX Withdraw Callback (Bet Debit)
-  const handleApilxWithdraw = (req: Request, res: Response) => {
-    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
-    const forcedProvider = typeof req.params?.provider === 'string' ? req.params.provider.toLowerCase() : undefined;
-    const agentID = String(body.agentID ?? body.agentid ?? '').trim();
-    const userID = String(body.userID ?? body.userid ?? '').trim();
-    const rawAmount = Number(body.amount);
-    const transactionID = String(body.transactionID ?? '').trim();
-    const roundID = String(body.roundID ?? '').trim();
-    const gameIDNum = Number(body.gameID ?? body.gameid ?? 0);
-    const gameIDStr = body.gameID !== undefined ? String(body.gameID) : body.gameid !== undefined ? String(body.gameid) : '';
-    const freeSpinID = String(body.freeSpinID ?? '').trim();
-    const isBonusWin = body.isBonusWin !== undefined ? String(body.isBonusWin) : '';
-
-    if (!userID || !transactionID || !roundID || !Number.isFinite(rawAmount) || rawAmount <= 0) {
-      const authPre = verifyApilxCallbackAuth(agentID, body.sign, [''], forcedProvider);
-      if (!authPre.ok && authPre.code === 4) {
-        res.json({ code: authPre.code, message: authPre.message });
-        return;
-      }
-      res.json({ code: 2, message: 'Wrong input parameters' });
-      return;
-    }
-
-    const amount = Math.round(rawAmount * 100) / 100;
-    const amtFixed = amount.toFixed(2);
-    const auth = verifyApilxCallbackAuth(
-      agentID,
-      body.sign,
-      [
-        `${agentID}${userID}${amtFixed}${transactionID}${roundID}`,
-        `${agentID}${userID}${amtFixed}${transactionID}${roundID}${gameIDStr}`,
-        `${agentID}${userID}${amtFixed}${transactionID}${roundID}${gameIDStr}${freeSpinID}${isBonusWin}`,
-      ],
-      forcedProvider
-    );
-    if (!auth.ok) {
-      res.json({ code: auth.code, message: auth.message });
-      return;
-    }
-
-    const acc = findApilxClientAccount(userID);
-    if (!acc) {
-      res.json({ code: 5, message: 'Cannot find specified user id' });
-      return;
-    }
-    const txList = ensureApilxTxList();
-    if (txList.some((t) => t.transactionID === transactionID)) {
-      res.json({ code: 11, message: 'Duplicate transaction.' });
-      return;
-    }
-    const lock = isAccountEffectivelyLocked(acc);
-    if (lock.userLocked || lock.betLocked) {
-      res.json({ code: 1, message: 'Account or betting is locked.' });
-      return;
-    }
-    if (acc.chips < amount) {
-      res.json({ code: 6, message: 'Insufficient funds' });
-      return;
-    }
-
-    const now = new Date().toISOString();
-    const platformTransactionID = `apx-w-${crypto.randomBytes(8).toString('hex')}`;
-    acc.chips = Math.round((acc.chips - amount) * 100) / 100;
-    acc.myPL = Math.round((acc.myPL - amount) * 100) / 100;
-    acc.settlementBalance = Math.round((acc.settlementBalance - amount) * 100) / 100;
-    applyUplinePLFlow(acc, -amount);
-
-    txList.unshift({
-      transactionID,
-      platformTransactionID,
-      type: 'WITHDRAW',
-      userId: acc.id,
-      username: acc.username,
-      gameID: Number.isFinite(gameIDNum) ? gameIDNum : 0,
-      roundID,
-      amount,
-      netChipsDelta: -amount,
-      netPLDelta: -amount,
-      rolledBack: false,
-      ...(freeSpinID ? { freeSpinID } : {}),
-      ...(isBonusWin !== '' ? { isBonusWin: Number(isBonusWin) || 0 } : {}),
-      createdAt: now,
-    });
-    if (txList.length > 5000) txList.length = 5000;
-
-    db.bets.unshift({
-      id: `apx-bet-${transactionID}`,
-      userId: acc.id,
-      username: acc.username,
-      branchName: acc.branchName,
-      sport: 'casino',
-      matchId: `apilx-game-${gameIDStr || '0'}`,
-      matchTitle: `${auth.providerName} #${gameIDStr || '0'}`,
-      marketType: 'CASINO',
-      runnerName: `Round ${roundID.slice(0, 12)}`,
-      side: 'BACK',
-      odds: 2,
-      stake: amount,
-      potentialProfit: amount,
-      liability: amount,
-      status: 'SETTLED_LOST',
-      pnl: -amount,
-      placedAt: now,
-    });
-    db.ledger.unshift({
-      id: `led-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
-      accountId: acc.id,
-      username: acc.username,
-      type: 'BET_PLACED',
-      credit: 0,
-      debit: amount,
-      balanceAfter: acc.chips,
-      remark: `${auth.providerName} Bet Debit · Game #${gameIDStr || '0'} · Round ${roundID.slice(0, 10)}`,
-      counterparty: auth.providerName.toUpperCase(),
-      createdAt: now,
-    });
-    saveDatabase();
-
-    res.json({
-      code: 0,
-      message: '',
-      platformTransactionID,
-      balance: Number(acc.chips.toFixed(2)),
-    });
-  };
-
-  // 3. APILX Deposit Callback (Win Credit)
-  const handleApilxDeposit = (req: Request, res: Response) => {
-    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
-    const forcedProvider = typeof req.params?.provider === 'string' ? req.params.provider.toLowerCase() : undefined;
-    const agentID = String(body.agentID ?? body.agentid ?? '').trim();
-    const userID = String(body.userID ?? body.userid ?? '').trim();
-    const rawAmount = Number(body.amount);
-    const refTransactionID = String(body.refTransactionID ?? '').trim();
-    const transactionID = String(body.transactionID ?? '').trim();
-    const roundID = String(body.roundID ?? '').trim();
-    const gameIDNum = Number(body.gameID ?? body.gameid ?? 0);
-    const gameIDStr = body.gameID !== undefined ? String(body.gameID) : body.gameid !== undefined ? String(body.gameid) : '';
-    const freeSpinID = String(body.freeSpinID ?? '').trim();
-    const isBonusWin = body.isBonusWin !== undefined ? String(body.isBonusWin) : '';
-
-    if (!userID || !transactionID || !roundID || !Number.isFinite(rawAmount) || rawAmount < 0) {
-      res.json({ code: 2, message: 'Wrong input parameters' });
-      return;
-    }
-
-    const amount = Math.round(rawAmount * 100) / 100;
-    const amtFixed = amount.toFixed(2);
-    const auth = verifyApilxCallbackAuth(
-      agentID,
-      body.sign,
-      [
-        `${agentID}${userID}${amtFixed}${refTransactionID}${transactionID}${roundID}`,
-        `${agentID}${userID}${amtFixed}${refTransactionID}${transactionID}${roundID}${gameIDStr}`,
-        `${agentID}${userID}${amtFixed}${transactionID}${roundID}`,
-        `${agentID}${userID}${amtFixed}${transactionID}${roundID}${gameIDStr}`,
-      ],
-      forcedProvider
-    );
-    if (!auth.ok) {
-      res.json({ code: auth.code, message: auth.message });
-      return;
-    }
-
-    const acc = findApilxClientAccount(userID);
-    if (!acc) {
-      res.json({ code: 5, message: 'Cannot find specified user id' });
-      return;
-    }
-    const txList = ensureApilxTxList();
-    if (txList.some((t) => t.transactionID === transactionID)) {
-      res.json({ code: 11, message: 'Duplicate transaction.' });
-      return;
-    }
-
-    const now = new Date().toISOString();
-    const platformTransactionID = `apx-d-${crypto.randomBytes(8).toString('hex')}`;
-    if (amount > 0) {
-      acc.chips = Math.round((acc.chips + amount) * 100) / 100;
-      acc.myPL = Math.round((acc.myPL + amount) * 100) / 100;
-      acc.settlementBalance = Math.round((acc.settlementBalance + amount) * 100) / 100;
-      applyUplinePLFlow(acc, amount);
-    }
-
-    txList.unshift({
-      transactionID,
-      platformTransactionID,
-      type: 'DEPOSIT',
-      userId: acc.id,
-      username: acc.username,
-      gameID: Number.isFinite(gameIDNum) ? gameIDNum : 0,
-      roundID,
-      ...(refTransactionID ? { refTransactionID } : {}),
-      amount,
-      netChipsDelta: amount,
-      netPLDelta: amount,
-      rolledBack: false,
-      ...(freeSpinID ? { freeSpinID } : {}),
-      ...(isBonusWin !== '' ? { isBonusWin: Number(isBonusWin) || 0 } : {}),
-      createdAt: now,
-    });
-    if (txList.length > 5000) txList.length = 5000;
-
-    const matchedBet = refTransactionID
-      ? db.bets.find((b) => b.id === `apx-bet-${refTransactionID}`)
-      : db.bets.find((b) => b.userId === acc.id && b.runnerName === `Round ${roundID.slice(0, 12)}`);
-    if (matchedBet) {
-      matchedBet.pnl = Math.round((matchedBet.pnl + amount) * 100) / 100;
-      matchedBet.status = matchedBet.pnl >= 0 ? 'SETTLED_WON' : 'SETTLED_LOST';
-      if (matchedBet.stake > 0 && amount > 0) {
-        matchedBet.odds = Math.round((amount / matchedBet.stake) * 100) / 100;
-      }
-    } else if (amount > 0) {
-      db.bets.unshift({
-        id: `apx-win-${transactionID}`,
-        userId: acc.id,
-        username: acc.username,
-        branchName: acc.branchName,
-        sport: 'casino',
-        matchId: `apilx-game-${gameIDStr || '0'}`,
-        matchTitle: `${auth.providerName} #${gameIDStr || '0'}`,
-        marketType: 'CASINO',
-        runnerName: `Round ${roundID.slice(0, 12)}`,
-        side: 'BACK',
-        odds: 1,
-        stake: 0,
-        potentialProfit: amount,
-        liability: 0,
-        status: 'SETTLED_WON',
-        pnl: amount,
-        placedAt: now,
-      });
-    }
-
-    if (amount > 0) {
-      db.ledger.unshift({
-        id: `led-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
-        accountId: acc.id,
-        username: acc.username,
-        type: 'BET_SETTLED',
-        credit: amount,
-        debit: 0,
-        balanceAfter: acc.chips,
-        remark: `${auth.providerName} Win Credit · Game #${gameIDStr || '0'} · Round ${roundID.slice(0, 10)}`,
-        counterparty: auth.providerName.toUpperCase(),
-        createdAt: now,
-      });
-    }
-    saveDatabase();
-
-    res.json({
-      code: 0,
-      message: '',
-      platformTransactionID,
-      balance: Number(acc.chips.toFixed(2)),
-    });
-  };
-
-  // 4. APILX BetWin Callback (Single-call Bet Debit + Win Credit)
-  const handleApilxBetWin = (req: Request, res: Response) => {
-    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
-    const forcedProvider = typeof req.params?.provider === 'string' ? req.params.provider.toLowerCase() : undefined;
-    const agentID = String(body.agentID ?? body.agentid ?? '').trim();
-    const userID = String(body.userID ?? body.userid ?? '').trim();
-    const rawBet = Number(body.betAmount);
-    const rawWin = Number(body.winAmount);
-    const transactionID = String(body.transactionID ?? '').trim();
-    const roundID = String(body.roundID ?? '').trim();
-    const gameIDNum = Number(body.gameID ?? body.gameid ?? 0);
-    const gameIDStr = body.gameID !== undefined ? String(body.gameID) : body.gameid !== undefined ? String(body.gameid) : '';
-    const freeSpinID = String(body.freeSpinID ?? '').trim();
-    const isBonusWin = body.isBonusWin !== undefined ? String(body.isBonusWin) : '';
-
-    if (
-      !userID ||
-      !transactionID ||
-      !roundID ||
-      !Number.isFinite(rawBet) ||
-      rawBet < 0 ||
-      !Number.isFinite(rawWin) ||
-      rawWin < 0
-    ) {
-      res.json({ code: 2, message: 'Wrong input parameters' });
-      return;
-    }
-
-    const betAmount = Math.round(rawBet * 100) / 100;
-    const winAmount = Math.round(rawWin * 100) / 100;
-    const betFixed = betAmount.toFixed(2);
-    const winFixed = winAmount.toFixed(2);
-
-    const auth = verifyApilxCallbackAuth(
-      agentID,
-      body.sign,
-      [
-        `${agentID}${userID}${betFixed}${winFixed}${transactionID}${roundID}`,
-        `${agentID}${userID}${betFixed}${winFixed}${transactionID}${roundID}${gameIDStr}`,
-      ],
-      forcedProvider
-    );
-    if (!auth.ok) {
-      res.json({ code: auth.code, message: auth.message });
-      return;
-    }
-
-    const acc = findApilxClientAccount(userID);
-    if (!acc) {
-      res.json({ code: 5, message: 'Cannot find specified user id' });
-      return;
-    }
-    const txList = ensureApilxTxList();
-    if (txList.some((t) => t.transactionID === transactionID)) {
-      res.json({ code: 11, message: 'Duplicate transaction.' });
-      return;
-    }
-    const lock = isAccountEffectivelyLocked(acc);
-    if (lock.userLocked || lock.betLocked) {
-      res.json({ code: 1, message: 'Account or betting is locked.' });
-      return;
-    }
-    if (acc.chips < betAmount) {
-      res.json({ code: 6, message: 'Insufficient funds' });
-      return;
-    }
-
-    const now = new Date().toISOString();
-    const net = Math.round((winAmount - betAmount) * 100) / 100;
-    const platformTransactionID = `apx-bw-${crypto.randomBytes(8).toString('hex')}`;
-
-    acc.chips = Math.round((acc.chips - betAmount + winAmount) * 100) / 100;
-    if (net !== 0) {
-      acc.myPL = Math.round((acc.myPL + net) * 100) / 100;
-      acc.settlementBalance = Math.round((acc.settlementBalance + net) * 100) / 100;
-      applyUplinePLFlow(acc, net);
-    }
-
-    txList.unshift({
-      transactionID,
-      platformTransactionID,
-      type: 'BETWIN',
-      userId: acc.id,
-      username: acc.username,
-      gameID: Number.isFinite(gameIDNum) ? gameIDNum : 0,
-      roundID,
-      amount: net,
-      betAmount,
-      winAmount,
-      netChipsDelta: net,
-      netPLDelta: net,
-      rolledBack: false,
-      ...(freeSpinID ? { freeSpinID } : {}),
-      ...(isBonusWin !== '' ? { isBonusWin: Number(isBonusWin) || 0 } : {}),
-      createdAt: now,
-    });
-    if (txList.length > 5000) txList.length = 5000;
-
-    db.bets.unshift({
-      id: `apx-bet-${transactionID}`,
-      userId: acc.id,
-      username: acc.username,
-      branchName: acc.branchName,
-      sport: 'casino',
-      matchId: `apilx-game-${gameIDStr || '0'}`,
-      matchTitle: `${auth.providerName} #${gameIDStr || '0'}`,
-      marketType: 'CASINO',
-      runnerName: `Round ${roundID.slice(0, 12)}`,
-      side: 'BACK',
-      odds: betAmount > 0 ? Math.max(1, Math.round((winAmount / betAmount) * 100) / 100) : 1,
-      stake: betAmount,
-      potentialProfit: Math.max(0, net),
-      liability: betAmount,
-      status: net >= 0 ? 'SETTLED_WON' : 'SETTLED_LOST',
-      pnl: net,
-      placedAt: now,
-    });
-    db.ledger.unshift({
-      id: `led-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
-      accountId: acc.id,
-      username: acc.username,
-      type: 'BET_SETTLED',
-      credit: net > 0 ? net : 0,
-      debit: net < 0 ? Math.abs(net) : 0,
-      balanceAfter: acc.chips,
-      remark: `${auth.providerName} BetWin · Bet ${betAmount} / Win ${winAmount} · Game #${gameIDStr || '0'}`,
-      counterparty: auth.providerName.toUpperCase(),
-      createdAt: now,
-    });
-    saveDatabase();
-
-    res.json({
-      code: 0,
-      message: '',
-      platformTransactionID,
-      balance: Number(acc.chips.toFixed(2)),
-    });
-  };
-
-  // 5. APILX RollbackTransaction Callback
-  const handleApilxRollback = (req: Request, res: Response) => {
-    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
-    const forcedProvider = typeof req.params?.provider === 'string' ? req.params.provider.toLowerCase() : undefined;
-    const agentID = String(body.agentID ?? body.agentid ?? '').trim();
-    const userID = String(body.userID ?? body.userid ?? '').trim();
-    const refTransactionID = String(body.refTransactionID ?? '').trim();
-    const gameIDStr = body.gameID !== undefined ? String(body.gameID) : body.gameid !== undefined ? String(body.gameid) : '';
-
-    if (!userID || !refTransactionID) {
-      res.json({ code: 2, message: 'Wrong input parameters' });
-      return;
-    }
-
-    const auth = verifyApilxCallbackAuth(
-      agentID,
-      body.sign,
-      [`${agentID}${userID}${refTransactionID}${gameIDStr}`, `${agentID}${userID}${refTransactionID}`],
-      forcedProvider
-    );
-    if (!auth.ok) {
-      res.json({ code: auth.code, message: auth.message });
-      return;
-    }
-
-    const acc = findApilxClientAccount(userID);
-    if (!acc) {
-      res.json({ code: 5, message: 'Cannot find specified user id' });
-      return;
-    }
-
-    const txList = ensureApilxTxList();
-    const targetTx = txList.find(
-      (t) => t.transactionID === refTransactionID && t.userId === acc.id
-    );
-    if (!targetTx) {
-      res.json({ code: 8, message: 'Could not find reference transaction id.' });
-      return;
-    }
-    if (targetTx.rolledBack) {
-      res.json({ code: 9, message: 'Transaction is already rolled back' });
-      return;
-    }
-
-    const reverseChips = Math.round(-targetTx.netChipsDelta * 100) / 100;
-    const reversePL = Math.round(-targetTx.netPLDelta * 100) / 100;
-    acc.chips = Math.max(0, Math.round((acc.chips + reverseChips) * 100) / 100);
-    if (reversePL !== 0) {
-      acc.myPL = Math.round((acc.myPL + reversePL) * 100) / 100;
-      acc.settlementBalance = Math.round((acc.settlementBalance + reversePL) * 100) / 100;
-      applyUplinePLFlow(acc, reversePL);
-    }
-
-    const now = new Date().toISOString();
-    targetTx.rolledBack = true;
-    targetTx.rolledBackAt = now;
-
-    const betRec = db.bets.find(
-      (b) => b.id === `apx-bet-${refTransactionID}` || b.id === `apx-win-${refTransactionID}`
-    );
-    if (betRec) {
-      betRec.status = 'VOID';
-      betRec.pnl = 0;
-    }
-
-    db.ledger.unshift({
-      id: `led-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
-      accountId: acc.id,
-      username: acc.username,
-      type: 'BET_SETTLED',
-      credit: reverseChips > 0 ? reverseChips : 0,
-      debit: reverseChips < 0 ? Math.abs(reverseChips) : 0,
-      balanceAfter: acc.chips,
-      remark: `${auth.providerName} Rollback (${refTransactionID})`,
-      counterparty: auth.providerName.toUpperCase(),
-      createdAt: now,
-    });
-    saveDatabase();
-
-    res.json({ code: 0, message: '' });
-  };
-
-  // 6 & 7. APILX FreeGameStatus & FreeGameEnd Optional Callbacks
-  const handleApilxFreeGameStatus = (req: Request, res: Response) => {
-    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
-    const forcedProvider = typeof req.params?.provider === 'string' ? req.params.provider.toLowerCase() : undefined;
-    const agentID = String(body.agentID ?? body.agentid ?? '').trim();
-    const freeSpinID = String(body.freeSpinID ?? '').trim();
-    const remainCount = String(body.remainCount ?? '');
-    const totalWinNum = Number(body.totalWin ?? 0);
-    const totalWinFixed = Number.isFinite(totalWinNum) ? totalWinNum.toFixed(2) : '0.00';
-
-    const auth = verifyApilxCallbackAuth(
-      agentID,
-      body.sign,
-      [`${agentID}${freeSpinID}${remainCount}${totalWinFixed}`],
-      forcedProvider
-    );
-    if (!auth.ok) {
-      res.json({ code: auth.code, message: auth.message });
-      return;
-    }
-    res.json({ code: 0, message: '' });
-  };
-
-  const handleApilxFreeGameEnd = (req: Request, res: Response) => {
-    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
-    const forcedProvider = typeof req.params?.provider === 'string' ? req.params.provider.toLowerCase() : undefined;
-    const agentID = String(body.agentID ?? body.agentid ?? '').trim();
-    const freeSpinID = String(body.freeSpinID ?? '').trim();
-
-    const auth = verifyApilxCallbackAuth(
-      agentID,
-      body.sign,
-      [`${agentID}${freeSpinID}`],
-      forcedProvider
-    );
-    if (!auth.ok) {
-      res.json({ code: auth.code, message: auth.message });
-      return;
-    }
-    res.json({ code: 0, message: '' });
-  };
-
-  // Mount under /api/apilx/*, /api/apilx/:provider/*, and root POST /*
-  app.post('/api/apilx/GetBalance', handleApilxGetBalance);
-  app.post('/api/apilx/:provider/GetBalance', handleApilxGetBalance);
-  app.post('/GetBalance', handleApilxGetBalance);
-
-  app.post('/api/apilx/Withdraw', handleApilxWithdraw);
-  app.post('/api/apilx/:provider/Withdraw', handleApilxWithdraw);
-  app.post('/Withdraw', handleApilxWithdraw);
-
-  app.post('/api/apilx/Deposit', handleApilxDeposit);
-  app.post('/api/apilx/:provider/Deposit', handleApilxDeposit);
-  app.post('/Deposit', handleApilxDeposit);
-
-  app.post('/api/apilx/BetWin', handleApilxBetWin);
-  app.post('/api/apilx/:provider/BetWin', handleApilxBetWin);
-  app.post('/BetWin', handleApilxBetWin);
-
-  app.post('/api/apilx/RollbackTransaction', handleApilxRollback);
-  app.post('/api/apilx/:provider/RollbackTransaction', handleApilxRollback);
-  app.post('/RollbackTransaction', handleApilxRollback);
-
-  app.post('/api/apilx/FreeGameStatus', handleApilxFreeGameStatus);
-  app.post('/api/apilx/:provider/FreeGameStatus', handleApilxFreeGameStatus);
-  app.post('/FreeGameStatus', handleApilxFreeGameStatus);
-
-  app.post('/api/apilx/FreeGameEnd', handleApilxFreeGameEnd);
-  app.post('/api/apilx/:provider/FreeGameEnd', handleApilxFreeGameEnd);
-  app.post('/FreeGameEnd', handleApilxFreeGameEnd);
-
   // =========================================================================
   // BETNEX API v1 (Document v2.2) Live Casino Integration & System Callback
   // Test Base: http://livecasinoapi.betnex.co:8055/casino
@@ -6498,8 +5446,167 @@ async function startServer(): Promise<void> {
   // =========================================================================
   const BETNEX_CATALOG_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
   let betnexProvidersCache: { fetchedAt: number; providers: BetnexProviderItem[] } | null = null;
+  let betnexAllCatalogSlugsCache: { fetchedAt: number; slugs: Set<string> } | null = null;
+  let betnexFeaturedGamesCache: { fetchedAt: number; games: BetnexCatalogGame[] } | null = null;
   const betnexGamesCache = new Map<string, { fetchedAt: number; games: BetnexCatalogGame[] }>();
   const betnexGameMetaById = new Map<string, { name: string; provider: string }>();
+
+  const BETNEX_CATALOG_PROVIDER_ALIASES: Record<string, string[]> = {
+    PG: ['PGSOFT'],
+    EVOASIA: ['EVOLUTIONLIVE'],
+    PPLIVE: ['PRAGMATICLIVE'],
+    PP: ['PRAGMATICSLOTS', 'PRAGMATICLIVE'],
+    JL: ['JILIGAMING'],
+    KM: ['KINGMIDAS'],
+    SEXY: ['SEXYGAMING'],
+    FACHAI: ['FACHAIGAMING'],
+    RELAX: ['RELAXGAMING'],
+    HACKSAWWORLD: ['HACKSAW'],
+    TURBOASIA: ['TURBOGAMES'],
+    BTGASIA: ['BTGAMING', 'BIGTIMEGAMING'],
+    NETENTASIA: ['NETENT'],
+    NLCASIA: ['NLC'],
+    RTASIA: ['REDTIGER'],
+    PTASIA: ['PLAYTECH', 'PLAYTECHSLOTS', 'PLAYTECHLIVE'],
+    SA: ['SAGAMING'],
+    WM: ['WMCASINO'],
+    ON: ['ONGAMING'],
+    UG: ['UNITEDGAMING'],
+    SABA: ['SABASPORTS'],
+    PGS: ['PGSGAMING'],
+    BTI: ['BTISPORTS'],
+    CMD: ['CMDSPORTS'],
+    ASKMESLOT: ['ASKME'],
+    GALAXSYS: ['GALAXYS'],
+    PENGUINKING: ['PENGUINEKING'],
+    LUCKSPORT: ['LUCKYSPORTS'],
+    BW: ['BESTWIN'],
+    EAZY: ['EAZYGAMING'],
+    EVOPLAYASIA: ['EVOPLAY'],
+    DREAM: ['DREAMGAMING'],
+    AG: ['CASINOGAME', 'CASINOLOBBY'],
+    CASINO: ['CASINOGAME', 'CASINOLOBBY'],
+    FUNKYGAMES: ['FUNKEYGAMES'],
+    DRAGONSOFT: ['DRAGONSOFT'],
+    DRAGOONSOFT: ['DRAGONSOFT'],
+  };
+
+  const BETNEX_FEATURED_PROVIDER_CODES = [
+    'EVOASIA',
+    'EZUGI',
+    'PPLIVE',
+    'MAC88',
+    'SPRIBE',
+    'PG',
+    'JL',
+    'SEXY',
+    'JDB',
+    'CQ9',
+    'KM',
+    'SMARTSOFT',
+    'FACHAI',
+    'PP',
+    'V8',
+    'T1',
+    'RELAX',
+    'HACKSAWWORLD',
+    'YEEBET',
+    'WM',
+  ];
+
+  const BETNEX_LIVE_PROVIDERS_SET = new Set([
+    'EVOASIA',
+    'EZUGI',
+    'PPLIVE',
+    'SEXY',
+    'YEEBET',
+    'WM',
+    'SA',
+    'ON',
+    'ASTAR',
+    'DREAM',
+    'BG',
+    'BIGGAMING',
+    'CREEDROOMZ',
+    'VIVO',
+    'FOXYLIVE',
+    'IMAGINELIVE',
+    'ICONIC21',
+    'SKYWINDCASINO',
+    'SKYWINDLIVE',
+    'CASINO',
+    'AG',
+  ]);
+
+  const BETNEX_CATEGORY_ORDER = [
+    'Live Casino',
+    'Crash & Instant',
+    'Slots',
+    'Table & Cards',
+    'Fishing & Arcade',
+    'Bingo & Lottery',
+    'Sports & Virtual',
+  ];
+
+  const normalizeBetnexCategory = (rawType: string, providerCode: string, gameName: string): string => {
+    const t = rawType.trim().toLowerCase();
+    const p = providerCode.trim().toUpperCase();
+    const n = gameName.trim().toLowerCase();
+
+    if (
+      t.includes('crash') ||
+      t === 'mines' ||
+      t === 'instant' ||
+      t === 'scratch' ||
+      t === 'color' ||
+      t === 'casual' ||
+      /\b(aviator|crash|mines|plinko|limbo|hilo|jetx|spaceman)\b/.test(n)
+    ) {
+      return 'Crash & Instant';
+    }
+    if (
+      t.includes('live') ||
+      t === 'casino' ||
+      t === 'lobby' ||
+      t.includes('game show') ||
+      (t === 'unknown' && BETNEX_LIVE_PROVIDERS_SET.has(p))
+    ) {
+      return 'Live Casino';
+    }
+    if (
+      t === 'table' ||
+      t === 'card' ||
+      t === 'poker' ||
+      t.includes('hundred') ||
+      /\b(roulette|baccarat|blackjack|teen patti|andar bahar|dragon tiger|sic bo|poker)\b/.test(n)
+    ) {
+      if (BETNEX_LIVE_PROVIDERS_SET.has(p)) return 'Live Casino';
+      return 'Table & Cards';
+    }
+    if (
+      t === 'fish' ||
+      t === 'arcade' ||
+      t === 'monster' ||
+      t === 'marbles' ||
+      t === 'animal' ||
+      t === 'cockfighting'
+    ) {
+      return 'Fishing & Arcade';
+    }
+    if (t === 'bingo' || t === 'lottery' || t === 'keno') {
+      return 'Bingo & Lottery';
+    }
+    if (t === 'sports' || t === 'virtual') {
+      return 'Sports & Virtual';
+    }
+    if (t === 'mini') {
+      return p === 'MAC88' ? 'Crash & Instant' : 'Slots';
+    }
+    if (t === 'slot' || t === 'classic' || t === 'unknown') {
+      return 'Slots';
+    }
+    return 'Slots';
+  };
 
   const getBetnexConfig = () => {
     const mode: 'test' | 'production' =
@@ -6714,6 +5821,26 @@ async function startServer(): Promise<void> {
     };
   };
 
+  const fetchBetnexAllCatalogSlugs = async (forceRefresh = false): Promise<Set<string>> => {
+    const now = Date.now();
+    if (!forceRefresh && betnexAllCatalogSlugsCache && now - betnexAllCatalogSlugsCache.fetchedAt < BETNEX_CATALOG_CACHE_TTL_MS) {
+      return betnexAllCatalogSlugsCache.slugs;
+    }
+    const allRes = await betnexFetchJson<{ success?: boolean; games?: string[] }>(
+      '/getallproviders',
+      undefined,
+      true
+    );
+    if (allRes.ok && Array.isArray(allRes.data?.games)) {
+      const slugs = new Set(
+        allRes.data.games.map((g) => String(g || '').trim().toUpperCase()).filter(Boolean)
+      );
+      betnexAllCatalogSlugsCache = { fetchedAt: now, slugs };
+      return slugs;
+    }
+    return betnexAllCatalogSlugsCache?.slugs || new Set<string>();
+  };
+
   const fetchBetnexGamesByProvider = async (
     providerCode: string,
     forceRefresh = false
@@ -6723,7 +5850,8 @@ async function startServer(): Promise<void> {
     if (!cleanProvider) return { games: [] };
     if (!cfg.configured) return { games: [], error: 'BETNEX_API_KEY is not configured.' };
 
-    const cacheKey = `${cfg.currency}:${cleanProvider.toUpperCase()}`;
+    const upperCode = cleanProvider.toUpperCase();
+    const cacheKey = `${cfg.currency}:${upperCode}`;
     const now = Date.now();
     const cached = betnexGamesCache.get(cacheKey);
     if (!forceRefresh && cached && now - cached.fetchedAt < BETNEX_CATALOG_CACHE_TTL_MS) {
@@ -6733,16 +5861,33 @@ async function startServer(): Promise<void> {
     if (!betnexProvidersCache) {
       await fetchBetnexProviders(false);
     }
+    const availableSlugs = await fetchBetnexAllCatalogSlugs(false);
     const matchedProv = betnexProvidersCache?.providers.find(
       (p) => p.code.toLowerCase() === cleanProvider.toLowerCase() || p.name.toLowerCase() === cleanProvider.toLowerCase()
     );
-    const catalogProviderCandidates = Array.from(
+    const providerDisplayName = matchedProv?.name || cleanProvider;
+    const rawNameNorm = providerDisplayName.toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const aliasList = BETNEX_CATALOG_PROVIDER_ALIASES[upperCode] || [];
+
+    const candidatePool = Array.from(
       new Set([
+        ...aliasList,
         matchedProv?.name?.toUpperCase(),
-        cleanProvider.toUpperCase(),
+        rawNameNorm,
+        upperCode,
         matchedProv?.code?.toUpperCase(),
+        `${upperCode}GAMING`,
+        `${upperCode}CASINO`,
+        `${upperCode}SLOTS`,
       ].filter((v): v is string => Boolean(v)))
     );
+
+    const prioritizedCandidates = availableSlugs.size > 0
+      ? [
+          ...candidatePool.filter((c) => availableSlugs.has(c)),
+          ...candidatePool.filter((c) => !availableSlugs.has(c)).slice(0, 2),
+        ]
+      : candidatePool.slice(0, 3);
 
     const filteredPromise = betnexFetchJson<{
       success?: boolean;
@@ -6765,7 +5910,7 @@ async function startServer(): Promise<void> {
       error?: string;
     } = { ok: false, status: 0, data: null };
 
-    for (const candidate of catalogProviderCandidates) {
+    for (const candidate of prioritizedCandidates) {
       const attempt = await betnexFetchJson<{
         success?: boolean;
         games?: Array<{ name?: string; id?: string; img?: string; type?: string; provider?: string }>;
@@ -6805,13 +5950,17 @@ async function startServer(): Promise<void> {
           const id = String(g.game_uid || '').trim();
           const meta = imgById.get(id);
           const name = String(g.game_name || meta?.name || id).trim();
+          const rawType = String(g.game_type || meta?.type || 'Slot').trim();
+          const category = normalizeBetnexCategory(rawType, cleanProvider, name);
           betnexGameMetaById.set(id, { name, provider: cleanProvider });
           return {
             id,
             name,
             img: meta?.img || '',
-            type: String(g.game_type || meta?.type || 'casino').trim(),
+            type: rawType,
+            category,
             provider: cleanProvider,
+            providerName: providerDisplayName,
             status: 1,
           };
         });
@@ -6821,13 +5970,18 @@ async function startServer(): Promise<void> {
         .map((g) => {
           const id = String(g.id || '').trim();
           const name = String(g.name || id).trim();
-          betnexGameMetaById.set(id, { name, provider: String(g.provider || cleanProvider).trim() });
+          const provCode = String(g.provider || cleanProvider).trim();
+          const rawType = String(g.type || 'Slot').trim();
+          const category = normalizeBetnexCategory(rawType, provCode, name);
+          betnexGameMetaById.set(id, { name, provider: provCode });
           return {
             id,
             name,
             img: imgById.get(id)?.img || '',
-            type: String(g.type || 'casino').trim(),
-            provider: String(g.provider || cleanProvider).trim(),
+            type: rawType,
+            category,
+            provider: provCode,
+            providerName: providerDisplayName,
             status: 1,
           };
         });
@@ -6842,6 +5996,41 @@ async function startServer(): Promise<void> {
       games: cached?.games || [],
       error: catalogRes.error || filteredRes.error || `No active ${cfg.currency} games found for ${cleanProvider}.`,
     };
+  };
+
+  const fetchBetnexFeaturedGames = async (forceRefresh = false): Promise<{ games: BetnexCatalogGame[] }> => {
+    const cfg = getBetnexConfig();
+    if (!cfg.configured) return { games: [] };
+    const now = Date.now();
+    if (!forceRefresh && betnexFeaturedGamesCache && now - betnexFeaturedGamesCache.fetchedAt < BETNEX_CATALOG_CACHE_TTL_MS) {
+      return { games: betnexFeaturedGamesCache.games };
+    }
+
+    const { providers } = await fetchBetnexProviders(false);
+    const activeCodes = new Set(providers.map((p) => p.code.toUpperCase()));
+    const targetCodes = BETNEX_FEATURED_PROVIDER_CODES.filter((c) => activeCodes.has(c));
+    const fallbackCodes = targetCodes.length > 0 ? targetCodes : providers.slice(0, 12).map((p) => p.code);
+
+    const results = await Promise.all(
+      fallbackCodes.map((code) => fetchBetnexGamesByProvider(code, forceRefresh).catch(() => ({ games: [] })))
+    );
+
+    const seen = new Set<string>();
+    const combined: BetnexCatalogGame[] = [];
+    for (const r of results) {
+      for (const g of r.games) {
+        const key = `${g.provider}:${g.id}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          combined.push(g);
+        }
+      }
+    }
+
+    if (combined.length > 0) {
+      betnexFeaturedGamesCache = { fetchedAt: now, games: combined };
+    }
+    return { games: combined };
   };
 
   // SDM-only BETNEX Status & Catalog Sync
@@ -6872,6 +6061,8 @@ async function startServer(): Promise<void> {
       return;
     }
     betnexGamesCache.clear();
+    betnexFeaturedGamesCache = null;
+    betnexAllCatalogSlugsCache = null;
     const result = await fetchBetnexProviders(true);
     res.json({
       ok: !result.error || result.providers.length > 0,
@@ -6900,27 +6091,66 @@ async function startServer(): Promise<void> {
   app.get('/api/client/betnex/games', async (req, res) => {
     const cfg = getBetnexConfig();
     if (!cfg.configured) {
-      res.json({ configured: false, games: [] });
+      res.json({ configured: false, total: 0, categories: [], games: [] });
       return;
     }
-    const provider = String(req.query.provider || '').trim();
+    const providerRaw = String(req.query.provider || 'ALL').trim();
+    const provider = providerRaw || 'ALL';
+    const categoryFilter = String(req.query.category || 'ALL').trim();
     const search = String(req.query.search || '').trim().toLowerCase();
-    if (!provider) {
-      res.status(400).json({ error: 'provider query parameter is required.' });
-      return;
+    const forceRefresh = req.query.refresh === '1';
+
+    let baseGames: BetnexCatalogGame[] = [];
+    let fetchError: string | undefined;
+
+    if (provider.toUpperCase() === 'ALL') {
+      const featured = await fetchBetnexFeaturedGames(forceRefresh);
+      baseGames = featured.games;
+    } else {
+      const result = await fetchBetnexGamesByProvider(provider, forceRefresh);
+      baseGames = result.games;
+      fetchError = result.error;
     }
-    const result = await fetchBetnexGamesByProvider(provider, req.query.refresh === '1');
-    const games = search
-      ? result.games.filter(
-          (g) => g.name.toLowerCase().includes(search) || g.type.toLowerCase().includes(search)
+
+    const searchedGames = search
+      ? baseGames.filter(
+          (g) =>
+            g.name.toLowerCase().includes(search) ||
+            g.type.toLowerCase().includes(search) ||
+            (g.category || '').toLowerCase().includes(search) ||
+            (g.providerName || g.provider).toLowerCase().includes(search)
         )
-      : result.games;
+      : baseGames;
+
+    const categoryCounts = new Map<string, number>();
+    for (const g of searchedGames) {
+      const cat = g.category || normalizeBetnexCategory(g.type, g.provider, g.name);
+      categoryCounts.set(cat, (categoryCounts.get(cat) || 0) + 1);
+    }
+
+    const categories = BETNEX_CATEGORY_ORDER.filter((k) => (categoryCounts.get(k) || 0) > 0).map((key) => ({
+      key,
+      label: key,
+      count: categoryCounts.get(key) || 0,
+    }));
+
+    const finalGames =
+      categoryFilter && categoryFilter.toUpperCase() !== 'ALL'
+        ? searchedGames.filter(
+            (g) =>
+              (g.category || normalizeBetnexCategory(g.type, g.provider, g.name)).toLowerCase() ===
+              categoryFilter.toLowerCase()
+          )
+        : searchedGames;
+
     res.json({
       configured: true,
       provider,
-      total: games.length,
-      games,
-      ...(result.error ? { error: result.error } : {}),
+      category: categoryFilter || 'ALL',
+      total: finalGames.length,
+      categories,
+      games: finalGames,
+      ...(fetchError ? { error: fetchError } : {}),
     });
   });
 
@@ -7079,21 +6309,23 @@ async function startServer(): Promise<void> {
         return;
       }
 
-      const memberAccount = String(payload.member_account ?? '').trim();
-      const gameUid = String(payload.game_uid ?? '').trim();
-      const gameRound = String(payload.game_round ?? '').trim();
-      const serialNumber = String(payload.serial_number ?? '').trim();
+      const memberAccount = typeof payload.member_account === 'string' ? payload.member_account.trim() : '';
+      const gameUid = typeof payload.game_uid === 'string' ? payload.game_uid.trim() : '';
+      const gameRound = typeof payload.game_round === 'string' ? payload.game_round.trim() : '';
+      const serialNumber = typeof payload.serial_number === 'string' ? payload.serial_number.trim() : '';
       const currencyCode = String(payload.currency_code ?? cfg.currency).trim().toUpperCase();
-      const betAmount = Number(payload.bet_amount);
-      const winAmount = Number(payload.win_amount);
+      const rawBet = payload.bet_amount;
+      const rawWin = payload.win_amount;
 
       if (
         !memberAccount ||
         !gameUid ||
         !gameRound ||
         !serialNumber ||
-        !Number.isFinite(betAmount) ||
-        !Number.isFinite(winAmount)
+        typeof rawBet !== 'number' ||
+        !Number.isFinite(rawBet) ||
+        typeof rawWin !== 'number' ||
+        !Number.isFinite(rawWin)
       ) {
         appendBetnexLog({
           receivedAt: nowIso,
@@ -7107,6 +6339,9 @@ async function startServer(): Promise<void> {
         res.status(400).json({ success: false, msg: 'Invalid callback', handle: false });
         return;
       }
+
+      const betAmount = rawBet;
+      const winAmount = rawWin;
 
       const acc = findBetnexClientAccount(memberAccount, cfg.userPrefix);
       if (!acc) {

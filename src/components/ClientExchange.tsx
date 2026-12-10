@@ -47,12 +47,9 @@ import {
 } from 'lucide-react';
 import type {
   AccountPublic,
-  ApilxCatalogGame,
-  ApilxProviderId,
   BetnexCatalogGame,
   BetnexProviderItem,
   BetRecord,
-  CasinoGameItem,
   ClientExchangeBootstrap,
   DepositWithdrawRequest,
   LedgerEntry,
@@ -61,21 +58,10 @@ import type {
   PaymentAccountDetails,
   SportKey,
 } from '../types';
-import {
-  CASINO_LOBBY_GRID,
-  CasinoTileArtwork,
-  LIVE_PROVIDER_TILES,
-  LiveDealerStage,
-  RECOMMENDED_CASINO_TILES,
-  TRENDING_CASINO_TILES,
-  type CasinoCategoryFilter,
-  type CasinoProviderFilter,
-  type CuratedCasinoTile,
-} from './CasinoArtwork';
 import { useDoubleFingerBack } from '../hooks/useDoubleFingerBack';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { ChangePasswordModal, ForcedPasswordChangeScreen, ProfileSettingsModal } from './SecurityModals';
-import { PROMO_IMAGES, SportArtwork } from './SportArtwork';
+import { PROMO_IMAGES } from './SportArtwork';
 import { WinzillLogo } from './WinzillLogo';
 
 const DEFAULT_BUTTON_VALUES = [100, 500, 1000, 5000, 10000, 25000, 50000];
@@ -287,57 +273,21 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
     }).catch(() => {});
   };
 
-  // Free & Real Casino Table Modal & Lobby Filters
-  const [activeCasinoGame, setActiveCasinoGame] = useState<CasinoGameItem | null>(null);
-  const [activeCasinoBackendId, setActiveCasinoBackendId] = useState<string | null>(null);
-  const [casinoPlayMode, setCasinoPlayMode] = useState<'FREE' | 'REAL'>('FREE');
-  const [demoChips, setDemoChips] = useState<number>(50000);
-  const [casinoPick, setCasinoPick] = useState<string>('');
-  const [casinoStake, setCasinoStake] = useState<number>(500);
-  const [casinoPlaying, setCasinoPlaying] = useState(false);
-  const [casinoHistoryMap, setCasinoHistoryMap] = useState<Record<string, string[]>>({});
-  const [casinoCards, setCasinoCards] = useState<{ left: string; right: string; center?: string } | null>(null);
-  const [casinoOutcome, setCasinoOutcome] = useState<{
-    won: boolean;
-    winningLabel: string;
-    profit: number;
-    mode: 'FREE' | 'REAL';
-  } | null>(null);
-  const [casinoError, setCasinoError] = useState('');
-  const [casinoScore, setCasinoScore] = useState<{ wins: number; losses: number }>({ wins: 0, losses: 0 });
-  const [casinoSearch, setCasinoSearch] = useState('');
-  const [casinoProvider, setCasinoProvider] = useState<CasinoProviderFilter>('ALL');
-  const [casinoCategory, setCasinoCategory] = useState<CasinoCategoryFilter>('ALL');
-  const [recentCasinoIds, setRecentCasinoIds] = useState<string[]>([]);
   const [demoLoginLoading, setDemoLoginLoading] = useState(false);
 
-  // Live APILX Multi-Provider Catalog & Launcher (Amatic, PGSoft, Amusnet, Pragmatic)
-  const [apilxProviders, setApilxProviders] = useState<
-    Array<{ id: ApilxProviderId; name: string; configured: boolean; gameCount?: number }>
-  >([
-    { id: 'amatic', name: 'Amatic', configured: false },
-    { id: 'pgsoft', name: 'PGSoft', configured: false },
-    { id: 'amusnet', name: 'Amusnet', configured: false },
-    { id: 'pragmatic', name: 'Pragmatic', configured: false },
-  ]);
-  const [apilxCatalogProvider, setApilxCatalogFilter] = useState<'all' | ApilxProviderId>('all');
-  const [apilxCatalogSearch, setApilxCatalogSearch] = useState<string>('');
-  const [apilxCatalogGames, setApilxCatalogGames] = useState<ApilxCatalogGame[]>([]);
-  const [apilxCatalogLoading, setApilxCatalogLoading] = useState<boolean>(false);
-  const [apilxCatalogVisibleCount, setApilxCatalogVisibleCount] = useState<number>(24);
-  const [apilxLaunching, setApilxLaunching] = useState(false);
-  const [apilxLaunchError, setApilxLaunchError] = useState<string>('');
-  const [activeApilxSession, setActiveApilxSession] = useState<{
+  // BETNEX Live Casino State (Category-wise Catalog & Embedded Game Session)
+  const [activeBetnexSession, setActiveBetnexSession] = useState<{
     url: string;
     providerName: string;
     gameID: number | string;
     gameName?: string;
   } | null>(null);
-
-  // BETNEX Live Casino Catalog State (175+ Providers / 17,500+ Games)
   const [betnexConfigured, setBetnexConfigured] = useState<boolean>(false);
   const [betnexProviders, setBetnexProviders] = useState<BetnexProviderItem[]>([]);
-  const [betnexSelectedProvider, setBetnexSelectedProvider] = useState<string>('');
+  const [betnexShowAllProviders, setBetnexShowAllProviders] = useState<boolean>(false);
+  const [betnexSelectedProvider, setBetnexSelectedProvider] = useState<string>('ALL');
+  const [betnexSelectedCategory, setBetnexSelectedCategory] = useState<string>('ALL');
+  const [betnexCategories, setBetnexCategories] = useState<Array<{ key: string; label: string; count: number }>>([]);
   const [betnexGames, setBetnexGames] = useState<BetnexCatalogGame[]>([]);
   const [betnexGamesLoading, setBetnexGamesLoading] = useState<boolean>(false);
   const [betnexSearch, setBetnexSearch] = useState<string>('');
@@ -346,7 +296,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
   const [betnexLaunchError, setBetnexLaunchError] = useState<string>('');
 
   useEffect(() => {
-    if (!authToken || !activeApilxSession) return;
+    if (!authToken || !activeBetnexSession) return;
     void onRefreshClientData();
     const timer = window.setInterval(() => {
       void onRefreshClientData();
@@ -363,37 +313,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
       window.removeEventListener('focus', handleFocusRefresh);
       document.removeEventListener('visibilitychange', handleFocusRefresh);
     };
-  }, [authToken, activeApilxSession, onRefreshClientData]);
-
-  useEffect(() => {
-    let active = true;
-    setApilxCatalogLoading(true);
-    fetch('/api/client/apilx/gamelist')
-      .then((r) => (r.ok ? r.json() : null))
-      .then(
-        (
-          data: {
-            providers?: Array<{ id: ApilxProviderId; name: string; configured: boolean; gameCount?: number }>;
-            games?: ApilxCatalogGame[];
-          } | null
-        ) => {
-          if (!active || !data) return;
-          if (data.providers && data.providers.length > 0) {
-            setApilxProviders(data.providers);
-          }
-          if (Array.isArray(data.games)) {
-            setApilxCatalogGames(data.games);
-          }
-        }
-      )
-      .catch(() => {})
-      .finally(() => {
-        if (active) setApilxCatalogLoading(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [activeBottomTab]);
+  }, [authToken, activeBetnexSession, onRefreshClientData]);
 
   useEffect(() => {
     let active = true;
@@ -408,11 +328,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
         ) => {
           if (!active || !data) return;
           setBetnexConfigured(Boolean(data.configured));
-          const list = Array.isArray(data.providers) ? data.providers : [];
-          setBetnexProviders(list);
-          if (list.length > 0) {
-            setBetnexSelectedProvider((prev) => prev || list[0].code);
-          }
+          setBetnexProviders(Array.isArray(data.providers) ? data.providers : []);
         }
       )
       .catch(() => {});
@@ -422,19 +338,29 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
   }, [activeBottomTab]);
 
   useEffect(() => {
-    if (!betnexConfigured || !betnexSelectedProvider) return;
+    if (!betnexConfigured) return;
     let active = true;
     setBetnexGamesLoading(true);
     setBetnexLaunchError('');
-    fetch(`/api/client/betnex/games?provider=${encodeURIComponent(betnexSelectedProvider)}`)
+    fetch(`/api/client/betnex/games?provider=${encodeURIComponent(betnexSelectedProvider || 'ALL')}`)
       .then((r) => (r.ok ? r.json() : null))
-      .then((data: { games?: BetnexCatalogGame[]; error?: string } | null) => {
-        if (!active || !data) return;
-        setBetnexGames(Array.isArray(data.games) ? data.games : []);
-        if (data.error && (!data.games || data.games.length === 0)) {
-          setBetnexLaunchError(data.error);
+      .then(
+        (
+          data: {
+            games?: BetnexCatalogGame[];
+            categories?: Array<{ key: string; label: string; count: number }>;
+            error?: string;
+          } | null
+        ) => {
+          if (!active || !data) return;
+          const loadedGames = Array.isArray(data.games) ? data.games : [];
+          setBetnexGames(loadedGames);
+          setBetnexCategories(Array.isArray(data.categories) ? data.categories : []);
+          if (data.error && loadedGames.length === 0) {
+            setBetnexLaunchError(data.error);
+          }
         }
-      })
+      )
       .catch(() => {})
       .finally(() => {
         if (active) setBetnexGamesLoading(false);
@@ -444,13 +370,72 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
     };
   }, [betnexConfigured, betnexSelectedProvider]);
 
-  const filteredBetnexGames = useMemo(() => {
+  const betnexSearchedGames = useMemo(() => {
     const q = betnexSearch.trim().toLowerCase();
     if (!q) return betnexGames;
     return betnexGames.filter(
-      (g) => g.name.toLowerCase().includes(q) || g.type.toLowerCase().includes(q)
+      (g) =>
+        g.name.toLowerCase().includes(q) ||
+        g.type.toLowerCase().includes(q) ||
+        (g.category || '').toLowerCase().includes(q) ||
+        (g.providerName || g.provider).toLowerCase().includes(q)
     );
   }, [betnexGames, betnexSearch]);
+
+  const betnexActiveCategories = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const g of betnexSearchedGames) {
+      const cat = g.category || g.type || 'Slots';
+      counts.set(cat, (counts.get(cat) || 0) + 1);
+    }
+    const orderedKeys = [
+      'Live Casino',
+      'Crash & Instant',
+      'Slots',
+      'Table & Cards',
+      'Fishing & Arcade',
+      'Bingo & Lottery',
+      'Sports & Virtual',
+    ];
+    const extras = Array.from(counts.keys()).filter((k) => !orderedKeys.includes(k));
+    const list: Array<{ key: string; label: string; count: number }> = [];
+    for (const key of [...orderedKeys, ...extras]) {
+      const count = counts.get(key) || 0;
+      if (count > 0) list.push({ key, label: key, count });
+    }
+    if (list.length === 0 && betnexCategories.length > 0 && !betnexSearch.trim()) {
+      return betnexCategories;
+    }
+    return list;
+  }, [betnexSearchedGames, betnexCategories, betnexSearch]);
+
+  const filteredBetnexGames = useMemo(() => {
+    if (!betnexSelectedCategory || betnexSelectedCategory === 'ALL') {
+      return betnexSearchedGames;
+    }
+    return betnexSearchedGames.filter(
+      (g) => (g.category || g.type || 'Slots').toLowerCase() === betnexSelectedCategory.toLowerCase()
+    );
+  }, [betnexSearchedGames, betnexSelectedCategory]);
+
+  const groupedBetnexCategories = useMemo(() => {
+    return betnexActiveCategories.map((cat) => ({
+      ...cat,
+      games: betnexSearchedGames.filter(
+        (g) => (g.category || g.type || 'Slots').toLowerCase() === cat.key.toLowerCase()
+      ),
+    }));
+  }, [betnexActiveCategories, betnexSearchedGames]);
+
+  const getBetnexCategoryIcon = (catKey: string): React.ComponentType<{ className?: string }> => {
+    const k = catKey.toLowerCase();
+    if (k.includes('live')) return Crown;
+    if (k.includes('crash')) return Zap;
+    if (k.includes('slot')) return Sparkles;
+    if (k.includes('table') || k.includes('card')) return Dice5;
+    if (k.includes('fish') || k.includes('arcade')) return CircleDot;
+    return Trophy;
+  };
 
   const handleLaunchBetnexGame = async (game: BetnexCatalogGame) => {
     setBetnexLaunchError('');
@@ -491,9 +476,9 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
         setBetnexLaunchError('Provider returned an invalid game URL.');
         return;
       }
-      setActiveApilxSession({
+      setActiveBetnexSession({
         url: safeLaunchUrl,
-        providerName: data.provider || game.provider,
+        providerName: data.provider || game.providerName || game.provider,
         gameID: game.id,
         gameName: data.gameName || game.name,
       });
@@ -501,69 +486,6 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
       setBetnexLaunchError('Network error while connecting to live game server.');
     } finally {
       setBetnexLaunching(false);
-    }
-  };
-
-  const filteredApilxGames = useMemo(() => {
-    const q = apilxCatalogSearch.trim().toLowerCase();
-    return apilxCatalogGames.filter((g) => {
-      if (apilxCatalogProvider !== 'all' && g.provider !== apilxCatalogProvider) return false;
-      if (q) {
-        return (
-          g.name.toLowerCase().includes(q) ||
-          g.vendorId.toLowerCase().includes(q) ||
-          g.providerName.toLowerCase().includes(q)
-        );
-      }
-      return true;
-    });
-  }, [apilxCatalogGames, apilxCatalogProvider, apilxCatalogSearch]);
-
-  const handleLaunchApilxGame = async (providerId: ApilxProviderId, gameID: number) => {
-    setApilxLaunchError('');
-    if (!authToken || !clientAccount) {
-      setAuthModalMode('login');
-      return;
-    }
-    setApilxLaunching(true);
-    try {
-      const resp = await fetch('/api/client/apilx/launch', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${authToken}`,
-        },
-        body: JSON.stringify({
-          provider: providerId,
-          gameID,
-          lang: 'en',
-        }),
-      });
-      const data = (await resp.json().catch(() => ({}))) as {
-        ok?: boolean;
-        url?: string;
-        providerName?: string;
-        gameID?: number;
-        error?: string;
-      };
-      if (!resp.ok || !data.url) {
-        setApilxLaunchError(data.error || 'Could not launch provider game.');
-        return;
-      }
-      const safeLaunchUrl = sanitizeExternalHref(data.url, false);
-      if (!safeLaunchUrl) {
-        setApilxLaunchError('Provider returned an invalid game URL.');
-        return;
-      }
-      setActiveApilxSession({
-        url: safeLaunchUrl,
-        providerName: data.providerName || providerId.toUpperCase(),
-        gameID: data.gameID || gameID,
-      });
-    } catch {
-      setApilxLaunchError('Network error while connecting to live game server.');
-    } finally {
-      setApilxLaunching(false);
     }
   };
 
@@ -660,13 +582,9 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
       setProfileSettingsOpen(false);
       return true;
     }
-    if (activeApilxSession) {
-      setActiveApilxSession(null);
+    if (activeBetnexSession) {
+      setActiveBetnexSession(null);
       void onRefreshClientData();
-      return true;
-    }
-    if (activeCasinoGame) {
-      setActiveCasinoGame(null);
       return true;
     }
     if (dwModalOpen) {
@@ -1254,163 +1172,6 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
       setDwStatusMsg({ ok: false, text: 'Network error submitting request.' });
     } finally {
       setDwSubmitting(false);
-    }
-  };
-
-  const buildDealtCardsForWinner = (game: CasinoGameItem, winningLabel: string) => {
-    const highCards = ['K♠', 'A♥', 'Q♦', 'J♣', '10♠'];
-    const lowCards = ['3♦', '5♣', '4♠', '6♥', '2♣'];
-    const midCard = ['7♥', '7♠', '7♦'][Math.floor(Math.random() * 3)];
-    const pickH = () => highCards[Math.floor(Math.random() * highCards.length)];
-    const pickL = () => lowCards[Math.floor(Math.random() * lowCards.length)];
-
-    if (game.slug === 'lucky_7') {
-      if (winningLabel.includes('7 Up')) return { left: '9♠', right: 'K♦', center: 'J♥' };
-      if (winningLabel.includes('7 Down')) return { left: '2♣', right: '5♦', center: '4♠' };
-      return { left: '7♠', right: '7♦', center: midCard };
-    }
-    const firstOpt = game.options[0]?.label;
-    if (winningLabel === firstOpt) {
-      return { left: pickH(), right: pickL(), center: 'WIN' };
-    }
-    if (winningLabel.toLowerCase().includes('tie')) {
-      return { left: '9♠', right: '9♥', center: 'TIE' };
-    }
-    return { left: pickL(), right: pickH(), center: 'WIN' };
-  };
-
-  const openCasinoTable = (game: CasinoGameItem, backendIdOverride?: string) => {
-    setActiveCasinoGame(game);
-    setActiveCasinoBackendId(backendIdOverride || game.id);
-    setCasinoPick(game.options[0]?.label || '');
-    setCasinoStake(game.minBet);
-    setCasinoOutcome(null);
-    setCasinoCards(null);
-    setCasinoError('');
-    setCasinoPlayMode(game.freePlayEnabled ? 'FREE' : 'REAL');
-  };
-
-  const openCuratedCasinoTile = (tile: CuratedCasinoTile) => {
-    setRecentCasinoIds((prev) => [tile.id, ...prev.filter((id) => id !== tile.id)].slice(0, 12));
-    const matchedBackend =
-      bootstrap.casinoGames.find((g) => g.slug === tile.backendSlug) || bootstrap.casinoGames[0];
-    const tableGame: CasinoGameItem = {
-      id: matchedBackend?.id || tile.id,
-      slug: tile.backendSlug || matchedBackend?.slug || 'teen_patti',
-      title: tile.title,
-      subtitle: tile.subtitle,
-      minBet: tile.minBet,
-      maxBet: tile.maxBet,
-      enabled: true,
-      freePlayEnabled: matchedBackend ? matchedBackend.freePlayEnabled : true,
-      source: matchedBackend?.source || 'managed',
-      launchUrl: matchedBackend?.launchUrl,
-      options: tile.options.length > 0 ? tile.options : matchedBackend?.options || [{ label: 'Player A', odds: 1.98 }, { label: 'Player B', odds: 1.98 }],
-    };
-    openCasinoTable(tableGame, matchedBackend?.id || tableGame.id);
-  };
-
-  const filteredLobbyTiles = useMemo(() => {
-    const q = casinoSearch.trim().toLowerCase();
-    return CASINO_LOBBY_GRID.filter((tile) => {
-      if (casinoProvider === 'RECENT' && !recentCasinoIds.includes(tile.id)) return false;
-      if (casinoProvider !== 'ALL' && casinoProvider !== 'RECENT' && tile.provider !== casinoProvider) {
-        return false;
-      }
-      if (casinoCategory !== 'ALL' && tile.category !== casinoCategory) {
-        return false;
-      }
-      if (q && !tile.title.toLowerCase().includes(q) && !tile.subtitle.toLowerCase().includes(q) && !tile.provider.toLowerCase().includes(q)) {
-        return false;
-      }
-      return true;
-    });
-  }, [casinoSearch, casinoProvider, casinoCategory, recentCasinoIds]);
-
-  const handlePlayCasinoRound = async () => {
-    if (!activeCasinoGame || !casinoPick) return;
-    setCasinoError('');
-
-    if (casinoPlayMode === 'FREE') {
-      if (casinoStake <= 0 || casinoStake > demoChips) {
-        setCasinoError('Adjust your Free Play stake within your practice chips.');
-        return;
-      }
-      setCasinoPlaying(true);
-      setCasinoCards(null);
-      setTimeout(() => {
-        const pickedOpt = activeCasinoGame.options.find((o) => o.label === casinoPick) || activeCasinoGame.options[0];
-        const randomIndex = Math.floor(Math.random() * activeCasinoGame.options.length);
-        const winningOpt = activeCasinoGame.options[randomIndex];
-        const won = winningOpt.label === pickedOpt.label;
-        const profit = won ? Math.round((pickedOpt.odds - 1) * casinoStake) : -casinoStake;
-        setDemoChips((prev) => prev + profit);
-        setCasinoCards(buildDealtCardsForWinner(activeCasinoGame, winningOpt.label));
-        setCasinoScore((prev) => ({
-          wins: prev.wins + (won ? 1 : 0),
-          losses: prev.losses + (won ? 0 : 1),
-        }));
-        setCasinoHistoryMap((prev) => ({
-          ...prev,
-          [activeCasinoGame.id]: [winningOpt.label, ...(prev[activeCasinoGame.id] || [])].slice(0, 10),
-        }));
-        setCasinoOutcome({
-          won,
-          winningLabel: winningOpt.label,
-          profit,
-          mode: 'FREE',
-        });
-        setCasinoPlaying(false);
-      }, 450);
-      return;
-    }
-
-    // REAL CHIPS MODE
-    if (!clientAccount || !authToken) {
-      setAuthModalMode('login');
-      return;
-    }
-
-    setCasinoPlaying(true);
-    setCasinoCards(null);
-    try {
-      const res = await fetch('/api/client/casino/play', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${authToken}`,
-        },
-        body: JSON.stringify({
-          gameId: activeCasinoBackendId || activeCasinoGame.id,
-          optionLabel: casinoPick,
-          stake: casinoStake,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setCasinoError(data.error || 'Unable to play round.');
-      } else {
-        setCasinoCards(buildDealtCardsForWinner(activeCasinoGame, data.winningLabel));
-        setCasinoScore((prev) => ({
-          wins: prev.wins + (data.won ? 1 : 0),
-          losses: prev.losses + (data.won ? 0 : 1),
-        }));
-        setCasinoHistoryMap((prev) => ({
-          ...prev,
-          [activeCasinoGame.id]: [data.winningLabel, ...(prev[activeCasinoGame.id] || [])].slice(0, 10),
-        }));
-        setCasinoOutcome({
-          won: data.won,
-          winningLabel: data.winningLabel,
-          profit: data.profit,
-          mode: 'REAL',
-        });
-        await onRefreshClientData();
-      }
-    } catch {
-      setCasinoError('Network error during casino round.');
-    } finally {
-      setCasinoPlaying(false);
     }
   };
 
@@ -2352,7 +2113,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                       : 'bg-[#2a2511] text-[#f5cc2e] hover:bg-[#3a3317]'
                   }`}
                 >
-                  Free & Live Casino
+                  Live Casino
                 </button>
               </div>
 
@@ -2976,33 +2737,41 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                 </section>
               )}
 
-              {/* CASINO LOBBY & CLIENT SHOWCASE SECTIONS */}
+              {/* BETNEX LIVE CASINO LOBBY (Category-Wise) */}
               {activeBottomTab === 'casino' ? (
                 <section className="space-y-4">
-                  {/* Top CASINO Search Strip (matching image_3f5155e3.png) */}
+                  {/* Top CASINO Search Strip */}
                   <div className="rounded-xl bg-[#14120a] border border-[#f5cc2e]/30 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3">
                     <div className="flex items-center gap-2">
                       <span className="w-8 h-8 rounded-full bg-[#2a240e] border border-[#f5cc2e]/40 text-[#f5cc2e] flex items-center justify-center">
                         <Dice5 className="w-4 h-4" />
                       </span>
-                      <h2 className="font-display italic font-black text-base sm:text-lg tracking-wider text-white uppercase">
-                        CASINO
-                      </h2>
+                      <div>
+                        <h2 className="font-display italic font-black text-base sm:text-lg tracking-wider text-white uppercase leading-none">
+                          LIVE CASINO
+                        </h2>
+                        <p className="text-[10px] text-[#c7bfa2]">
+                          {betnexProviders.length} Active Providers · Play Direct With Wallet Chips
+                        </p>
+                      </div>
                     </div>
 
-                    <div className="relative flex-1 min-w-[180px] max-w-xs">
+                    <div className="relative flex-1 min-w-[200px] max-w-sm">
                       <Search className="w-3.5 h-3.5 text-[#f5cc2e] absolute left-3 top-1/2 -translate-y-1/2" />
                       <input
                         type="text"
-                        value={casinoSearch}
-                        onChange={(e) => setCasinoSearch(e.target.value)}
-                        placeholder="Search games"
+                        value={betnexSearch}
+                        onChange={(e) => {
+                          setBetnexSearch(e.target.value);
+                          setBetnexVisibleCount(24);
+                        }}
+                        placeholder="Search games (Aviator, Roulette, Teen Patti, Slots)..."
                         className="w-full pl-8 pr-8 py-1.5 rounded-full bg-[#241f0c] border border-[#f5cc2e]/50 text-xs text-white placeholder:text-[#b9b092] focus:outline-none focus:border-[#f5cc2e]"
                       />
-                      {casinoSearch && (
+                      {betnexSearch && (
                         <button
                           type="button"
-                          onClick={() => setCasinoSearch('')}
+                          onClick={() => setBetnexSearch('')}
                           aria-label="Clear search"
                           className="w-5 h-5 rounded-full bg-white text-[#14120a] flex items-center justify-center absolute right-1.5 top-1/2 -translate-y-1/2"
                         >
@@ -3012,159 +2781,144 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                     </div>
                   </div>
 
-                  {/* Provider Filter Bar */}
-                  <div className="flex items-center gap-1 overflow-x-auto pb-1">
-                    {(
-                      ['ALL', 'RECENT', 'FANTASY11', 'MAC88 LIVE', 'EVOLUTION', 'SPRIBE', 'JILI'] as CasinoProviderFilter[]
-                    ).map((prov) => (
-                      <button
-                        key={prov}
-                        type="button"
-                        onClick={() => setCasinoProvider(prov)}
-                        className={`px-3.5 py-2 text-xs font-extrabold whitespace-nowrap border transition-colors ${
-                          casinoProvider === prov
-                            ? 'bg-[#f5cc2e] text-[#14120a] border-[#f5cc2e]'
-                            : 'bg-white text-[#14120a] border-slate-200 hover:bg-amber-50'
-                        }`}
-                      >
-                        {prov}
-                      </button>
-                    ))}
-                  </div>
-
-                  {/* Category Icon Tiles */}
+                  {/* Category Icon Tabs (Live Casino, Crash & Instant, Slots, Table & Cards, etc.) */}
                   <div className="flex items-center gap-2 overflow-x-auto pb-1">
-                    {(
-                      [
-                        { key: 'ALL', label: 'ALL', icon: LayoutGrid },
-                        { key: 'Dragon Tiger', label: 'Dragon Tiger', icon: Crown },
-                        { key: 'Lightning', label: 'Lightning', icon: Zap },
-                        { key: 'Live Baccarat', label: 'Live Baccarat', icon: Trophy },
-                        { key: 'Teen Patti', label: 'Teen Patti', icon: Sparkles },
-                        { key: 'Roulette', label: 'Roulette', icon: CircleDot },
-                        { key: 'Andar Bahar', label: 'Andar Bahar', icon: Dice5 },
-                      ] as { key: CasinoCategoryFilter; label: string; icon: React.ComponentType<{ className?: string }> }[]
-                    ).map((cat) => {
-                      const IconComp = cat.icon;
-                      const active = casinoCategory === cat.key;
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setBetnexSelectedCategory('ALL');
+                        setBetnexVisibleCount(24);
+                      }}
+                      className={`min-w-[88px] px-3 py-2.5 rounded-lg border flex flex-col items-center justify-center gap-1 transition-colors shrink-0 ${
+                        betnexSelectedCategory === 'ALL'
+                          ? 'bg-[#f5cc2e] border-[#f5cc2e] text-[#14120a]'
+                          : 'bg-[#14120a] border-white/25 text-white hover:border-[#f5cc2e]/60'
+                      }`}
+                    >
+                      <LayoutGrid className="w-4 h-4" />
+                      <span className="text-[11px] font-bold whitespace-nowrap">
+                        ALL ({betnexSearchedGames.length})
+                      </span>
+                    </button>
+                    {betnexActiveCategories.map((cat) => {
+                      const IconComp = getBetnexCategoryIcon(cat.key);
+                      const active = betnexSelectedCategory === cat.key;
                       return (
                         <button
                           key={cat.key}
                           type="button"
-                          onClick={() => setCasinoCategory(cat.key)}
-                          className={`min-w-[88px] px-3 py-2.5 rounded-lg border flex flex-col items-center justify-center gap-1 transition-colors shrink-0 ${
+                          onClick={() => {
+                            setBetnexSelectedCategory(cat.key);
+                            setBetnexVisibleCount(24);
+                          }}
+                          className={`min-w-[96px] px-3 py-2.5 rounded-lg border flex flex-col items-center justify-center gap-1 transition-colors shrink-0 ${
                             active
                               ? 'bg-[#f5cc2e] border-[#f5cc2e] text-[#14120a]'
                               : 'bg-[#14120a] border-white/25 text-white hover:border-[#f5cc2e]/60'
                           }`}
                         >
                           <IconComp className="w-4 h-4" />
-                          <span className="text-[11px] font-bold whitespace-nowrap">{cat.label}</span>
+                          <span className="text-[11px] font-bold whitespace-nowrap">
+                            {cat.label} ({cat.count})
+                          </span>
                         </button>
                       );
                     })}
                   </div>
 
-                  {/* Curated Lobby Grid with Multipliers */}
-                  {filteredLobbyTiles.length === 0 ? (
-                    <div className="rounded-xl bg-[#252110] border border-white/10 p-6 text-center text-xs text-[#c7bfa2]">
-                      No casino tables match your search/filter.
-                    </div>
-                  ) : (
-                    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
-                      {filteredLobbyTiles.map((tile) => (
-                        <CasinoTileArtwork
-                          key={tile.id}
-                          tile={tile}
-                          size="md"
-                          onClick={() => openCuratedCasinoTile(tile)}
-                        />
-                      ))}
+                  {/* Provider Filter Strip */}
+                  {betnexProviders.length > 0 && (
+                    <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setBetnexSelectedProvider('ALL');
+                          setBetnexSelectedCategory('ALL');
+                          setBetnexVisibleCount(24);
+                        }}
+                        className={`px-3 py-1.5 rounded-lg border text-xs font-extrabold uppercase shrink-0 transition-colors ${
+                          betnexSelectedProvider === 'ALL'
+                            ? 'bg-[#f5cc2e] border-[#f5cc2e] text-[#14120a]'
+                            : 'bg-[#211d0f] border-white/15 text-white hover:border-[#f5cc2e]/60'
+                        }`}
+                      >
+                        All Providers
+                      </button>
+                      {(betnexShowAllProviders ? betnexProviders : betnexProviders.slice(0, 28)).map((prov) => {
+                        const active = betnexSelectedProvider === prov.code;
+                        return (
+                          <button
+                            key={prov.code}
+                            type="button"
+                            onClick={() => {
+                              setBetnexSelectedProvider(prov.code);
+                              setBetnexSelectedCategory('ALL');
+                              setBetnexVisibleCount(24);
+                            }}
+                            className={`px-3 py-1.5 rounded-lg border text-xs font-extrabold uppercase shrink-0 transition-colors ${
+                              active
+                                ? 'bg-[#f5cc2e] border-[#f5cc2e] text-[#14120a]'
+                                : 'bg-[#211d0f] border-white/15 text-white hover:border-[#f5cc2e]/60'
+                            }`}
+                          >
+                            {prov.name || prov.code}
+                          </button>
+                        );
+                      })}
+                      {betnexProviders.length > 28 && (
+                        <button
+                          type="button"
+                          onClick={() => setBetnexShowAllProviders((v) => !v)}
+                          className="px-3 py-1.5 rounded-lg border border-[#f5cc2e]/40 bg-[#14120a] text-[#f5cc2e] text-xs font-bold shrink-0"
+                        >
+                          {betnexShowAllProviders ? 'Show Less' : `+${betnexProviders.length - 28} More`}
+                        </button>
+                      )}
                     </div>
                   )}
 
-                  {/* BETNEX Live Casino Providers & Games (175+ Providers / 17,500+ Games) */}
-                  {betnexConfigured && (
-                    <div className="rounded-xl bg-[#14120a] border border-[#f5cc2e]/40 p-4 space-y-3.5">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div>
-                          <h3 className="font-display italic font-extrabold text-sm tracking-wider text-[#f5cc2e] uppercase">
-                            BETNEX LIVE CASINO LOBBY
-                          </h3>
-                          <p className="text-[11px] text-[#c7bfa2]">
-                            Select any provider and click a game to play directly with your wallet ({betnexProviders.length} active providers).
-                          </p>
-                        </div>
-                        <span className="text-[11px] font-semibold text-emerald-400">
-                          {betnexProviders.length} Providers Ready
-                        </span>
-                      </div>
+                  {betnexLaunchError && (
+                    <div className="p-2.5 rounded-lg bg-rose-500/15 border border-rose-500/40 text-xs text-rose-200">
+                      {betnexLaunchError}
+                    </div>
+                  )}
 
-                      {betnexProviders.length > 0 && (
-                        <div className="flex items-center gap-2 overflow-x-auto pb-1">
-                          {betnexProviders.slice(0, 40).map((prov) => {
-                            const active = betnexSelectedProvider === prov.code;
-                            return (
-                              <button
-                                key={prov.code}
-                                type="button"
-                                onClick={() => {
-                                  setBetnexSelectedProvider(prov.code);
-                                  setBetnexVisibleCount(24);
-                                }}
-                                className={`px-3 py-1.5 rounded-lg border text-xs font-extrabold uppercase shrink-0 transition-colors ${
-                                  active
-                                    ? 'bg-[#f5cc2e] border-[#f5cc2e] text-[#14120a]'
-                                    : 'bg-[#211d0f] border-white/15 text-white hover:border-[#f5cc2e]/60'
-                                }`}
-                              >
-                                {prov.name || prov.code}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      )}
-
-                      <div className="relative">
-                        <Search className="w-3.5 h-3.5 text-[#f5cc2e] absolute left-3 top-1/2 -translate-y-1/2" />
-                        <input
-                          type="text"
-                          value={betnexSearch}
-                          onChange={(e) => {
-                            setBetnexSearch(e.target.value);
-                            setBetnexVisibleCount(24);
-                          }}
-                          placeholder="Search BETNEX games (e.g. Aviator, Mahjong, Roulette)..."
-                          className="w-full pl-8 pr-8 py-2 rounded-lg bg-[#241f0c] border border-[#f5cc2e]/40 text-xs text-white placeholder:text-[#b9b092] focus:outline-none focus:border-[#f5cc2e]"
-                        />
-                        {betnexSearch && (
-                          <button
-                            type="button"
-                            onClick={() => setBetnexSearch('')}
-                            className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#c7bfa2] hover:text-white"
-                            aria-label="Clear search"
-                          >
-                            <X className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-                      </div>
-
-                      {betnexLaunchError && (
-                        <div className="p-2.5 rounded-lg bg-rose-500/15 border border-rose-500/40 text-xs text-rose-200">
-                          {betnexLaunchError}
-                        </div>
-                      )}
-
-                      {betnexGamesLoading ? (
-                        <div className="rounded-lg bg-[#1d190d] border border-white/10 p-6 text-center text-xs text-[#c7bfa2]">
-                          Loading games for {betnexSelectedProvider}...
-                        </div>
-                      ) : filteredBetnexGames.length > 0 ? (
-                        <div className="space-y-3">
+                  {!betnexConfigured ? (
+                    <div className="rounded-xl bg-[#14120a] border border-white/10 p-6 text-center text-xs text-[#c7bfa2]">
+                      Live casino API is connecting. Please check server configuration.
+                    </div>
+                  ) : betnexGamesLoading ? (
+                    <div className="rounded-xl bg-[#14120a] border border-white/10 p-8 text-center text-xs text-[#c7bfa2]">
+                      Loading live casino games...
+                    </div>
+                  ) : betnexSelectedCategory === 'ALL' && !betnexSearch.trim() && groupedBetnexCategories.length > 1 ? (
+                    <div className="space-y-5">
+                      {groupedBetnexCategories.map((group) => (
+                        <div key={group.key} className="space-y-2.5">
+                          <div className="flex items-center justify-between">
+                            <div className="flex items-center gap-2">
+                              <h3 className="font-display italic font-extrabold text-base sm:text-lg tracking-wide text-white uppercase">
+                                {group.label}
+                              </h3>
+                              <span className="px-2 py-0.5 rounded bg-[#241f0c] border border-[#f5cc2e]/40 text-[10px] font-bold text-[#f5cc2e]">
+                                {group.count}
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setBetnexSelectedCategory(group.key);
+                                setBetnexVisibleCount(24);
+                              }}
+                              className="text-xs font-bold text-[#f5cc2e] hover:underline"
+                            >
+                              View All →
+                            </button>
+                          </div>
                           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5">
-                            {filteredBetnexGames.slice(0, betnexVisibleCount).map((game) => (
+                            {group.games.slice(0, 8).map((game) => (
                               <button
-                                key={`${game.provider}-${game.id}`}
+                                key={`${group.key}-${game.provider}-${game.id}`}
                                 type="button"
                                 disabled={betnexLaunching}
                                 onClick={() => void handleLaunchBetnexGame(game)}
@@ -3184,7 +2938,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                     </div>
                                   )}
                                   <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-black/75 text-[9px] font-bold text-[#f5cc2e] uppercase">
-                                    {game.provider}
+                                    {game.providerName || game.provider}
                                   </span>
                                   <span className="absolute bottom-1.5 right-1.5 px-2.5 py-0.5 rounded bg-[#f5cc2e] text-[#14120a] text-[10px] font-extrabold opacity-95 group-hover:opacity-100">
                                     PLAY NOW
@@ -3192,401 +2946,141 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                 </div>
                                 <div className="p-2.5 space-y-0.5">
                                   <div className="text-xs font-bold text-white truncate">{game.name}</div>
-                                  <div className="text-[10px] text-[#c7bfa2] uppercase truncate">{game.type}</div>
+                                  <div className="text-[10px] text-[#c7bfa2] uppercase truncate">
+                                    {game.category || game.type}
+                                  </div>
                                 </div>
                               </button>
                             ))}
                           </div>
-                          {filteredBetnexGames.length > betnexVisibleCount && (
-                            <div className="flex justify-center">
-                              <button
-                                type="button"
-                                onClick={() => setBetnexVisibleCount((c) => c + 24)}
-                                className="px-5 py-2 rounded-lg bg-[#241f0c] hover:bg-[#332c11] border border-[#f5cc2e]/45 text-[#f5cc2e] text-xs font-bold"
-                              >
-                                Show More Games ({filteredBetnexGames.length - betnexVisibleCount} remaining)
-                              </button>
+                        </div>
+                      ))}
+                    </div>
+                  ) : filteredBetnexGames.length > 0 ? (
+                    <div className="space-y-3">
+                      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5">
+                        {filteredBetnexGames.slice(0, betnexVisibleCount).map((game) => (
+                          <button
+                            key={`${game.provider}-${game.id}`}
+                            type="button"
+                            disabled={betnexLaunching}
+                            onClick={() => void handleLaunchBetnexGame(game)}
+                            className="group rounded-xl overflow-hidden bg-[#1e1a0d] border border-white/15 hover:border-[#f5cc2e] text-left transition-all flex flex-col"
+                          >
+                            <div className="relative aspect-[4/3] w-full bg-[#100e07] overflow-hidden">
+                              {game.img ? (
+                                <img
+                                  src={game.img}
+                                  alt={game.name}
+                                  loading="lazy"
+                                  className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                                />
+                              ) : (
+                                <div className="w-full h-full flex items-center justify-center text-[#f5cc2e]/40">
+                                  <Dice5 className="w-8 h-8" />
+                                </div>
+                              )}
+                              <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-black/75 text-[9px] font-bold text-[#f5cc2e] uppercase">
+                                {game.providerName || game.provider}
+                              </span>
+                              <span className="absolute bottom-1.5 right-1.5 px-2.5 py-0.5 rounded bg-[#f5cc2e] text-[#14120a] text-[10px] font-extrabold opacity-95 group-hover:opacity-100">
+                                PLAY NOW
+                              </span>
                             </div>
-                          )}
-                        </div>
-                      ) : (
-                        <div className="rounded-lg bg-[#1d190d] border border-white/10 p-4 text-center text-xs text-[#c7bfa2]">
-                          No games found for {betnexSelectedProvider}.
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {/* Live Provider Slots & Tables Catalog (Amatic, PGSoft, Amusnet, Pragmatic) */}
-                  <div className="rounded-xl bg-[#14120a] border border-[#f5cc2e]/35 p-4 space-y-3.5">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <h3 className="font-display italic font-extrabold text-sm tracking-wider text-[#f5cc2e] uppercase">
-                          LIVE PROVIDER SLOTS &amp; TABLES
-                        </h3>
-                        <p className="text-[11px] text-[#c7bfa2]">
-                          Click any live game to play with your chip wallet ({apilxCatalogGames.length.toLocaleString()} live titles synced).
-                        </p>
-                      </div>
-                      <span className="text-[11px] font-semibold text-emerald-400">
-                        {apilxProviders.filter((p) => p.configured).length}/4 Providers Active
-                      </span>
-                    </div>
-
-                    {/* Provider Tabs (All + 4 Live Studios) */}
-                    <div className="flex flex-wrap items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setApilxCatalogFilter('all');
-                          setApilxCatalogVisibleCount(24);
-                          setApilxLaunchError('');
-                        }}
-                        className={`px-3 py-2 rounded-lg border text-xs font-extrabold uppercase transition-colors ${
-                          apilxCatalogProvider === 'all'
-                            ? 'bg-[#f5cc2e] border-[#f5cc2e] text-[#14120a]'
-                            : 'bg-[#211d0f] border-white/15 text-white hover:border-[#f5cc2e]/60'
-                        }`}
-                      >
-                        All ({apilxCatalogGames.length})
-                      </button>
-                      {apilxProviders.map((prov) => {
-                        const isFilterActive = apilxCatalogProvider === prov.id;
-                        return (
-                          <button
-                            key={prov.id}
-                            type="button"
-                            onClick={() => {
-                              setApilxCatalogFilter(prov.id);
-                              setApilxCatalogVisibleCount(24);
-                              setApilxLaunchError('');
-                            }}
-                            className={`px-3 py-2 rounded-lg border text-xs font-extrabold uppercase transition-colors flex items-center gap-1.5 ${
-                              isFilterActive
-                                ? 'bg-[#f5cc2e] border-[#f5cc2e] text-[#14120a]'
-                                : 'bg-[#211d0f] border-white/15 text-white hover:border-[#f5cc2e]/60'
-                            }`}
-                          >
-                            <span>{prov.name}</span>
-                            <span
-                              className={`text-[10px] font-mono ${
-                                isFilterActive
-                                  ? prov.configured
-                                    ? 'text-emerald-950'
-                                    : 'text-amber-950'
-                                  : prov.configured
-                                  ? 'text-emerald-400'
-                                  : 'text-amber-400'
-                              }`}
-                            >
-                              {prov.configured ? (prov.gameCount ?? 0) : 'Pending'}
-                            </span>
-                          </button>
-                        );
-                      })}
-                    </div>
-
-                    {/* Clean Direct Game Search (No ID number needed) */}
-                    <div className="relative">
-                      <Search className="w-3.5 h-3.5 text-[#f5cc2e] absolute left-3 top-1/2 -translate-y-1/2" />
-                      <input
-                        type="text"
-                        value={apilxCatalogSearch}
-                        onChange={(e) => {
-                          setApilxCatalogSearch(e.target.value);
-                          setApilxCatalogVisibleCount(24);
-                        }}
-                        placeholder="Search games by name (e.g. Sweet Bonanza, Fortune Tiger, Book of Aztec)..."
-                        className="w-full pl-8 pr-8 py-2 rounded-lg bg-[#241f0c] border border-[#f5cc2e]/40 text-xs text-white placeholder:text-[#b9b092] focus:outline-none focus:border-[#f5cc2e]"
-                      />
-                      {apilxCatalogSearch && (
-                        <button
-                          type="button"
-                          onClick={() => setApilxCatalogSearch('')}
-                          className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#c7bfa2] hover:text-white"
-                          aria-label="Clear search"
-                        >
-                          <X className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                    </div>
-
-                    {apilxLaunchError && (
-                      <div className="p-2.5 rounded-lg bg-rose-500/15 border border-rose-500/40 text-xs text-rose-200">
-                        {apilxLaunchError}
-                      </div>
-                    )}
-
-                    {/* Visual Game Artwork Grid — Click any card to play directly */}
-                    {apilxCatalogLoading && apilxCatalogGames.length === 0 ? (
-                      <div className="rounded-lg bg-[#1d190d] border border-white/10 p-6 text-center text-xs text-[#c7bfa2]">
-                        Loading live game catalog from configured providers...
-                      </div>
-                    ) : filteredApilxGames.length > 0 ? (
-                      <div className="space-y-3">
-                        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5">
-                          {filteredApilxGames.slice(0, apilxCatalogVisibleCount).map((game) => (
-                            <button
-                              key={`${game.provider}-${game.gameid}`}
-                              type="button"
-                              disabled={apilxLaunching}
-                              onClick={() => void handleLaunchApilxGame(game.provider, game.gameid)}
-                              className="group rounded-xl overflow-hidden bg-[#1e1a0d] border border-white/15 hover:border-[#f5cc2e] text-left transition-all flex flex-col"
-                            >
-                              <div className="relative aspect-[4/3] w-full bg-[#100e07] overflow-hidden">
-                                {game.iconUrl ? (
-                                  <img
-                                    src={game.iconUrl}
-                                    alt={game.name}
-                                    loading="lazy"
-                                    className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                                  />
-                                ) : (
-                                  <div className="w-full h-full flex items-center justify-center text-[#f5cc2e]/40">
-                                    <Dice5 className="w-8 h-8" />
-                                  </div>
-                                )}
-                                <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-black/75 text-[9px] font-bold text-[#f5cc2e] uppercase">
-                                  {game.providerName}
-                                </span>
-                                <span className="absolute bottom-1.5 right-1.5 px-2.5 py-0.5 rounded bg-[#f5cc2e] text-[#14120a] text-[10px] font-extrabold opacity-95 group-hover:opacity-100">
-                                  PLAY NOW
-                                </span>
-                              </div>
-                              <div className="p-2.5 space-y-0.5">
-                                <div className="text-xs font-bold text-white truncate">{game.name}</div>
-                                <div className="flex items-center justify-between text-[10px] text-[#c7bfa2]">
-                                  <span className="truncate">{game.vendorId}</span>
-                                  {game.miniBet ? <span className="font-mono shrink-0">Min {game.miniBet}</span> : null}
-                                </div>
-                              </div>
-                            </button>
-                          ))}
-                        </div>
-                        {filteredApilxGames.length > apilxCatalogVisibleCount && (
-                          <div className="flex justify-center">
-                            <button
-                              type="button"
-                              onClick={() => setApilxCatalogVisibleCount((c) => c + 24)}
-                              className="px-5 py-2 rounded-lg bg-[#241f0c] hover:bg-[#332c11] border border-[#f5cc2e]/45 text-[#f5cc2e] text-xs font-bold"
-                            >
-                              Show More Games ({filteredApilxGames.length - apilxCatalogVisibleCount} remaining)
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                    ) : (
-                      <div className="rounded-lg bg-[#1d190d] border border-white/10 p-4 text-center text-xs text-[#c7bfa2]">
-                        {apilxProviders.some((p) => p.configured)
-                          ? 'No live games matched your filter.'
-                          : 'Set provider API tokens in Cloud Run environment variables to load all 1,400+ real slot & table artwork cards automatically.'}
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Live Admin-Configured Casino Tables */}
-                  {bootstrap.casinoGames.length > 0 && (
-                    <div className="pt-2 space-y-2.5">
-                      <div className="flex items-center justify-between">
-                        <h3 className="font-display italic font-extrabold text-sm tracking-wider text-[#f5cc2e] uppercase">
-                          HOUSE & API LIVE TABLES
-                        </h3>
-                        <span className="text-[11px] text-[#c7bfa2]">Free Play · Real Chips</span>
-                      </div>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                        {bootstrap.casinoGames.map((game) => (
-                          <button
-                            key={game.id}
-                            type="button"
-                            onClick={() => openCasinoTable(game)}
-                            className="group relative h-32 rounded-xl overflow-hidden border border-[#f5cc2e]/25 text-left"
-                          >
-                            <SportArtwork
-                              sport={game.slug === 'rooster_knockout' ? 'fantasy' : 'casino'}
-                              title={game.title}
-                              className="w-full h-full"
-                            />
-                            <div className="absolute inset-0 p-3.5 flex flex-col justify-between">
-                              <div className="flex items-center justify-between">
-                                {game.freePlayEnabled ? (
-                                  <span className="px-2 py-0.5 rounded bg-emerald-500 text-[#09140d] text-[10px] font-extrabold uppercase">
-                                    FREE PLAY
-                                  </span>
-                                ) : (
-                                  <span />
-                                )}
-                                <span className="text-[10px] font-mono text-[#f5cc2e] bg-black/60 px-2 py-0.5 rounded">
-                                  Min {game.minBet}
-                                </span>
-                              </div>
-                              <div>
-                                <div className="text-[10px] text-[#e5dec2]">{game.subtitle}</div>
-                                <div className="font-display font-extrabold text-base text-white flex items-center justify-between">
-                                  <span>{game.title}</span>
-                                  <ChevronRight className="w-4 h-4 text-[#f5cc2e]" />
-                                </div>
+                            <div className="p-2.5 space-y-0.5">
+                              <div className="text-xs font-bold text-white truncate">{game.name}</div>
+                              <div className="text-[10px] text-[#c7bfa2] uppercase truncate">
+                                {game.category || game.type}
                               </div>
                             </div>
                           </button>
                         ))}
                       </div>
+                      {filteredBetnexGames.length > betnexVisibleCount && (
+                        <div className="flex justify-center">
+                          <button
+                            type="button"
+                            onClick={() => setBetnexVisibleCount((c) => c + 24)}
+                            className="px-5 py-2 rounded-lg bg-[#241f0c] hover:bg-[#332c11] border border-[#f5cc2e]/45 text-[#f5cc2e] text-xs font-bold"
+                          >
+                            Show More Games ({filteredBetnexGames.length - betnexVisibleCount} remaining)
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="rounded-xl bg-[#14120a] border border-white/10 p-6 text-center text-xs text-[#c7bfa2]">
+                      No casino games matched your selected category or search.
                     </div>
                   )}
                 </section>
               ) : (
                 <>
-                  {/* FANTASY SPORTS Section (Matching image_5bc8e1d5.png) */}
-                  <section className="space-y-2.5">
-                    <div>
-                      <h2 className="font-display italic font-extrabold text-lg sm:text-xl tracking-wide text-white uppercase">
-                        FANTASY SPORTS
-                      </h2>
-                      <div className="h-1 w-14 bg-[#f5cc2e] rounded-full mt-1" />
-                    </div>
-                    <div className="grid grid-cols-2 gap-3">
-                      <CasinoTileArtwork
-                        tile={{
-                          id: 'fantasy-11',
-                          title: 'MYFANTASY11',
-                          subtitle: 'Daily Fantasy Cricket',
-                          provider: 'FANTASY11',
-                          category: 'Dragon Tiger',
-                          providerBadge: 'FANTASY11',
-                          theme: 'fantasy11',
-                          backendSlug: 'teen_patti',
-                          options: [
-                            { label: 'Team A XI', odds: 1.95 },
-                            { label: 'Team B XI', odds: 1.95 },
-                          ],
-                          minBet: 100,
-                          maxBet: 100000,
-                        }}
-                        size="sm"
-                        onClick={() =>
-                          openCuratedCasinoTile({
-                            id: 'fantasy-11',
-                            title: 'MYFANTASY11',
-                            subtitle: 'Daily Fantasy Cricket',
-                            provider: 'FANTASY11',
-                            category: 'Dragon Tiger',
-                            theme: 'fantasy11',
-                            backendSlug: 'teen_patti',
-                            options: [
-                              { label: 'Team A XI', odds: 1.95 },
-                              { label: 'Team B XI', odds: 1.95 },
-                            ],
-                            minBet: 100,
-                            maxBet: 100000,
-                          })
-                        }
-                      />
-                      <CasinoTileArtwork
-                        tile={{
-                          id: 'fantasy-rooster',
-                          title: 'ROOSTER KNOCKOUT',
-                          subtitle: 'Fast Arena Duel',
-                          provider: 'FANTASY11',
-                          category: 'Dragon Tiger',
-                          providerBadge: 'LIVE',
-                          theme: 'rooster',
-                          backendSlug: 'rooster_knockout',
-                          options: [
-                            { label: 'Red Rooster', odds: 1.96 },
-                            { label: 'Gold Rooster', odds: 1.96 },
-                          ],
-                          minBet: 100,
-                          maxBet: 100000,
-                        }}
-                        size="sm"
-                        onClick={() =>
-                          openCuratedCasinoTile({
-                            id: 'fantasy-rooster',
-                            title: 'ROOSTER KNOCKOUT',
-                            subtitle: 'Fast Arena Duel',
-                            provider: 'FANTASY11',
-                            category: 'Dragon Tiger',
-                            theme: 'rooster',
-                            backendSlug: 'rooster_knockout',
-                            options: [
-                              { label: 'Red Rooster', odds: 1.96 },
-                              { label: 'Gold Rooster', odds: 1.96 },
-                            ],
-                            minBet: 100,
-                            maxBet: 100000,
-                          })
-                        }
-                      />
-                    </div>
-                  </section>
-
-                  {/* TRENDING GAMES Section (Matching image_e1dd8f70.png) */}
-                  <section className="space-y-2.5">
-                    <div>
-                      <h2 className="font-display italic font-extrabold text-lg sm:text-xl tracking-wide text-white uppercase">
-                        TRENDING GAMES
-                      </h2>
-                      <div className="h-1 w-14 bg-[#f5cc2e] rounded-full mt-1" />
-                    </div>
-                    <div className="grid grid-cols-3 gap-2.5 sm:gap-3.5">
-                      {TRENDING_CASINO_TILES.map((tile) => (
-                        <CasinoTileArtwork
-                          key={tile.id}
-                          tile={tile}
-                          size="sm"
-                          onClick={() => openCuratedCasinoTile(tile)}
-                        />
+                  {/* BETNEX Live Casino Category Preview Sections on Home */}
+                  {betnexConfigured && groupedBetnexCategories.length > 0 && (
+                    <div className="space-y-4">
+                      {groupedBetnexCategories.slice(0, 3).map((group) => (
+                        <section key={`home-${group.key}`} className="space-y-2.5">
+                          <div className="flex items-center justify-between">
+                            <div>
+                              <h2 className="font-display italic font-extrabold text-lg sm:text-xl tracking-wide text-white uppercase">
+                                {group.label}
+                              </h2>
+                              <div className="h-1 w-14 bg-[#f5cc2e] rounded-full mt-1" />
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setBetnexSelectedCategory(group.key);
+                                setActiveBottomTab('casino');
+                              }}
+                              className="text-xs font-bold text-[#f5cc2e] hover:underline"
+                            >
+                              View All →
+                            </button>
+                          </div>
+                          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                            {group.games.slice(0, 4).map((game) => (
+                              <button
+                                key={`home-${group.key}-${game.provider}-${game.id}`}
+                                type="button"
+                                disabled={betnexLaunching}
+                                onClick={() => void handleLaunchBetnexGame(game)}
+                                className="group rounded-xl overflow-hidden bg-[#1e1a0d] border border-white/15 hover:border-[#f5cc2e] text-left transition-all flex flex-col"
+                              >
+                                <div className="relative aspect-[4/3] w-full bg-[#100e07] overflow-hidden">
+                                  {game.img ? (
+                                    <img
+                                      src={game.img}
+                                      alt={game.name}
+                                      loading="lazy"
+                                      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                                    />
+                                  ) : (
+                                    <div className="w-full h-full flex items-center justify-center text-[#f5cc2e]/40">
+                                      <Dice5 className="w-8 h-8" />
+                                    </div>
+                                  )}
+                                  <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-black/75 text-[9px] font-bold text-[#f5cc2e] uppercase">
+                                    {game.providerName || game.provider}
+                                  </span>
+                                  <span className="absolute bottom-1.5 right-1.5 px-2.5 py-0.5 rounded bg-[#f5cc2e] text-[#14120a] text-[10px] font-extrabold opacity-95 group-hover:opacity-100">
+                                    PLAY NOW
+                                  </span>
+                                </div>
+                                <div className="p-2 space-y-0.5">
+                                  <div className="text-xs font-bold text-white truncate">{game.name}</div>
+                                  <div className="text-[10px] text-[#c7bfa2] uppercase truncate">
+                                    {game.category || game.type}
+                                  </div>
+                                </div>
+                              </button>
+                            ))}
+                          </div>
+                        </section>
                       ))}
                     </div>
-                  </section>
-
-                  {/* RECOMMENDED GAMES Section (Matching image_e1dd8f70.png) */}
-                  <section className="space-y-2.5">
-                    <div>
-                      <h2 className="font-display italic font-extrabold text-lg sm:text-xl tracking-wide text-white uppercase">
-                        RECOMMENDED GAMES
-                      </h2>
-                      <div className="h-1 w-14 bg-[#f5cc2e] rounded-full mt-1" />
-                    </div>
-                    <div className="grid grid-cols-3 gap-2.5 sm:gap-3.5">
-                      {RECOMMENDED_CASINO_TILES.map((tile) => (
-                        <CasinoTileArtwork
-                          key={tile.id}
-                          tile={tile}
-                          size="tall"
-                          onClick={() => openCuratedCasinoTile(tile)}
-                        />
-                      ))}
-                    </div>
-                  </section>
-
-                  {/* LIVE CASINO GAMES Section (Matching image_6489ec29.png) */}
-                  <section className="space-y-2.5">
-                    <div className="flex items-center justify-between">
-                      <div>
-                        <h2 className="font-display italic font-extrabold text-lg sm:text-xl tracking-wide text-white uppercase">
-                          LIVE CASINO GAMES
-                        </h2>
-                        <div className="h-1 w-14 bg-[#f5cc2e] rounded-full mt-1" />
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => setActiveBottomTab('casino')}
-                        className="text-xs font-bold text-[#f5cc2e] hover:underline"
-                      >
-                        View All →
-                      </button>
-                    </div>
-                    <div className="grid grid-cols-3 gap-2.5 sm:gap-3.5">
-                      {LIVE_PROVIDER_TILES.map((tile) => (
-                        <CasinoTileArtwork
-                          key={tile.id}
-                          tile={tile}
-                          size="sm"
-                          onClick={() => openCuratedCasinoTile(tile)}
-                        />
-                      ))}
-                    </div>
-                  </section>
+                  )}
 
                   {/* Support WhatsApp Banner + 100% Safe SSL Footer (Matching image_6489ec29.png) */}
                   <section className="space-y-4 pt-2">
@@ -5067,199 +4561,8 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
         </div>
       )}
 
-      {/* Interactive Free Demo & Real Chip Casino Game Modal */}
-      {activeCasinoGame && (
-        <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4">
-          <div className="w-full max-w-lg rounded-xl bg-[#1c190d] border border-[#f5cc2e]/40 overflow-hidden shadow-2xl">
-            <div className="bg-[#121008] px-5 py-3.5 border-b border-[#f5cc2e]/20 flex items-center justify-between">
-              <div>
-                <h3 className="font-display font-bold text-lg text-[#f5cc2e]">{activeCasinoGame.title}</h3>
-                <p className="text-[11px] text-[#c7bfa2]">{activeCasinoGame.subtitle}</p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setActiveCasinoGame(null)}
-                className="p-1.5 rounded-lg bg-white/10 text-white"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="p-5 space-y-4 max-h-[82vh] overflow-y-auto">
-              {/* Free Demo vs Real Chip Switch */}
-              <div className="flex items-center justify-between gap-2 p-1 rounded-lg bg-[#121008] border border-white/10 text-xs">
-                {activeCasinoGame.freePlayEnabled && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setCasinoPlayMode('FREE');
-                      setCasinoOutcome(null);
-                      setCasinoError('');
-                    }}
-                    className={`flex-1 py-2 rounded-md font-bold flex items-center justify-center gap-1.5 ${
-                      casinoPlayMode === 'FREE'
-                        ? 'bg-emerald-500 text-[#09140d]'
-                        : 'text-[#d6cfb4] hover:text-white'
-                    }`}
-                  >
-                    <Sparkles className="w-3.5 h-3.5" />
-                    Free Play ({demoChips.toLocaleString()})
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setCasinoPlayMode('REAL');
-                    setCasinoOutcome(null);
-                    setCasinoError('');
-                  }}
-                  className={`flex-1 py-2 rounded-md font-bold ${
-                    casinoPlayMode === 'REAL'
-                      ? 'bg-[#f5cc2e] text-[#14120a]'
-                      : 'text-[#d6cfb4] hover:text-white'
-                  }`}
-                >
-                  Real Chips ({clientAccount ? clientAccount.chips.toLocaleString() : 'Login'})
-                </button>
-              </div>
-
-              {/* Live Dealer Card Stage (Matching image_d61cf30a.png) */}
-              <LiveDealerStage
-                game={activeCasinoGame}
-                playing={casinoPlaying}
-                cards={casinoCards}
-                pick={casinoPick}
-                onSelectPick={(label) => setCasinoPick(label)}
-                winCount={casinoScore.wins}
-                lossCount={casinoScore.losses}
-              />
-
-              {activeCasinoGame.launchUrl && (
-                <div className="rounded-lg overflow-hidden border border-white/15 bg-black/40 p-2.5 flex items-center justify-between gap-2 text-xs">
-                  <span className="text-[#e5dec2]">External Provider Stream Ready</span>
-                  <a
-                    href={activeCasinoGame.launchUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="px-3 py-1 rounded bg-[#f5cc2e] text-[#14120a] font-bold shrink-0"
-                  >
-                    Launch Stream
-                  </a>
-                </div>
-              )}
-
-              {(casinoHistoryMap[activeCasinoGame.id] || []).length > 0 && (
-                <div className="flex items-center gap-1.5 overflow-x-auto py-1">
-                  <span className="text-[10px] text-[#c7bfa2] shrink-0">History:</span>
-                  {(casinoHistoryMap[activeCasinoGame.id] || []).map((resLabel, idx) => (
-                    <span
-                      key={`${resLabel}-${idx}`}
-                      className="px-2 py-0.5 rounded bg-black/50 border border-white/10 text-[#f5cc2e] text-[10px] font-bold shrink-0"
-                    >
-                      {resLabel}
-                    </span>
-                  ))}
-                </div>
-              )}
-
-              {/* Pick Winning Side */}
-              <div>
-                <div className="text-xs font-semibold text-[#d6cfb4] mb-2">Choose Your Side:</div>
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                  {activeCasinoGame.options.map((opt) => (
-                    <button
-                      key={opt.label}
-                      type="button"
-                      onClick={() => setCasinoPick(opt.label)}
-                      className={`p-3 rounded-lg border text-center transition-colors ${
-                        casinoPick === opt.label
-                          ? 'bg-[#72bbef] border-white text-[#111827]'
-                          : 'bg-[#2a240e] border-[#f5cc2e]/25 text-white hover:border-[#f5cc2e]'
-                      }`}
-                    >
-                      <div className="text-xs font-bold">{opt.label}</div>
-                      <div className="text-sm font-mono font-extrabold mt-0.5">{opt.odds.toFixed(2)}x</div>
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {/* Stake Input */}
-              <div className="flex items-center gap-2">
-                <div className="flex-1">
-                  <label className="block text-xs text-[#d6cfb4] mb-1">Bet Stake</label>
-                  <input
-                    type="number"
-                    min={activeCasinoGame.minBet}
-                    max={activeCasinoGame.maxBet}
-                    step={100}
-                    value={casinoStake}
-                    onChange={(e) => setCasinoStake(Number(e.target.value))}
-                    className="w-full px-3 py-2 rounded-lg bg-[#121008] border border-white/15 text-white font-mono text-sm tabular-nums"
-                  />
-                </div>
-                <div className="flex gap-1.5 pt-5">
-                  {[100, 500, 1000, 5000].map((v) => (
-                    <button
-                      key={v}
-                      type="button"
-                      onClick={() => setCasinoStake(v)}
-                      className="px-2.5 py-2 rounded bg-[#362f14] hover:bg-[#f5cc2e] hover:text-[#14120a] text-xs font-mono font-bold"
-                    >
-                      {v >= 1000 ? `${v / 1000}K` : v}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {casinoOutcome && (
-                <div
-                  className={`p-3.5 rounded-lg border text-xs space-y-1 ${
-                    casinoOutcome.won
-                      ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-100'
-                      : 'bg-rose-500/20 border-rose-500/40 text-rose-100'
-                  }`}
-                >
-                  <div className="font-bold text-sm">
-                    Winning Hand: {casinoOutcome.winningLabel}
-                  </div>
-                  <div className="font-mono font-bold tabular-nums">
-                    {casinoOutcome.won
-                      ? `YOU WON +${casinoOutcome.profit.toLocaleString()} ${
-                          casinoOutcome.mode === 'FREE' ? 'Practice Chips' : 'Real Chips (Credited to Your ID)'
-                        }`
-                      : `Round Lost (${casinoOutcome.profit.toLocaleString()})`}
-                  </div>
-                </div>
-              )}
-
-              {casinoError && (
-                <div className="p-2.5 rounded-lg bg-rose-500/20 border border-rose-500/40 text-xs text-rose-200">
-                  {casinoError}
-                </div>
-              )}
-
-              <button
-                type="button"
-                disabled={casinoPlaying}
-                onClick={handlePlayCasinoRound}
-                className="w-full py-3 rounded-lg bg-[#f5cc2e] text-[#14120a] font-extrabold text-sm hover:bg-[#ffd94a] transition-colors"
-              >
-                {casinoPlaying
-                  ? 'Dealing Cards...'
-                  : casinoPlayMode === 'FREE'
-                  ? `Play Free Round (${casinoStake.toLocaleString()} Practice)`
-                  : clientAccount
-                  ? `Bet Real Chips (${casinoStake.toLocaleString()})`
-                  : 'Login to Bet Real Chips'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Live Provider Embedded Game Modal (Amatic, PGSoft, Amusnet, Pragmatic) */}
-      {activeApilxSession && (
+      {/* Live Casino Embedded Game Modal (BETNEX) */}
+      {activeBetnexSession && (
         <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4">
           <div className="w-full max-w-5xl h-[88vh] rounded-2xl bg-[#14120a] border border-[#f5cc2e]/50 shadow-2xl overflow-hidden flex flex-col">
             <div className="px-4 py-3 bg-[#1c180c] border-b border-white/10 flex flex-wrap items-center justify-between gap-2">
@@ -5267,8 +4570,8 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                 <Dice5 className="w-4 h-4 text-[#f5cc2e]" />
                 <div>
                   <div className="font-display font-extrabold text-sm text-white uppercase">
-                    {activeApilxSession.providerName} ·{' '}
-                    {activeApilxSession.gameName || `Game #${activeApilxSession.gameID}`}
+                    {activeBetnexSession.providerName} ·{' '}
+                    {activeBetnexSession.gameName || `Game #${activeBetnexSession.gameID}`}
                   </div>
                   <div className="text-[11px] text-[#c7bfa2]">
                     Wallet Balance:{' '}
@@ -5280,7 +4583,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
               </div>
               <div className="flex items-center gap-2">
                 <a
-                  href={activeApilxSession.url}
+                  href={activeBetnexSession.url}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="px-3 py-1.5 rounded-lg bg-[#2a240e] hover:bg-[#3a3114] border border-[#f5cc2e]/40 text-[#f5cc2e] text-xs font-bold"
@@ -5290,7 +4593,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    setActiveApilxSession(null);
+                    setActiveBetnexSession(null);
                     void onRefreshClientData();
                   }}
                   className="px-3 py-1.5 rounded-lg bg-[#f5cc2e] hover:bg-[#ffd94a] text-[#14120a] text-xs font-extrabold"
@@ -5300,8 +4603,8 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
               </div>
             </div>
             <iframe
-              src={activeApilxSession.url}
-              title={`${activeApilxSession.providerName} Game ${activeApilxSession.gameID}`}
+              src={activeBetnexSession.url}
+              title={`${activeBetnexSession.providerName} Game ${activeBetnexSession.gameID}`}
               allow="fullscreen; autoplay"
               className="w-full flex-1 bg-black border-0"
             />
@@ -5309,15 +4612,15 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
         </div>
       )}
 
-      {/* Floating Mini Games & 24/7 Customer Support Corner Widgets */}
+      {/* Floating Live Casino & 24/7 Customer Support Corner Widgets */}
       <button
         type="button"
         onClick={() => setActiveBottomTab('casino')}
         className="fixed left-3 bottom-16 lg:bottom-5 z-30 w-12 h-12 rounded-full bg-gradient-to-br from-[#312e81] to-[#0f172a] border-2 border-[#38bdf8] text-white shadow-xl flex flex-col items-center justify-center hover:scale-105 transition-transform"
-        title="Mini Games & Casino"
+        title="Live Casino"
       >
         <Dice5 className="w-5 h-5 text-[#f5cc2e]" />
-        <span className="text-[8px] font-black leading-none uppercase">MINI</span>
+        <span className="text-[8px] font-black leading-none uppercase">CASINO</span>
       </button>
 
       {supportBubbleOpen && (

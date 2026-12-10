@@ -329,7 +329,9 @@ export interface BetnexCatalogGame {
   name: string;
   img: string;
   type: string;
+  category?: string;
   provider: string;
+  providerName?: string;
   status?: number;
 }
 
