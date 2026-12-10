@@ -44,6 +44,11 @@ function detectPortalFromLocation(): PortalRoute {
     if (
       host.startsWith('client.') ||
       host.startsWith('play.') ||
+      path === '/c' ||
+      path.startsWith('/c/') ||
+      path === '/play' ||
+      path.startsWith('/play/') ||
+      path === '/join' ||
       path.startsWith('/client') ||
       path.startsWith('/signup') ||
       window.location.hash === '#client' ||
@@ -67,6 +72,8 @@ function detectPortalFromLocation(): PortalRoute {
   if (
     host.startsWith('master.') ||
     host.startsWith('admin.') ||
+    path === '/m' ||
+    path.startsWith('/m/') ||
     path.startsWith('/master') ||
     path.startsWith('/admin') ||
     queryPortal === 'master'
@@ -85,7 +92,14 @@ function detectInitialSignupFlag(): boolean {
   if (typeof window === 'undefined') return false;
   const path = window.location.pathname.toLowerCase();
   const params = new URLSearchParams(window.location.search);
-  return path.startsWith('/client/signup') || path.startsWith('/signup') || params.get('signup') === '1';
+  return (
+    path.startsWith('/client/signup') ||
+    path.startsWith('/c/signup') ||
+    path.startsWith('/play/signup') ||
+    path === '/join' ||
+    path.startsWith('/signup') ||
+    params.get('signup') === '1'
+  );
 }
 
 export default function App() {

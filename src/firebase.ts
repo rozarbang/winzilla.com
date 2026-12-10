@@ -290,6 +290,15 @@ function buildSubcollectionItems(
         myPL: numVal(acc.myPL, 0),
         settlementBalance: numVal(acc.settlementBalance, 0),
         bonusRedeemed: typeof acc.bonusRedeemed === 'number' ? numVal(acc.bonusRedeemed) : undefined,
+        bonusLocked: typeof acc.bonusLocked === 'number' ? numVal(acc.bonusLocked) : undefined,
+        bonusWagerRequired:
+          typeof acc.bonusWagerRequired === 'number' ? numVal(acc.bonusWagerRequired) : undefined,
+        bonusWagerProgress:
+          typeof acc.bonusWagerProgress === 'number' ? numVal(acc.bonusWagerProgress) : undefined,
+        activeBonusCode: acc.activeBonusCode ? clipStr(acc.activeBonusCode, 32) : undefined,
+        claimedBonusCodes: Array.isArray(acc.claimedBonusCodes)
+          ? acc.claimedBonusCodes.slice(0, 50).map((c: unknown) => clipStr(c, 32))
+          : undefined,
         affComm: typeof acc.affComm === 'number' ? numVal(acc.affComm) : undefined,
         commissionPct: numVal(acc.commissionPct, 0),
         partnershipPct: numVal(acc.partnershipPct, 0),

@@ -16,19 +16,18 @@ import QRCode from 'qrcode';
 import { createServer as createViteServer } from 'vite';
 import type {
   AccountPublic,
-  ApilxCatalogGame,
-  ApilxIntegrationStatus,
-  ApilxProviderId,
   BetnexCatalogGame,
   BetnexIntegrationStatus,
   BetnexProviderItem,
   BetRecord,
+  BonusConfig,
   BranchTrendSeriesMeta,
   BucketStatus,
   CasinoGameItem,
   ClientWithdrawBankAccount,
   DailyBranchPLEntry,
   DepositWithdrawRequest,
+  DomainConfig,
   FancyLine,
   GameApiConfigPublic,
   LedgerEntry,
@@ -37,6 +36,7 @@ import type {
   PaymentAccountDetails,
   PLTrends30d,
   SettlementRecord,
+  ShortLinkItem,
   SportKey,
   UserHistoryEntry,
   UserRole,
@@ -144,6 +144,8 @@ interface WinzillDatabase {
   supportPhone?: string;
   supportWhatsapp?: string;
   apkDownloadUrl?: string;
+  bonusConfig?: BonusConfig;
+  domainConfig?: DomainConfig;
   accounts: StoredAccount[];
   gameApis: StoredGameApiConfig[];
   casinoGames: CasinoGameItem[];
@@ -251,6 +253,245 @@ function sanitizeWhatsappOrPhoneLink(raw: unknown, fallbackPhone?: string): { ok
     return { ok: true, value: `https://wa.me/${digits}` };
   }
   return sanitizeSafeLink(trimmed, false);
+}
+
+const RESERVED_SHORT_SLUGS = new Set([
+  'api',
+  'assets',
+  'src',
+  'client',
+  'master',
+  'sdm',
+  'dashboard',
+  'dasbord',
+  'admin',
+  'signup',
+  'c',
+  'm',
+  'play',
+  'join',
+  'go',
+]);
+
+function normalizeDomainUrl(
+  raw: unknown,
+  allowPath = false
+): { ok: true; value: string } | { ok: false; error: string } {
+  const trimmed = String(raw ?? '').trim();
+  if (!trimmed) return { ok: true, value: '' };
+  if (trimmed.length > 320) {
+    return { ok: false, error: 'Domain URL is too long (max 320 characters).' };
+  }
+  const withScheme = /^https?:\/\//i.test(trimmed)
+    ? trimmed
+    : trimmed.startsWith('//')
+      ? ''
+      : `https://${trimmed}`;
+  if (!withScheme) {
+    return { ok: false, error: 'Enter a valid http:// or https:// domain URL.' };
+  }
+  try {
+    const parsed = new URL(withScheme);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return { ok: false, error: 'Only http:// or https:// URLs are allowed.' };
+    }
+    if (parsed.username || parsed.password) {
+      return { ok: false, error: 'Embedded credentials in URLs are not allowed.' };
+    }
+    const hostname = parsed.hostname.toLowerCase();
+    if (!hostname || (!hostname.includes('.') && hostname !== 'localhost')) {
+      return { ok: false, error: 'Enter a valid domain name (example: play.yourdomain.com).' };
+    }
+    if (!allowPath) {
+      return { ok: true, value: parsed.origin };
+    }
+    const cleanPath = parsed.pathname.replace(/\/+$/, '');
+    if (cleanPath.startsWith('//')) {
+      return { ok: false, error: 'Invalid URL path.' };
+    }
+    return { ok: true, value: `${parsed.origin}${cleanPath}` };
+  } catch {
+    return { ok: false, error: 'Invalid domain URL format.' };
+  }
+}
+
+function normalizeShortSlug(raw: unknown): { ok: true; value: string } | { ok: false; error: string } {
+  const cleaned = String(raw ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/^\/+|\/+$/g, '')
+    .replace(/^go\//, '');
+  if (!/^[a-z0-9_-]{1,32}$/.test(cleaned)) {
+    return {
+      ok: false,
+      error: 'Short slug must be 1-32 lowercase letters, numbers, hyphens, or underscores.',
+    };
+  }
+  if (RESERVED_SHORT_SLUGS.has(cleaned)) {
+    return { ok: false, error: `"${cleaned}" is a reserved route name. Choose another slug.` };
+  }
+  return { ok: true, value: cleaned };
+}
+
+function sanitizeShortLinkTarget(
+  targetType: unknown,
+  rawTarget: unknown
+): { ok: true; targetType: 'INTERNAL' | 'URL'; target: string } | { ok: false; error: string } {
+  const mode: 'INTERNAL' | 'URL' = targetType === 'URL' ? 'URL' : 'INTERNAL';
+  const trimmed = String(rawTarget ?? '').trim();
+  if (!trimmed) {
+    return { ok: false, error: 'Short link target destination is required.' };
+  }
+  if (mode === 'INTERNAL') {
+    if (!/^\/(?!\/)[a-zA-Z0-9/_?=&%-]{0,180}$/.test(trimmed)) {
+      return {
+        ok: false,
+        error: 'Internal route must start with / (example: /c, /c/signup, or /m).',
+      };
+    }
+    return { ok: true, targetType: 'INTERNAL', target: trimmed };
+  }
+  const safe = sanitizeSafeLink(trimmed, false);
+  if (!safe.ok) return { ok: false, error: safe.error };
+  if (!safe.value) return { ok: false, error: 'Enter a valid https:// destination URL.' };
+  return { ok: true, targetType: 'URL', target: safe.value };
+}
+
+function createDefaultDomainConfig(): DomainConfig {
+  const now = new Date().toISOString();
+  return {
+    primaryClientUrl: '',
+    primaryMasterUrl: '',
+    backupDomains: [],
+    activeDomainNote: '',
+    shortLinks: [
+      {
+        id: 'sl-play',
+        slug: 'play',
+        label: 'Client Exchange',
+        targetType: 'INTERNAL',
+        target: '/c',
+        enabled: true,
+        clicks: 0,
+        createdAt: now,
+      },
+      {
+        id: 'sl-join',
+        slug: 'join',
+        label: 'Player Signup',
+        targetType: 'INTERNAL',
+        target: '/c/signup',
+        enabled: true,
+        clicks: 0,
+        createdAt: now,
+      },
+      {
+        id: 'sl-master',
+        slug: 'boss',
+        label: 'Master / Admin Portal',
+        targetType: 'INTERNAL',
+        target: '/m',
+        enabled: true,
+        clicks: 0,
+        createdAt: now,
+      },
+    ],
+    updatedAt: now,
+  };
+}
+
+function sanitizeDomainConfigInput(
+  raw: unknown,
+  fallback: DomainConfig
+): { ok: true; value: DomainConfig } | { ok: false; error: string } {
+  const body = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const clientRes =
+    body.primaryClientUrl !== undefined
+      ? normalizeDomainUrl(body.primaryClientUrl, false)
+      : ({ ok: true, value: fallback.primaryClientUrl } as const);
+  if (!clientRes.ok) return { ok: false, error: `Primary Client URL: ${clientRes.error}` };
+
+  const masterRes =
+    body.primaryMasterUrl !== undefined
+      ? normalizeDomainUrl(body.primaryMasterUrl, true)
+      : ({ ok: true, value: fallback.primaryMasterUrl } as const);
+  if (!masterRes.ok) return { ok: false, error: `Primary Master URL: ${masterRes.error}` };
+
+  const rawBackups = Array.isArray(body.backupDomains) ? body.backupDomains : fallback.backupDomains;
+  const backupDomains: string[] = [];
+  const seenBackups = new Set<string>();
+  for (const item of rawBackups.slice(0, 25)) {
+    const str = String(item ?? '').trim();
+    if (!str) continue;
+    const parsed = normalizeDomainUrl(str, false);
+    if (!parsed.ok) {
+      return { ok: false, error: `Backup Domain "${str}": ${parsed.error}` };
+    }
+    if (parsed.value && !seenBackups.has(parsed.value)) {
+      seenBackups.add(parsed.value);
+      backupDomains.push(parsed.value);
+    }
+  }
+
+  const activeDomainNote = String(
+    body.activeDomainNote !== undefined ? body.activeDomainNote : fallback.activeDomainNote || ''
+  )
+    .trim()
+    .slice(0, 160);
+
+  const existingById = new Map(fallback.shortLinks.map((s) => [s.id, s]));
+  const existingBySlug = new Map(fallback.shortLinks.map((s) => [s.slug, s]));
+  const rawLinks = Array.isArray(body.shortLinks) ? body.shortLinks : fallback.shortLinks;
+  const shortLinks: ShortLinkItem[] = [];
+  const seenSlugs = new Set<string>();
+
+  for (let idx = 0; idx < Math.min(rawLinks.length, 50); idx++) {
+    const rawItem = (rawLinks[idx] && typeof rawLinks[idx] === 'object' ? rawLinks[idx] : {}) as Record<
+      string,
+      unknown
+    >;
+    const slugRes = normalizeShortSlug(rawItem.slug);
+    if (!slugRes.ok) return { ok: false, error: slugRes.error };
+    if (seenSlugs.has(slugRes.value)) {
+      return { ok: false, error: `Duplicate short link slug "/go/${slugRes.value}".` };
+    }
+    const targetRes = sanitizeShortLinkTarget(rawItem.targetType, rawItem.target);
+    if (!targetRes.ok) {
+      return { ok: false, error: `Short link /go/${slugRes.value}: ${targetRes.error}` };
+    }
+    const id = String(rawItem.id || `sl-${Date.now()}-${idx}`).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
+    const prevItem = existingById.get(id) || existingBySlug.get(slugRes.value);
+    const label = String(rawItem.label ?? slugRes.value).trim().slice(0, 64) || slugRes.value;
+    shortLinks.push({
+      id: id || `sl-${Date.now()}-${idx}`,
+      slug: slugRes.value,
+      label,
+      targetType: targetRes.targetType,
+      target: targetRes.target,
+      enabled: rawItem.enabled !== false,
+      clicks:
+        typeof rawItem.clicks === 'number' && Number.isFinite(rawItem.clicks)
+          ? Math.max(prevItem?.clicks ?? 0, Math.floor(rawItem.clicks))
+          : prevItem?.clicks ?? 0,
+      createdAt:
+        typeof rawItem.createdAt === 'string' && rawItem.createdAt
+          ? rawItem.createdAt
+          : prevItem?.createdAt || new Date().toISOString(),
+    });
+    seenSlugs.add(slugRes.value);
+  }
+
+  return {
+    ok: true,
+    value: {
+      primaryClientUrl: clientRes.value,
+      primaryMasterUrl: masterRes.value,
+      backupDomains,
+      activeDomainNote,
+      shortLinks,
+      updatedAt: new Date().toISOString(),
+    },
+  };
 }
 
 function requirePasswordChangeComplete(acc: StoredAccount, res: Response): boolean {
@@ -644,6 +885,22 @@ function createDefaultCasinoGames(): CasinoGameItem[] {
   ];
 }
 
+function createDefaultBonusConfig(): BonusConfig {
+  return {
+    enabled: true,
+    title: 'Welcome Joining Bonus',
+    subtitle: 'Apply bonus code & complete 3x real-money wagering to unlock bonus for play or withdrawal.',
+    bonusCode: 'WIN500',
+    bonusMode: 'PERCENT_DEPOSIT',
+    bonusPercent: 100,
+    fixedAmount: 500,
+    maxBonusAmount: 15000,
+    minDeposit: 500,
+    wagerMultiplier: 3,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
 function createSeedDatabase(): WinzillDatabase {
   const now = new Date().toISOString();
   const sdmId = 'acc-sdm-root';
@@ -657,6 +914,8 @@ function createSeedDatabase(): WinzillDatabase {
     supportPhone: '',
     supportWhatsapp: 'https://wa.me/919999999999',
     apkDownloadUrl: '',
+    bonusConfig: createDefaultBonusConfig(),
+    domainConfig: createDefaultDomainConfig(),
     accounts: [
       {
         id: sdmId,
@@ -909,6 +1168,20 @@ function normalizeLoadedDb(parsed: Partial<WinzillDatabase>): {
     supportPhone: typeof parsed.supportPhone === 'string' ? parsed.supportPhone : '',
     supportWhatsapp: typeof parsed.supportWhatsapp === 'string' ? parsed.supportWhatsapp : seed.supportWhatsapp,
     apkDownloadUrl: typeof parsed.apkDownloadUrl === 'string' ? parsed.apkDownloadUrl : '',
+    bonusConfig: parsed.bonusConfig
+      ? {
+          ...createDefaultBonusConfig(),
+          ...parsed.bonusConfig,
+          bonusCode: String(parsed.bonusConfig.bonusCode || 'WIN500').trim().toUpperCase(),
+          wagerMultiplier: Math.max(1, Number(parsed.bonusConfig.wagerMultiplier) || 3),
+        }
+      : createDefaultBonusConfig(),
+    domainConfig: (() => {
+      const def = createDefaultDomainConfig();
+      if (!parsed.domainConfig) return def;
+      const res = sanitizeDomainConfigInput(parsed.domainConfig, def);
+      return res.ok ? res.value : def;
+    })(),
     accounts,
     gameApis: mergedGameApis,
     casinoGames: mergedCasinoGames,
@@ -1100,6 +1373,19 @@ function resolvePrimaryDashboard(acc: StoredAccount): StoredAccount {
   return acc;
 }
 
+function resolvePrimarySdm(acc: StoredAccount): StoredAccount {
+  if (acc.role === 'SDM' && acc.isMultiLogin && acc.multiLoginParentId) {
+    const rootSdm = db.accounts.find(
+      (a) => a.id === acc.multiLoginParentId && a.role === 'SDM' && !a.isMultiLogin
+    );
+    if (rootSdm) return rootSdm;
+  }
+  if (acc.role === 'SDM' && acc.isMultiLogin) {
+    return db.accounts.find((a) => a.role === 'SDM' && !a.isMultiLogin) || acc;
+  }
+  return acc;
+}
+
 function resolveClientPoolAccount(caller: StoredAccount, fallbackParent: StoredAccount): StoredAccount {
   if (caller.role === 'DASHBOARD') {
     return resolvePrimaryDashboard(caller);
@@ -1225,6 +1511,11 @@ function toPublicAccount(acc: StoredAccount): AccountPublic {
     clientCount: clientStats.clientCount,
     depositCount: acc.role === 'CLIENT' ? computeClientDepositCount(acc.id) : 0,
     bonusRedeemed: rest.bonusRedeemed ?? 0,
+    bonusLocked: rest.bonusLocked ?? 0,
+    bonusWagerRequired: rest.bonusWagerRequired ?? 0,
+    bonusWagerProgress: rest.bonusWagerProgress ?? 0,
+    activeBonusCode: rest.activeBonusCode,
+    claimedBonusCodes: Array.isArray(rest.claimedBonusCodes) ? rest.claimedBonusCodes : [],
     affComm: rest.affComm ?? 0,
     twoFactorEnabled: Boolean(twoFactorSecret),
     sessionExpiryMinutes: rest.sessionExpiryMinutes,
@@ -1336,6 +1627,54 @@ function applyUplinePLFlow(clientAccount: StoredAccount, clientNetDelta: number)
         pnl: houseDelta,
       });
     }
+  }
+}
+
+// Tracks real-money wagering against any active locked bonus and auto-unlocks into usable/withdrawable chips once target (e.g. 3x) is met
+function trackRealMoneyWagerAndUnlockBonus(
+  acc: StoredAccount,
+  realMoneyWager: number,
+  sourceLabel: string
+): void {
+  const locked = Math.round((acc.bonusLocked ?? 0) * 100) / 100;
+  const required = Math.round((acc.bonusWagerRequired ?? 0) * 100) / 100;
+  if (locked <= 0 || !Number.isFinite(realMoneyWager) || realMoneyWager <= 0) {
+    return;
+  }
+  const nextProgress = Math.round(((acc.bonusWagerProgress ?? 0) + realMoneyWager) * 100) / 100;
+  acc.bonusWagerProgress = nextProgress;
+
+  if (required <= 0 || nextProgress >= required) {
+    const codeLabel = acc.activeBonusCode || 'BONUS';
+    const now = new Date().toISOString();
+    acc.chips = Math.round((acc.chips + locked) * 100) / 100;
+    acc.bonusRedeemed = Math.round(((acc.bonusRedeemed ?? 0) + locked) * 100) / 100;
+    acc.bonusLocked = 0;
+    acc.bonusWagerRequired = 0;
+    acc.bonusWagerProgress = 0;
+    acc.activeBonusCode = undefined;
+
+    db.ledger.unshift({
+      id: `led-${Date.now()}-${crypto.randomBytes(2).toString('hex')}-bonunlock`,
+      accountId: acc.id,
+      username: acc.username,
+      type: 'BONUS_UNLOCKED',
+      credit: locked,
+      debit: 0,
+      balanceAfter: acc.chips,
+      remark: `${codeLabel} Unlocked (+${locked.toLocaleString()} credited to playable & withdrawable balance via ${sourceLabel})`,
+      counterparty: 'WINZILLA_BONUS',
+      createdAt: now,
+    });
+    db.history.unshift({
+      id: `hist-${Date.now()}`,
+      accountId: acc.id,
+      username: acc.username,
+      action: 'BONUS_UNLOCKED',
+      detail: `${acc.username} completed wagering (${nextProgress.toLocaleString()}/${required.toLocaleString()}) and unlocked ${locked.toLocaleString()} bonus`,
+      ip: 'system',
+      createdAt: now,
+    });
   }
 }
 
@@ -1774,6 +2113,8 @@ async function startServer(): Promise<void> {
       supportPhone: db.supportPhone || '',
       supportWhatsapp: db.supportWhatsapp || '',
       apkDownloadUrl: db.apkDownloadUrl || '',
+      bonusConfig: db.bonusConfig || createDefaultBonusConfig(),
+      domainConfig: db.domainConfig || createDefaultDomainConfig(),
       sports: db.gameApis.map((g) => ({
         sport: g.sport,
         label: g.label,
@@ -2367,6 +2708,7 @@ async function startServer(): Promise<void> {
       branchPaymentDetails: activePaymentAccounts[0] || null,
       branchPaymentAccounts: activePaymentAccounts,
       supportContact,
+      bonusConfig: db.bonusConfig || createDefaultBonusConfig(),
     });
   });
 
@@ -2643,6 +2985,7 @@ async function startServer(): Promise<void> {
 
     acc.chips = Math.round((acc.chips - liability) * 100) / 100;
     acc.exposure = Math.round((acc.exposure + liability) * 100) / 100;
+    trackRealMoneyWagerAndUnlockBonus(acc, stake, `Sports Bet (${match.title})`);
 
     const bet: BetRecord = {
       id: `bet-${Date.now()}`,
@@ -2897,6 +3240,7 @@ async function startServer(): Promise<void> {
         sessionExpiresAt: req.auth?.exp,
         newsTicker: db.newsTicker,
         siteSupport,
+        domainConfig: db.domainConfig || createDefaultDomainConfig(),
         accounts: [],
         gameApis: [],
         casinoGames: [],
@@ -2963,6 +3307,8 @@ async function startServer(): Promise<void> {
       sessionExpiresAt: req.auth?.exp,
       newsTicker: db.newsTicker,
       siteSupport,
+      bonusConfig: db.bonusConfig || createDefaultBonusConfig(),
+      domainConfig: db.domainConfig || createDefaultDomainConfig(),
       accounts: visibleAccounts,
       gameApis: db.gameApis.map(toPublicGameApi),
       casinoGames: db.casinoGames,
@@ -2988,8 +3334,10 @@ async function startServer(): Promise<void> {
       return;
     }
     const sdm = db.accounts.find((a) => a.id === req.auth?.sub);
-    if (!sdm) {
-      res.status(404).json({ error: 'Admin account not found.' });
+    if (!sdm || sdm.isMultiLogin) {
+      res.status(403).json({
+        error: 'Only Primary Main Admin (SDM) can mint unlimited chips.',
+      });
       return;
     }
     const amount = Number(req.body?.amount);
@@ -3041,9 +3389,9 @@ async function startServer(): Promise<void> {
       return;
     }
     if (!requirePasswordChangeComplete(caller, res)) return;
-    if (caller.role !== 'DASHBOARD' && caller.role !== 'SDM') {
+    if (caller.role !== 'DASHBOARD') {
       res.status(403).json({
-        error: 'Masters cannot process Deposit or Withdraw requests. Use the connected Dashboard desk.',
+        error: 'Main Admin & Masters have view-only monitoring access. Deposit & Withdraw approvals happen inside the connected Dashboard Desk.',
       });
       return;
     }
@@ -3052,12 +3400,9 @@ async function startServer(): Promise<void> {
       res.status(400).json({ error: 'Pending deposit/withdraw request not found.' });
       return;
     }
-    const ownerAccount = caller.role === 'DASHBOARD' ? resolveEffectiveOwnerAccount(caller) : caller;
-    const visibleIds =
-      caller.role === 'SDM'
-        ? new Set(db.accounts.map((a) => a.id))
-        : getDescendantIds(ownerAccount.id);
-    if (!visibleIds.has(dwReq.userId) && !visibleIds.has(dwReq.branchId) && caller.role !== 'SDM') {
+    const ownerAccount = resolveEffectiveOwnerAccount(caller);
+    const visibleIds = getDescendantIds(ownerAccount.id);
+    if (!visibleIds.has(dwReq.userId) && !visibleIds.has(dwReq.branchId)) {
       res.status(403).json({ error: 'Request is outside your connected Master hierarchy.' });
       return;
     }
@@ -3186,12 +3531,12 @@ async function startServer(): Promise<void> {
   // Dashboard UTR Form: Instant Approved Deposit against Verified UTR (uses connected Master pool)
   app.post('/api/admin/dw-requests/manual-utr', requireAuth, requireAdminRole, (req: AuthedRequest, res) => {
     const caller = db.accounts.find((a) => a.id === req.auth?.sub);
-    if (!caller || (caller.role !== 'DASHBOARD' && caller.role !== 'SDM')) {
-      res.status(403).json({ error: 'Only Dashboard Desk or Admin (SDM) can submit UTR deposits.' });
+    if (!caller || caller.role !== 'DASHBOARD') {
+      res.status(403).json({ error: 'Only the connected Dashboard Desk can submit UTR deposits.' });
       return;
     }
-    const ownerAccount = caller.role === 'DASHBOARD' ? resolveEffectiveOwnerAccount(caller) : caller;
-    const visibleIds = caller.role === 'SDM' ? new Set(db.accounts.map((a) => a.id)) : getDescendantIds(ownerAccount.id);
+    const ownerAccount = resolveEffectiveOwnerAccount(caller);
+    const visibleIds = getDescendantIds(ownerAccount.id);
 
     const targetInput = String(req.body?.clientId || req.body?.username || '').trim();
     const client = db.accounts.find(
@@ -3199,7 +3544,7 @@ async function startServer(): Promise<void> {
         a.role === 'CLIENT' &&
         (a.id === targetInput || a.username.toLowerCase() === targetInput.toLowerCase())
     );
-    if (!client || (!visibleIds.has(client.id) && caller.role !== 'SDM')) {
+    if (!client || !visibleIds.has(client.id)) {
       res.status(404).json({ error: 'Client not found under your connected Master.' });
       return;
     }
@@ -3297,12 +3642,12 @@ async function startServer(): Promise<void> {
   // Dashboard Manual / Cash Withdraw (credits returned chips back into connected Master pool)
   app.post('/api/admin/dw-requests/manual-withdraw', requireAuth, requireAdminRole, (req: AuthedRequest, res) => {
     const caller = db.accounts.find((a) => a.id === req.auth?.sub);
-    if (!caller || (caller.role !== 'DASHBOARD' && caller.role !== 'SDM')) {
-      res.status(403).json({ error: 'Only Dashboard Desk or Admin (SDM) can process manual withdrawals.' });
+    if (!caller || caller.role !== 'DASHBOARD') {
+      res.status(403).json({ error: 'Only the connected Dashboard Desk can process manual withdrawals.' });
       return;
     }
-    const ownerAccount = caller.role === 'DASHBOARD' ? resolveEffectiveOwnerAccount(caller) : caller;
-    const visibleIds = caller.role === 'SDM' ? new Set(db.accounts.map((a) => a.id)) : getDescendantIds(ownerAccount.id);
+    const ownerAccount = resolveEffectiveOwnerAccount(caller);
+    const visibleIds = getDescendantIds(ownerAccount.id);
 
     const targetInput = String(req.body?.clientId || req.body?.username || '').trim();
     const client = db.accounts.find(
@@ -3310,7 +3655,7 @@ async function startServer(): Promise<void> {
         a.role === 'CLIENT' &&
         (a.id === targetInput || a.username.toLowerCase() === targetInput.toLowerCase())
     );
-    if (!client || (!visibleIds.has(client.id) && caller.role !== 'SDM')) {
+    if (!client || !visibleIds.has(client.id)) {
       res.status(404).json({ error: 'Client not found under your connected Master.' });
       return;
     }
@@ -3400,8 +3745,8 @@ async function startServer(): Promise<void> {
   // Remove Pending Deposit UTR (moves to Removed UTR List)
   app.post('/api/admin/dw-requests/:id/remove-utr', requireAuth, requireAdminRole, (req: AuthedRequest, res) => {
     const caller = db.accounts.find((a) => a.id === req.auth?.sub);
-    if (!caller || (caller.role !== 'DASHBOARD' && caller.role !== 'SDM')) {
-      res.status(403).json({ error: 'Only Dashboard Desk or Admin (SDM) can remove UTR entries.' });
+    if (!caller || caller.role !== 'DASHBOARD') {
+      res.status(403).json({ error: 'Only the connected Dashboard Desk can remove UTR entries.' });
       return;
     }
     const dwReq = db.dwRequests.find((r) => r.id === req.params.id && r.type === 'DEPOSIT' && r.status === 'PENDING');
@@ -3409,9 +3754,9 @@ async function startServer(): Promise<void> {
       res.status(404).json({ error: 'Pending deposit UTR entry not found.' });
       return;
     }
-    const ownerAccount = caller.role === 'DASHBOARD' ? resolveEffectiveOwnerAccount(caller) : caller;
-    const visibleIds = caller.role === 'SDM' ? new Set(db.accounts.map((a) => a.id)) : getDescendantIds(ownerAccount.id);
-    if (!visibleIds.has(dwReq.userId) && !visibleIds.has(dwReq.branchId) && caller.role !== 'SDM') {
+    const ownerAccount = resolveEffectiveOwnerAccount(caller);
+    const visibleIds = getDescendantIds(ownerAccount.id);
+    if (!visibleIds.has(dwReq.userId) && !visibleIds.has(dwReq.branchId)) {
       res.status(403).json({ error: 'UTR entry is outside your connected Master hierarchy.' });
       return;
     }
@@ -3704,6 +4049,256 @@ async function startServer(): Promise<void> {
     res.json({ newsTicker: db.newsTicker });
   });
 
+  // Main Admin (SDM ONLY): Live Bonus Campaign Config (Saves & publishes live immediately)
+  app.get('/api/admin/bonus-config', requireAuth, requireAdminRole, (req: AuthedRequest, res) => {
+    if (req.auth?.role !== 'SDM') {
+      res.status(403).json({ error: 'Only Main Admin (SDM) can manage live bonus campaigns.' });
+      return;
+    }
+    res.json({ bonusConfig: db.bonusConfig || createDefaultBonusConfig() });
+  });
+
+  app.put('/api/admin/bonus-config', requireAuth, requireAdminRole, (req: AuthedRequest, res) => {
+    if (req.auth?.role !== 'SDM') {
+      res.status(403).json({ error: 'Only Main Admin (SDM) can update live bonus campaigns.' });
+      return;
+    }
+    const caller = db.accounts.find((a) => a.id === req.auth?.sub);
+    const prev = db.bonusConfig || createDefaultBonusConfig();
+    const enabled = typeof req.body?.enabled === 'boolean' ? req.body.enabled : prev.enabled;
+    const title = String(req.body?.title ?? prev.title).trim().slice(0, 80);
+    const subtitle = String(req.body?.subtitle ?? prev.subtitle).trim().slice(0, 220);
+    const bonusCode = String(req.body?.bonusCode ?? prev.bonusCode)
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z0-9_-]/g, '')
+      .slice(0, 24);
+    const bonusMode: 'PERCENT_DEPOSIT' | 'FIXED' =
+      req.body?.bonusMode === 'FIXED' ? 'FIXED' : 'PERCENT_DEPOSIT';
+    const bonusPercent = Number(req.body?.bonusPercent ?? prev.bonusPercent);
+    const fixedAmount = Number(req.body?.fixedAmount ?? prev.fixedAmount);
+    const maxBonusAmount = Number(req.body?.maxBonusAmount ?? prev.maxBonusAmount);
+    const minDeposit = Number(req.body?.minDeposit ?? prev.minDeposit);
+    const wagerMultiplier = Number(req.body?.wagerMultiplier ?? prev.wagerMultiplier ?? 3);
+
+    if (!title) {
+      res.status(400).json({ error: 'Bonus title is required.' });
+      return;
+    }
+    if (bonusCode.length < 3) {
+      res.status(400).json({ error: 'Bonus code must be at least 3 alphanumeric characters.' });
+      return;
+    }
+    if (bonusMode === 'PERCENT_DEPOSIT' && (!Number.isFinite(bonusPercent) || bonusPercent <= 0 || bonusPercent > 1000)) {
+      res.status(400).json({ error: 'Bonus percentage must be between 1 and 1000.' });
+      return;
+    }
+    if (bonusMode === 'FIXED' && (!Number.isFinite(fixedAmount) || fixedAmount <= 0 || fixedAmount > 10_000_000)) {
+      res.status(400).json({ error: 'Fixed bonus amount must be positive.' });
+      return;
+    }
+    if (!Number.isFinite(maxBonusAmount) || maxBonusAmount < 0 || !Number.isFinite(minDeposit) || minDeposit < 0) {
+      res.status(400).json({ error: 'Max bonus cap and minimum deposit must be zero or positive.' });
+      return;
+    }
+    if (!Number.isFinite(wagerMultiplier) || wagerMultiplier < 1 || wagerMultiplier > 50) {
+      res.status(400).json({ error: 'Wagering multiplier must be between 1x and 50x.' });
+      return;
+    }
+
+    const updated: BonusConfig = {
+      enabled,
+      title,
+      subtitle:
+        subtitle ||
+        `Apply ${bonusCode} and wager ${wagerMultiplier}x from real money first to unlock bonus for play or withdrawal.`,
+      bonusCode,
+      bonusMode,
+      bonusPercent: Math.round(bonusPercent * 100) / 100,
+      fixedAmount: Math.round(fixedAmount * 100) / 100,
+      maxBonusAmount: Math.round(maxBonusAmount * 100) / 100,
+      minDeposit: Math.round(minDeposit * 100) / 100,
+      wagerMultiplier: Math.round(wagerMultiplier * 100) / 100,
+      updatedAt: new Date().toISOString(),
+    };
+    db.bonusConfig = updated;
+    if (caller) {
+      db.history.unshift({
+        id: `hist-${Date.now()}`,
+        accountId: caller.id,
+        username: caller.username,
+        action: 'BONUS_CONFIG_UPDATED',
+        detail: `Live bonus ${updated.bonusCode} (${updated.bonusMode === 'FIXED' ? `Flat ${updated.fixedAmount}` : `${updated.bonusPercent}%`}, ${updated.wagerMultiplier}x wager, ${updated.enabled ? 'LIVE' : 'PAUSED'})`,
+        ip: req.ip || '127.0.0.1',
+        createdAt: updated.updatedAt!,
+      });
+    }
+    saveDatabase();
+    res.json({ ok: true, bonusConfig: updated });
+  });
+
+  // Main Admin (SDM ONLY): Live Domain, Backup Mirrors & Short Link Manager
+  app.get('/api/admin/domain-config', requireAuth, requireAdminRole, (req: AuthedRequest, res) => {
+    if (req.auth?.role !== 'SDM') {
+      res.status(403).json({ error: 'Only Main Admin (SDM) can view domain & short link config.' });
+      return;
+    }
+    res.json({ domainConfig: db.domainConfig || createDefaultDomainConfig() });
+  });
+
+  app.put('/api/admin/domain-config', requireAuth, requireAdminRole, (req: AuthedRequest, res) => {
+    if (req.auth?.role !== 'SDM') {
+      res.status(403).json({ error: 'Only Main Admin (SDM) can update domain & short link config.' });
+      return;
+    }
+    const caller = db.accounts.find((a) => a.id === req.auth?.sub);
+    if (!caller) {
+      res.status(404).json({ error: 'Caller account not found.' });
+      return;
+    }
+    if (!requirePasswordChangeComplete(caller, res)) return;
+
+    const prev = db.domainConfig || createDefaultDomainConfig();
+    const parsed = sanitizeDomainConfigInput(req.body, prev);
+    if (!parsed.ok) {
+      res.status(400).json({ error: parsed.error });
+      return;
+    }
+
+    db.domainConfig = parsed.value;
+    db.history.unshift({
+      id: `hist-${Date.now()}`,
+      accountId: caller.id,
+      username: caller.username,
+      action: 'DOMAIN_CONFIG_UPDATED',
+      detail: `Updated live domain settings (Client: ${parsed.value.primaryClientUrl || 'Auto'}, Mirrors: ${parsed.value.backupDomains.length}, Short Links: ${parsed.value.shortLinks.length})`,
+      ip: req.ip || '127.0.0.1',
+      createdAt: parsed.value.updatedAt || new Date().toISOString(),
+    });
+    saveDatabase();
+    res.json({ ok: true, domainConfig: parsed.value });
+  });
+
+  // Client Bonus Code Claim (Locks Bonus with 3x Real-Money Wagering Requirement)
+  app.post('/api/client/bonus/claim', requireAuth, (req: AuthedRequest, res) => {
+    const acc = db.accounts.find((a) => a.id === req.auth?.sub);
+    if (!acc || acc.role !== 'CLIENT') {
+      res.status(403).json({ error: 'Only Player / Client IDs can claim bonus codes.' });
+      return;
+    }
+    if (!requirePasswordChangeComplete(acc, res)) return;
+    if (acc.username.toLowerCase() === 'demouser') {
+      res.status(400).json({ error: 'Bonus codes are only valid on real Player IDs, not Demo User.' });
+      return;
+    }
+
+    const cfg = db.bonusConfig || createDefaultBonusConfig();
+    if (!cfg.enabled) {
+      res.status(400).json({ error: 'Bonus campaign is currently paused by Admin.' });
+      return;
+    }
+
+    const submittedCode = String(req.body?.code || '').trim().toUpperCase();
+    if (!submittedCode) {
+      res.status(400).json({ error: 'Please enter a valid Bonus Code.' });
+      return;
+    }
+    if (submittedCode !== cfg.bonusCode.toUpperCase()) {
+      res.status(400).json({ error: `Invalid bonus code "${submittedCode}". Current live code: ${cfg.bonusCode}` });
+      return;
+    }
+    if ((acc.bonusLocked ?? 0) > 0) {
+      const remaining = Math.max(0, Math.round(((acc.bonusWagerRequired ?? 0) - (acc.bonusWagerProgress ?? 0)) * 100) / 100);
+      res.status(400).json({
+        error: `You already have a locked bonus (${(acc.bonusLocked ?? 0).toLocaleString()}). Complete ${remaining.toLocaleString()} more real-money bets to unlock it first.`,
+      });
+      return;
+    }
+    const prevClaimed = Array.isArray(acc.claimedBonusCodes) ? acc.claimedBonusCodes : [];
+    if (prevClaimed.includes(cfg.bonusCode.toUpperCase())) {
+      res.status(400).json({ error: `Bonus code ${cfg.bonusCode} has already been claimed on your ID.` });
+      return;
+    }
+
+    const approvedDeposits = db.dwRequests
+      .filter((r) => r.userId === acc.id && r.type === 'DEPOSIT' && r.status === 'APPROVED')
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+    const latestDepositAmount = approvedDeposits[0]?.amount ?? 0;
+    const qualifyingRealBase = Math.max(latestDepositAmount, acc.chips);
+
+    if (cfg.minDeposit > 0 && qualifyingRealBase < cfg.minDeposit) {
+      res.status(400).json({
+        error: `Minimum deposit / real balance of ${cfg.minDeposit.toLocaleString()} is required before claiming ${cfg.bonusCode}.`,
+      });
+      return;
+    }
+
+    let bonusAmount = 0;
+    if (cfg.bonusMode === 'FIXED') {
+      bonusAmount = cfg.fixedAmount;
+    } else {
+      const base = latestDepositAmount > 0 ? latestDepositAmount : acc.chips;
+      if (base <= 0) {
+        res.status(400).json({
+          error: `Please make an approved deposit first so ${cfg.bonusPercent}% bonus can be calculated on your real deposit.`,
+        });
+        return;
+      }
+      bonusAmount = Math.round(base * (cfg.bonusPercent / 100) * 100) / 100;
+    }
+    if (cfg.maxBonusAmount > 0) {
+      bonusAmount = Math.min(bonusAmount, cfg.maxBonusAmount);
+    }
+    bonusAmount = Math.round(bonusAmount * 100) / 100;
+    if (bonusAmount <= 0) {
+      res.status(400).json({ error: 'Computed bonus amount is zero.' });
+      return;
+    }
+
+    const multiplier = Math.max(1, cfg.wagerMultiplier || 3);
+    const wagerRequired = Math.round(bonusAmount * multiplier * 100) / 100;
+    const now = new Date().toISOString();
+
+    acc.bonusLocked = bonusAmount;
+    acc.bonusWagerRequired = wagerRequired;
+    acc.bonusWagerProgress = 0;
+    acc.activeBonusCode = cfg.bonusCode.toUpperCase();
+    acc.claimedBonusCodes = [...prevClaimed, cfg.bonusCode.toUpperCase()];
+
+    db.ledger.unshift({
+      id: `led-${Date.now()}-bonclaim`,
+      accountId: acc.id,
+      username: acc.username,
+      type: 'BONUS_CLAIMED',
+      credit: 0,
+      debit: 0,
+      balanceAfter: acc.chips,
+      remark: `Bonus Code ${cfg.bonusCode} applied (+${bonusAmount.toLocaleString()} locked · Wager ${wagerRequired.toLocaleString()} [${multiplier}x] from real money first to unlock)`,
+      counterparty: 'WINZILLA_BONUS',
+      createdAt: now,
+    });
+    db.history.unshift({
+      id: `hist-${Date.now()}`,
+      accountId: acc.id,
+      username: acc.username,
+      action: 'BONUS_CLAIMED',
+      detail: `${acc.username} claimed ${cfg.bonusCode} (${bonusAmount.toLocaleString()} locked, ${multiplier}x wager = ${wagerRequired.toLocaleString()})`,
+      ip: req.ip || '127.0.0.1',
+      createdAt: now,
+    });
+    saveDatabase();
+
+    res.json({
+      ok: true,
+      bonusAmount,
+      wagerMultiplier: multiplier,
+      wagerRequired,
+      message: `${cfg.bonusCode} applied! ${bonusAmount.toLocaleString()} bonus locked — place ${wagerRequired.toLocaleString()} (${multiplier}x) in bets using your real money first to unlock it for betting or withdrawal.`,
+      account: toPublicAccount(acc),
+      ledger: db.ledger.filter((l) => l.accountId === acc.id),
+    });
+  });
+
   // Create SDM / Master / Dashboard (SDM ONLY) · Manual Client / Multi-Login (Dashboard)
   app.post('/api/admin/accounts', requireAuth, requireAdminRole, (req: AuthedRequest, res) => {
     const caller = db.accounts.find((a) => a.id === req.auth?.sub);
@@ -3753,14 +4348,41 @@ async function startServer(): Promise<void> {
     const referralCode = String(req.body?.referralCode || '').trim().slice(0, 40);
     const role = requestedRole;
 
-    let parent: StoredAccount = caller;
-    let parentId: string | null = caller.id;
+    const primaryCaller = caller.role === 'SDM' ? resolvePrimarySdm(caller) : caller;
+    let parent: StoredAccount = primaryCaller;
+    let parentId: string | null = primaryCaller.id;
     let isMultiLogin = false;
     let multiLoginParentId: string | undefined;
     let ownerMasterId: string | undefined;
 
     if (role === 'SDM') {
-      parentId = null;
+      if (caller.role !== 'SDM') {
+        res.status(403).json({ error: 'Only Super Duper Master can create Main Admin or SDM Multi-Login accounts.' });
+        return;
+      }
+      if (caller.isMultiLogin) {
+        res.status(403).json({
+          error: 'Main Admin Multi-Login staff cannot create Super Duper Master or Multi-Login accounts.',
+        });
+        return;
+      }
+      if (wantsMultiLogin) {
+        const rootSdm = requestedMultiParentId
+          ? db.accounts.find(
+              (a) => a.id === requestedMultiParentId && a.role === 'SDM' && !a.isMultiLogin
+            )
+          : caller;
+        if (!rootSdm) {
+          res.status(404).json({ error: 'Primary Main Admin account not found for Multi-Login.' });
+          return;
+        }
+        parent = rootSdm;
+        parentId = rootSdm.id;
+        isMultiLogin = true;
+        multiLoginParentId = rootSdm.id;
+      } else {
+        parentId = null;
+      }
     } else if (role === 'DASHBOARD') {
       if (caller.role === 'DASHBOARD') {
         parent = caller;
@@ -3781,7 +4403,8 @@ async function startServer(): Promise<void> {
         ownerMasterId = resolveEffectiveOwnerAccount(dashRoot).id;
       } else {
         // SDM creating a Primary Dashboard connected to a Master
-        const chosenMasterId = String(req.body?.ownerMasterId || req.body?.parentId || caller.id);
+        const rawChosenMasterId = String(req.body?.ownerMasterId || req.body?.parentId || primaryCaller.id);
+        const chosenMasterId = rawChosenMasterId === caller.id ? primaryCaller.id : rawChosenMasterId;
         const foundMaster = db.accounts.find((a) => a.id === chosenMasterId && a.role !== 'CLIENT' && a.role !== 'DASHBOARD');
         if (!foundMaster) {
           res.status(400).json({ error: 'Dashboard desk must connect to a valid Master or SDM account.' });
@@ -3796,22 +4419,23 @@ async function startServer(): Promise<void> {
       parent = ownerMaster;
       parentId = ownerMaster.id;
     } else {
-      parentId = String(req.body?.parentId || caller.id);
+      const rawParentId = String(req.body?.parentId || primaryCaller.id);
+      parentId = rawParentId === caller.id ? primaryCaller.id : rawParentId;
       const foundParent = db.accounts.find((a) => a.id === parentId);
       if (!foundParent || foundParent.role === 'CLIENT' || foundParent.role === 'DASHBOARD') {
         res.status(400).json({ error: 'Invalid parent account selected.' });
         return;
       }
-      parent = foundParent;
+      parent = foundParent.role === 'SDM' && foundParent.isMultiLogin ? resolvePrimarySdm(foundParent) : foundParent;
     }
 
     const branchName = String(
-      role === 'CLIENT' || role === 'DASHBOARD'
+      role === 'CLIENT' || role === 'DASHBOARD' || (role === 'SDM' && isMultiLogin)
         ? parent.branchName
         : req.body?.branchName || (role === 'SDM' ? `Head Office · ${displayName}` : displayName)
     ).trim();
     const branchCode = String(
-      role === 'CLIENT' || role === 'DASHBOARD'
+      role === 'CLIENT' || role === 'DASHBOARD' || (role === 'SDM' && isMultiLogin)
         ? parent.branchCode
         : req.body?.branchCode || `${role}-${Date.now().toString().slice(-4)}`
     )
@@ -3823,9 +4447,13 @@ async function startServer(): Promise<void> {
         : req.body?.bucketStatus === 'OPEN'
         ? 'OPEN'
         : 'CLOSED';
-    const initialChips = role === 'DASHBOARD' ? 0 : Number(req.body?.chips || 0);
-    const creditLimit = role === 'DASHBOARD' ? 0 : Number(req.body?.creditLimit || initialChips);
-    const commissionPct = role === 'CLIENT' || role === 'DASHBOARD' ? 0 : Number(req.body?.commissionPct || 0);
+    const initialChips =
+      role === 'DASHBOARD' || (role === 'SDM' && isMultiLogin) ? 0 : Number(req.body?.chips || 0);
+    const creditLimit =
+      role === 'DASHBOARD' || (role === 'SDM' && isMultiLogin)
+        ? 0
+        : Number(req.body?.creditLimit || initialChips);
+    const commissionPct = role === 'CLIENT' || role === 'DASHBOARD' || (role === 'SDM' && isMultiLogin) ? 0 : Number(req.body?.commissionPct || 0);
     const partnershipPct =
       role === 'CLIENT' || role === 'DASHBOARD' ? 0 : role === 'SDM' ? 100 : Number(req.body?.partnershipPct || 0);
     const enabledSports = Array.isArray(req.body?.enabledSports)
@@ -3909,14 +4537,14 @@ async function startServer(): Promise<void> {
       ...(role === 'CLIENT' ? { signupType: 'MANUAL' as const } : {}),
       ...(phone ? { phone } : {}),
       ...(referralCode ? { notes: `Referral: ${referralCode}` } : {}),
-      ...(role === 'DASHBOARD'
+      ...((role === 'DASHBOARD' || (role === 'SDM' && isMultiLogin))
         ? {
             isMultiLogin,
             ...(multiLoginParentId ? { multiLoginParentId } : {}),
-            ...(ownerMasterId ? { ownerMasterId } : {}),
+            ...(role === 'DASHBOARD' && ownerMasterId ? { ownerMasterId } : {}),
           }
         : {}),
-      parentId: role === 'SDM' ? null : parent.id,
+      parentId: role === 'SDM' ? (isMultiLogin ? parent.id : null) : parent.id,
       branchName,
       branchCode,
       bucketStatus,
@@ -4027,7 +4655,9 @@ async function startServer(): Promise<void> {
       accountId: caller.id,
       username: caller.username,
       action: 'CREATE_ACCOUNT',
-      detail: `${caller.username} created ${role}${isMultiLogin ? ' (Multi-Login)' : ''} ${newAcc.username} (${branchName})${
+      detail: `${caller.username} created ${
+        role === 'SDM' && isMultiLogin ? 'Main Admin Multi-Login' : `${role}${isMultiLogin ? ' (Multi-Login)' : ''}`
+      } ${newAcc.username} (${branchName})${
         linkedDashboard ? ` + connected Dashboard ${linkedDashboard.username}` : ''
       }`,
       ip: req.ip || '127.0.0.1',
@@ -4099,7 +4729,7 @@ async function startServer(): Promise<void> {
       res.status(404).json({ error: 'Caller not found.' });
       return;
     }
-    if (caller.isMultiLogin) {
+    if (caller.role === 'DASHBOARD' && caller.isMultiLogin) {
       res.status(403).json({ error: 'Dashboard Multi-Login operator cannot modify account statuses.' });
       return;
     }
@@ -4112,6 +4742,10 @@ async function startServer(): Promise<void> {
     const target = db.accounts.find((a) => a.id === req.params.id);
     if (!target || !visibleIds.has(target.id) || target.id === caller.id) {
       res.status(404).json({ error: 'Downline account not found.' });
+      return;
+    }
+    if (target.role === 'SDM' && (!target.isMultiLogin || caller.isMultiLogin || caller.role !== 'SDM')) {
+      res.status(403).json({ error: 'Only Primary Main Admin can manage Main Admin Multi-Login status.' });
       return;
     }
     if (
@@ -4434,6 +5068,10 @@ async function startServer(): Promise<void> {
       res.status(404).json({ error: 'Account not found.' });
       return;
     }
+    if (target.role === 'SDM' && caller.isMultiLogin) {
+      res.status(403).json({ error: 'Only Primary Main Admin can manage Main Admin session settings.' });
+      return;
+    }
     if (req.body?.sessionExpiryMinutes === null || req.body?.sessionExpiryMinutes === '') {
       delete target.sessionExpiryMinutes;
     } else if (req.body?.sessionExpiryMinutes !== undefined) {
@@ -4464,8 +5102,8 @@ async function startServer(): Promise<void> {
   // Super Duper Master ONLY: Global Session Expiry Policy & Force-Expire All Non-SDM Sessions
   app.post('/api/admin/sdm/session-policy', requireAuth, requireAdminRole, (req: AuthedRequest, res) => {
     const caller = db.accounts.find((a) => a.id === req.auth?.sub);
-    if (!caller || caller.role !== 'SDM') {
-      res.status(403).json({ error: 'Only Super Duper Master (SDM) can configure global session policy.' });
+    if (!caller || caller.role !== 'SDM' || caller.isMultiLogin) {
+      res.status(403).json({ error: 'Only Primary Main Admin (SDM) can configure global session policy.' });
       return;
     }
     if (req.body?.defaultSessionExpiryMinutes !== undefined) {
@@ -4501,8 +5139,8 @@ async function startServer(): Promise<void> {
   // Super Duper Master ONLY: Generate & Store Hashed SDM Recovery Key (for Forgot Password recovery)
   app.post('/api/admin/sdm/recovery-key', requireAuth, requireAdminRole, (req: AuthedRequest, res) => {
     const caller = db.accounts.find((a) => a.id === req.auth?.sub);
-    if (!caller || caller.role !== 'SDM') {
-      res.status(403).json({ error: 'Only Super Duper Master (SDM) can generate the SDM Recovery Key.' });
+    if (!caller || caller.role !== 'SDM' || caller.isMultiLogin) {
+      res.status(403).json({ error: 'Only Primary Main Admin (SDM) can generate the SDM Recovery Key.' });
       return;
     }
     const currentPassword = String(req.body?.currentPassword || '');
@@ -4529,8 +5167,8 @@ async function startServer(): Promise<void> {
   // Super Duper Master ONLY: Export full server DB backup JSON (preserves all users & hashes across updates)
   app.get('/api/admin/sdm/export-db', requireAuth, requireAdminRole, (req: AuthedRequest, res) => {
     const caller = db.accounts.find((a) => a.id === req.auth?.sub);
-    if (!caller || caller.role !== 'SDM') {
-      res.status(403).json({ error: 'Only Super Duper Master (SDM) can download full database backup.' });
+    if (!caller || caller.role !== 'SDM' || caller.isMultiLogin) {
+      res.status(403).json({ error: 'Only Primary Main Admin (SDM) can download full database backup.' });
       return;
     }
     res.setHeader('Content-Type', 'application/json');
@@ -4544,8 +5182,8 @@ async function startServer(): Promise<void> {
   // Super Duper Master ONLY: Restore or Merge full server DB backup JSON after updates
   app.post('/api/admin/sdm/import-db', requireAuth, requireAdminRole, (req: AuthedRequest, res) => {
     const caller = db.accounts.find((a) => a.id === req.auth?.sub);
-    if (!caller || caller.role !== 'SDM') {
-      res.status(403).json({ error: 'Only Super Duper Master (SDM) can restore database backup.' });
+    if (!caller || caller.role !== 'SDM' || caller.isMultiLogin) {
+      res.status(403).json({ error: 'Only Primary Main Admin (SDM) can restore database backup.' });
       return;
     }
     const mode = req.body?.mode === 'replace' ? 'replace' : 'merge';
@@ -4669,7 +5307,7 @@ async function startServer(): Promise<void> {
       return;
     }
     if (!requirePasswordChangeComplete(caller, res)) return;
-    if (caller.isMultiLogin) {
+    if (caller.role === 'DASHBOARD' && caller.isMultiLogin) {
       res.status(403).json({ error: 'Dashboard Multi-Login operator cannot reset other user passwords.' });
       return;
     }
@@ -4692,8 +5330,8 @@ async function startServer(): Promise<void> {
       res.status(403).json({ error: 'Dashboard desk can only reset passwords for its Multi-Login staff or connected Clients.' });
       return;
     }
-    if (caller.role !== 'SDM' && target.role === 'SDM') {
-      res.status(403).json({ error: 'Permission denied.' });
+    if (target.role === 'SDM' && (caller.role !== 'SDM' || caller.isMultiLogin || !target.isMultiLogin)) {
+      res.status(403).json({ error: 'Only Primary Main Admin can reset Main Admin Multi-Login passwords.' });
       return;
     }
     if (req.body?.callerPassword !== undefined) {
@@ -4734,7 +5372,7 @@ async function startServer(): Promise<void> {
       return;
     }
     if (caller.isMultiLogin) {
-      res.status(403).json({ error: 'Dashboard Multi-Login operator cannot delete accounts.' });
+      res.status(403).json({ error: 'Multi-Login operator cannot delete accounts.' });
       return;
     }
     const target = db.accounts.find((a) => a.id === req.params.id);
@@ -4742,8 +5380,8 @@ async function startServer(): Promise<void> {
       res.status(404).json({ error: 'Account not found.' });
       return;
     }
-    if (target.role === 'SDM' || target.id === caller.id) {
-      res.status(403).json({ error: 'Root Admin and current logged-in account cannot be deleted.' });
+    if ((target.role === 'SDM' && !target.isMultiLogin) || target.id === caller.id) {
+      res.status(403).json({ error: 'Primary Main Admin and current logged-in account cannot be deleted.' });
       return;
     }
     const visibleIds = caller.role === 'SDM' ? new Set(db.accounts.map((a) => a.id)) : getDescendantIds(caller.id);
@@ -4837,6 +5475,10 @@ async function startServer(): Promise<void> {
       res.status(404).json({ error: 'Downline account not found.' });
       return;
     }
+    if (target.role === 'SDM') {
+      res.status(400).json({ error: 'Cannot transfer chips to or from Main Admin (SDM) accounts.' });
+      return;
+    }
     if (target.role === 'DASHBOARD') {
       if (target.isMultiLogin) {
         res.status(400).json({ error: 'Add or withdraw points on the Primary Dashboard desk, not Multi-Login staff.' });
@@ -4884,6 +5526,8 @@ async function startServer(): Promise<void> {
         ? resolveClientPoolAccount(caller, targetParent || caller)
         : caller.role === 'SDM' && targetParent && targetParent.role !== 'SDM'
         ? targetParent
+        : caller.role === 'SDM'
+        ? resolvePrimarySdm(caller)
         : caller;
 
     if (action === 'DEPOSIT') {
@@ -6193,7 +6837,11 @@ async function startServer(): Promise<void> {
         .slice(0, 8) || 'en';
     const originHeader = String(req.headers.origin || '').trim();
     const hostHeader = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
-    const fallbackHome = originHeader || (hostHeader ? `https://${hostHeader}/client` : 'https://winzilla-book.com/client');
+    const configuredClientBase = db.domainConfig?.primaryClientUrl?.replace(/\/+$/, '');
+    const fallbackHome =
+      originHeader ||
+      (configuredClientBase ? `${configuredClientBase}/c` : '') ||
+      (hostHeader ? `https://${hostHeader}/c` : 'https://winzilla-book.com/c');
     const homeUrl = String(req.body?.homeUrl || fallbackHome).trim();
 
     const plainPayload: Record<string, unknown> = {
@@ -6419,6 +7067,9 @@ async function startServer(): Promise<void> {
         acc.settlementBalance = Math.round((acc.settlementBalance + netDelta) * 100) / 100;
         applyUplinePLFlow(acc, netDelta);
       }
+      if (betAmount > 0) {
+        trackRealMoneyWagerAndUnlockBonus(acc, betAmount, `Live Casino (${roundRec.game_name || gameUid})`);
+      }
 
       const betId = `betnex-${normUsername}-${gameUid}-${gameRound}`;
       const existingBet = db.bets.find((b) => b.id === betId);
@@ -6497,6 +7148,79 @@ async function startServer(): Promise<void> {
     }
   });
 
+  // Dynamic Short Link Redirector (/go/:slug)
+  app.get('/go/:slug', (req: Request, res: Response) => {
+    const slug = String(req.params.slug || '')
+      .trim()
+      .toLowerCase();
+    const cfg = db.domainConfig || createDefaultDomainConfig();
+    const match = cfg.shortLinks.find((item) => item.enabled && item.slug.toLowerCase() === slug);
+    if (!match) {
+      res
+        .status(404)
+        .type('html')
+        .send(
+          '<!doctype html><html><body style="font-family:system-ui;background:#0e1015;color:#f8fafc;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0"><div style="text-align:center;padding:24px"><h2 style="margin:0 0 8px">Short link not found or paused</h2><p style="opacity:.75;font-size:14px">Please ask your admin for the latest active link.</p></div></body></html>'
+        );
+      return;
+    }
+
+    let destination = '';
+    if (match.targetType === 'INTERNAL') {
+      if (!/^\/(?!\/)[a-zA-Z0-9/_?=&%-]*$/.test(match.target)) {
+        res.status(400).send('Invalid link destination.');
+        return;
+      }
+      const reqHost = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+        .split(',')[0]
+        .trim()
+        .toLowerCase();
+      const isMasterTarget =
+        match.target.startsWith('/m') ||
+        match.target.startsWith('/master') ||
+        match.target.startsWith('/admin') ||
+        match.target.startsWith('/sdm');
+
+      if (!isMasterTarget && cfg.primaryClientUrl) {
+        try {
+          const parsedClient = new URL(cfg.primaryClientUrl);
+          if (parsedClient.host.toLowerCase() !== reqHost) {
+            destination = `${parsedClient.origin}${match.target}`;
+          }
+        } catch {
+          // Ignore malformed configured origin and fall back to relative target
+        }
+      } else if (isMasterTarget && cfg.primaryMasterUrl) {
+        try {
+          const parsedMaster = new URL(cfg.primaryMasterUrl);
+          if (parsedMaster.host.toLowerCase() !== reqHost) {
+            destination = cfg.primaryMasterUrl;
+          }
+        } catch {
+          // Ignore malformed configured origin and fall back to relative target
+        }
+      }
+      if (!destination) {
+        destination = match.target;
+      }
+    } else {
+      const checked = sanitizeSafeLink(match.target, false);
+      if (!checked.ok || !checked.value) {
+        res.status(400).send('Invalid external link destination.');
+        return;
+      }
+      destination = checked.value;
+    }
+
+    match.clicks = (match.clicks || 0) + 1;
+    try {
+      saveDatabase();
+    } catch {
+      // Non-fatal if stats persistence temporarily fails during redirect
+    }
+    res.redirect(302, destination);
+  });
+
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
       server: {
@@ -6535,8 +7259,20 @@ async function startServer(): Promise<void> {
         if (process.env.SITE_MODE === 'master') return 'master';
         if (isSubdomainClient) return 'client';
         if (isSubdomainMaster) return 'master';
-        if (req.path.startsWith('/client') || req.path.startsWith('/signup')) return 'client';
         if (
+          req.path === '/c' ||
+          req.path.startsWith('/c/') ||
+          req.path === '/play' ||
+          req.path.startsWith('/play/') ||
+          req.path === '/join' ||
+          req.path.startsWith('/client') ||
+          req.path.startsWith('/signup')
+        ) {
+          return 'client';
+        }
+        if (
+          req.path === '/m' ||
+          req.path.startsWith('/m/') ||
           req.path.startsWith('/sdm') ||
           req.path.startsWith('/master') ||
           req.path.startsWith('/dashboard') ||
@@ -6548,11 +7284,15 @@ async function startServer(): Promise<void> {
         return 'default';
       };
 
+      app.use('/m', masterStatic);
       app.use('/sdm', masterStatic);
       app.use('/master', masterStatic);
       app.use('/dashboard', masterStatic);
       app.use('/dasbord', masterStatic);
       app.use('/admin', masterStatic);
+      app.use('/c', clientStatic);
+      app.use('/play', clientStatic);
+      app.use('/join', clientStatic);
       app.use('/client', clientStatic);
       app.use((req, res, next) => {
         const target = resolveSiteTarget(req);

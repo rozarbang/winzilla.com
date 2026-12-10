@@ -66,6 +66,11 @@ export interface AccountPublic {
   myPL: number;
   settlementBalance: number;
   bonusRedeemed?: number;
+  bonusLocked?: number;
+  bonusWagerRequired?: number;
+  bonusWagerProgress?: number;
+  activeBonusCode?: string;
+  claimedBonusCodes?: string[];
   affComm?: number;
   commissionPct: number;
   partnershipPct: number;
@@ -162,7 +167,16 @@ export interface LedgerEntry {
   id: string;
   accountId: string;
   username: string;
-  type: 'DEPOSIT' | 'WITHDRAW' | 'SETTLEMENT' | 'BET_PLACED' | 'BET_SETTLED' | 'COMMISSION' | 'MINT';
+  type:
+    | 'DEPOSIT'
+    | 'WITHDRAW'
+    | 'SETTLEMENT'
+    | 'BET_PLACED'
+    | 'BET_SETTLED'
+    | 'COMMISSION'
+    | 'MINT'
+    | 'BONUS_CLAIMED'
+    | 'BONUS_UNLOCKED';
   credit: number;
   debit: number;
   balanceAfter: number;
@@ -242,12 +256,48 @@ export interface CasinoGameItem {
   options: { label: string; odds: number }[];
 }
 
+export interface BonusConfig {
+  enabled: boolean;
+  title: string;
+  subtitle: string;
+  bonusCode: string;
+  bonusMode: 'PERCENT_DEPOSIT' | 'FIXED';
+  bonusPercent: number;
+  fixedAmount: number;
+  maxBonusAmount: number;
+  minDeposit: number;
+  wagerMultiplier: number;
+  updatedAt?: string;
+}
+
+export interface ShortLinkItem {
+  id: string;
+  slug: string;
+  label: string;
+  targetType: 'INTERNAL' | 'URL';
+  target: string;
+  enabled: boolean;
+  clicks?: number;
+  createdAt: string;
+}
+
+export interface DomainConfig {
+  primaryClientUrl: string;
+  primaryMasterUrl: string;
+  backupDomains: string[];
+  activeDomainNote?: string;
+  shortLinks: ShortLinkItem[];
+  updatedAt?: string;
+}
+
 export interface ClientExchangeBootstrap {
   siteName: string;
   newsTicker: string;
   supportPhone?: string;
   supportWhatsapp?: string;
   apkDownloadUrl?: string;
+  bonusConfig?: BonusConfig;
+  domainConfig?: DomainConfig;
   sports: {
     sport: SportKey;
     label: string;

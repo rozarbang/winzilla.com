@@ -8,6 +8,7 @@ import {
   ChevronRight,
   CircleDot,
   Compass,
+  Copy,
   Crown,
   Dice5,
   Download,
@@ -167,7 +168,12 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
   const [authDisplayName, setAuthDisplayName] = useState('');
   const [authPassword, setAuthPassword] = useState('');
   const [authShowPassword, setAuthShowPassword] = useState(false);
-  const [authBranchCode, setAuthBranchCode] = useState('');
+  const [authBranchCode, setAuthBranchCode] = useState(() => {
+    if (typeof window === 'undefined') return '';
+    const params = new URLSearchParams(window.location.search);
+    return (params.get('ref') || params.get('code') || '').trim().toUpperCase().slice(0, 32);
+  });
+  const [copiedAffiliateUrl, setCopiedAffiliateUrl] = useState(false);
   const [authCountryCode, setAuthCountryCode] = useState('+91');
   const [authPhone, setAuthPhone] = useState('');
   const [authOtpChannel, setAuthOtpChannel] = useState<'WHATSAPP' | 'SMS'>('WHATSAPP');
@@ -512,6 +518,69 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
   const [buttonValuesMsg, setButtonValuesMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [couponInput, setCouponInput] = useState('');
   const [couponStatus, setCouponStatus] = useState<string | null>(null);
+  const [couponError, setCouponError] = useState<string | null>(null);
+  const [couponBusy, setCouponBusy] = useState(false);
+
+  const liveBonusConfig = useMemo(
+    () =>
+      bootstrap.bonusConfig || {
+        enabled: true,
+        bonusCode: 'WIN500',
+        bonusMode: 'PERCENT_DEPOSIT' as const,
+        bonusPercent: 500,
+        fixedAmount: 1000,
+        maxBonusAmount: 25000,
+        minDeposit: 500,
+        wagerMultiplier: 3,
+        title: '500% Welcome Deposit Bonus',
+        subtitle:
+          'Apply bonus code & complete 3x bets from real money first to unlock bonus for betting or withdrawal.',
+      },
+    [bootstrap.bonusConfig]
+  );
+
+  const handleClaimBonusCode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setCouponStatus(null);
+    setCouponError(null);
+    const code = couponInput.trim().toUpperCase();
+    if (!code) {
+      setCouponError(`Please enter a bonus code (Live code: ${liveBonusConfig.bonusCode}).`);
+      return;
+    }
+    if (!clientAccount || !authToken) {
+      setCouponError('Please Login or Sign Up with a Player ID first to apply a bonus code.');
+      return;
+    }
+    setCouponBusy(true);
+    try {
+      const res = await fetch('/api/client/bonus/claim', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({ code }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setCouponError(data.error || 'Unable to apply bonus code.');
+        return;
+      }
+      setCouponStatus(
+        data.message ||
+          `Bonus ${code} applied! Complete ${liveBonusConfig.wagerMultiplier}x bets from real money first to unlock.`
+      );
+      if (data.account && onClientAccountPatched) {
+        onClientAccountPatched(data.account);
+      }
+      await onRefreshClientData();
+    } catch {
+      setCouponError('Network error while applying bonus code.');
+    } finally {
+      setCouponBusy(false);
+    }
+  };
 
   useEffect(() => {
     const onDocMouseDown = (ev: MouseEvent) => {
@@ -551,6 +620,11 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
     () => sanitizeExternalHref(bootstrap.apkDownloadUrl, true),
     [bootstrap.apkDownloadUrl]
   );
+  const activeShareOrigin = useMemo(() => {
+    const configured = sanitizeExternalHref(bootstrap.domainConfig?.primaryClientUrl, false);
+    if (configured) return configured.replace(/\/+$/, '');
+    return typeof window !== 'undefined' ? window.location.origin.replace(/\/+$/, '') : '';
+  }, [bootstrap.domainConfig?.primaryClientUrl]);
 
   // Global Double-Finger Back Handler across Client Exchange
   const handleClientBack = () => {
@@ -1625,6 +1699,105 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                     </div>
                   </div>
 
+                  {((clientAccount.bonusLocked ?? 0) > 0 ||
+                    (clientAccount.bonusRedeemed ?? 0) > 0 ||
+                    liveBonusConfig.enabled) && (
+                    <div className="p-4 rounded-xl bg-[#161409] border border-[#a855f7]/35 space-y-2.5 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 font-bold text-[#f5cc2e]">
+                          <Gift className="w-4 h-4 text-[#a855f7]" />
+                          <span>Bonus Wallet &amp; {liveBonusConfig.wagerMultiplier}x Real-Money Rollover</span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCouponError(null);
+                            setCouponStatus(null);
+                            setBonusModalOpen(true);
+                          }}
+                          className="px-3 py-1 rounded-lg bg-[#7c00ff] hover:bg-[#6a00db] text-white font-bold text-[11px]"
+                        >
+                          {(clientAccount.bonusLocked ?? 0) > 0 ? 'View Bonus Progress' : 'Apply Bonus Code'}
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                        <div className="p-2.5 rounded-lg bg-[#110f08] border border-white/10">
+                          <div className="text-[11px] text-[#b9b092]">Usable Real Chips</div>
+                          <div className="font-mono font-bold text-white tabular-nums mt-0.5">
+                            {clientAccount.chips.toLocaleString()}
+                          </div>
+                        </div>
+                        <div className="p-2.5 rounded-lg bg-[#110f08] border border-[#a855f7]/30">
+                          <div className="text-[11px] text-[#d8b4fe]">Locked Bonus</div>
+                          <div className="font-mono font-bold text-[#f5cc2e] tabular-nums mt-0.5">
+                            {(clientAccount.bonusLocked ?? 0).toLocaleString()}
+                          </div>
+                        </div>
+                        <div className="p-2.5 rounded-lg bg-[#110f08] border border-white/10 col-span-2 sm:col-span-1">
+                          <div className="text-[11px] text-[#b9b092]">Unlocked to Wallet</div>
+                          <div className="font-mono font-bold text-emerald-400 tabular-nums mt-0.5">
+                            {(clientAccount.bonusRedeemed ?? 0).toLocaleString()}
+                          </div>
+                        </div>
+                      </div>
+
+                      {(clientAccount.bonusLocked ?? 0) > 0 && (clientAccount.bonusWagerRequired ?? 0) > 0 && (
+                        <div className="space-y-1">
+                          <div className="flex items-center justify-between text-[11px] text-[#d6cfb4] tabular-nums">
+                            <span>
+                              Real-Money Bets Completed:{' '}
+                              <strong className="text-white">
+                                {(clientAccount.bonusWagerProgress ?? 0).toLocaleString()}
+                              </strong>{' '}
+                              / {(clientAccount.bonusWagerRequired ?? 0).toLocaleString()}
+                            </span>
+                            <span className="text-[#f5cc2e] font-bold">
+                              {Math.min(
+                                100,
+                                Math.round(
+                                  ((clientAccount.bonusWagerProgress ?? 0) /
+                                    Math.max(1, clientAccount.bonusWagerRequired ?? 1)) *
+                                    100
+                                )
+                              )}
+                              %
+                            </span>
+                          </div>
+                          <div className="h-2 rounded-full bg-white/10 overflow-hidden">
+                            <div
+                              className="h-full bg-gradient-to-r from-[#7c00ff] to-[#f5cc2e] transition-all"
+                              style={{
+                                width: `${Math.min(
+                                  100,
+                                  Math.round(
+                                    ((clientAccount.bonusWagerProgress ?? 0) /
+                                      Math.max(1, clientAccount.bonusWagerRequired ?? 1)) *
+                                      100
+                                  )
+                                )}%`,
+                              }}
+                            />
+                          </div>
+                          <p className="text-[11px] text-[#b9b092]">
+                            Remaining real-money wager:{' '}
+                            <strong className="text-white tabular-nums">
+                              {Math.max(
+                                0,
+                                Math.round(
+                                  ((clientAccount.bonusWagerRequired ?? 0) -
+                                    (clientAccount.bonusWagerProgress ?? 0)) *
+                                    100
+                                ) / 100
+                              ).toLocaleString()}
+                            </strong>{' '}
+                            chips. Once complete, locked bonus unlocks automatically for betting or withdrawal.
+                          </p>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
                   {activePayment ? (
                     <div className="p-4 rounded-xl bg-[#161409] border border-[#f5cc2e]/30 space-y-3 text-xs">
                       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1972,18 +2145,40 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                     <div className="relative h-44 sm:h-48 rounded-xl overflow-hidden border border-[#f5cc2e]/25 group">
                       <img
                         src={PROMO_IMAGES.joiningBonus}
-                        alt="500% Joining Bonus"
+                        alt={liveBonusConfig.enabled ? liveBonusConfig.title : 'Instant Deposit & Withdrawal'}
                         referrerPolicy="no-referrer"
                         className="w-full h-full object-cover object-center group-hover:scale-105 transition-transform duration-300"
                       />
                       <div className="absolute inset-0 bg-gradient-to-r from-black/85 via-black/45 to-transparent" />
                       <div className="absolute inset-0 p-4 flex flex-col justify-between">
                         <div>
-                          <p className="text-sm font-bold text-white leading-snug">
-                            Get <span className="text-[#f5cc2e]">500%</span>
-                            <br />
-                            Joining Bonus
-                          </p>
+                          {liveBonusConfig.enabled ? (
+                            <>
+                              <p className="text-sm font-bold text-white leading-snug">
+                                Get{' '}
+                                <span className="text-[#f5cc2e]">
+                                  {liveBonusConfig.bonusMode === 'FIXED'
+                                    ? `${liveBonusConfig.fixedAmount.toLocaleString()} Chips`
+                                    : `${liveBonusConfig.bonusPercent}%`}
+                                </span>
+                                <br />
+                                {liveBonusConfig.title}
+                              </p>
+                              <p className="text-[11px] text-[#d6cfb4] mt-1">
+                                Code: <strong className="font-mono text-[#f5cc2e]">{liveBonusConfig.bonusCode}</strong> ·{' '}
+                                {liveBonusConfig.wagerMultiplier}x Real Bet Unlock
+                              </p>
+                            </>
+                          ) : (
+                            <>
+                              <p className="text-sm font-bold text-white leading-snug">
+                                Instant <span className="text-[#f5cc2e]">Deposit</span>
+                                <br />
+                                &amp; Fast Withdrawal
+                              </p>
+                              <p className="text-[11px] text-[#d6cfb4] mt-1">24x7 Automated Branch Desk</p>
+                            </>
+                          )}
                         </div>
                         <div className="flex justify-end">
                           <button
@@ -2033,19 +2228,33 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                   </section>
 
                   {/* Check your Bonuses + Claim Now Strip */}
-                  <div className="rounded-xl bg-[#493e12] border border-[#f5cc2e]/40 px-4 py-2.5 flex items-center justify-between gap-3">
-                    <div className="flex items-center gap-2 text-sm font-semibold text-white">
-                      <Gift className="w-4 h-4 text-[#f5cc2e] shrink-0" />
-                      <span>Check your Bonuses 💰😍</span>
+                  {(liveBonusConfig.enabled || (clientAccount?.bonusLocked ?? 0) > 0) && (
+                    <div className="rounded-xl bg-[#493e12] border border-[#f5cc2e]/40 px-4 py-2.5 flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-2 text-sm font-semibold text-white min-w-0">
+                        <Gift className="w-4 h-4 text-[#f5cc2e] shrink-0" />
+                        <span className="truncate">
+                          {(clientAccount?.bonusLocked ?? 0) > 0
+                            ? `Locked Bonus ${(clientAccount?.bonusLocked ?? 0).toLocaleString()} · ${(clientAccount?.bonusWagerProgress ?? 0).toLocaleString()} / ${(clientAccount?.bonusWagerRequired ?? 0).toLocaleString()} Real Bets`
+                            : `Apply Code ${liveBonusConfig.bonusCode} · ${
+                                liveBonusConfig.bonusMode === 'FIXED'
+                                  ? `${liveBonusConfig.fixedAmount.toLocaleString()} Bonus`
+                                  : `${liveBonusConfig.bonusPercent}% Bonus`
+                              } (${liveBonusConfig.wagerMultiplier}x Real-Money Wager)`}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCouponError(null);
+                          setCouponStatus(null);
+                          setBonusModalOpen(true);
+                        }}
+                        className="px-4 py-1.5 rounded-lg bg-[#f5cc2e] hover:bg-[#ffd94a] text-[#14120a] text-xs font-extrabold shadow transition-colors shrink-0"
+                      >
+                        {(clientAccount?.bonusLocked ?? 0) > 0 ? 'Track Bonus' : 'Claim Now'}
+                      </button>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => setBonusModalOpen(true)}
-                      className="px-4 py-1.5 rounded-lg bg-[#f5cc2e] hover:bg-[#ffd94a] text-[#14120a] text-xs font-extrabold shadow transition-colors shrink-0"
-                    >
-                      Claim Now
-                    </button>
-                  </div>
+                  )}
                 </>
               )}
 
@@ -3385,61 +3594,6 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
               </div>
             )}
           </div>
-
-          {/* Player Deposit / Withdraw Quick Wallet Box */}
-          <div className="rounded-xl bg-[#14120a] border border-white/10 p-4 space-y-3">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-[#f5cc2e] uppercase tracking-wider">
-                Instant Wallet Desk
-              </span>
-              <Wallet className="w-4 h-4 text-[#f5cc2e]" />
-            </div>
-            {clientAccount ? (
-              <>
-                <div className="text-xs text-[#d6cfb4] flex justify-between tabular-nums">
-                  <span>Chips Available</span>
-                  <strong className="font-mono text-white">{clientAccount.chips.toLocaleString()}</strong>
-                </div>
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setDwStatusMsg(null);
-                      setDwModalOpen('DEPOSIT');
-                    }}
-                    className="py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-[#0c140f] text-xs font-bold flex items-center justify-center gap-1"
-                  >
-                    <ArrowDownLeft className="w-3.5 h-3.5" />
-                    Deposit
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setDwStatusMsg(null);
-                      setDwModalOpen('WITHDRAW');
-                    }}
-                    className="py-2 rounded-lg bg-[#362f14] hover:bg-[#49401c] text-[#f5cc2e] text-xs font-bold flex items-center justify-center gap-1"
-                  >
-                    <ArrowUpRight className="w-3.5 h-3.5" />
-                    Withdraw
-                  </button>
-                </div>
-              </>
-            ) : (
-              <>
-                <p className="text-xs text-[#c7bfa2]">
-                  Create a New Player ID to get instant deposit, withdrawal & live sports/casino betting.
-                </p>
-                <button
-                  type="button"
-                  onClick={() => setAuthModalMode('signup')}
-                  className="w-full py-2 rounded-lg bg-[#f5cc2e] text-[#14120a] text-xs font-bold hover:bg-[#ffd94a]"
-                >
-                  Create New Player ID
-                </button>
-              </>
-            )}
-          </div>
         </aside>
       </div>
 
@@ -4689,7 +4843,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
             <div className="flex items-center justify-between">
               <h3 className="font-display font-bold text-lg text-[#f5cc2e] flex items-center gap-2">
                 <Gift className="w-5 h-5 text-[#a855f7]" />
-                <span>Bonus Coupon &amp; Rewards</span>
+                <span>Bonus Code &amp; {liveBonusConfig.wagerMultiplier}x Rollover</span>
               </h3>
               <button
                 type="button"
@@ -4700,68 +4854,152 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
               </button>
             </div>
             <div className="space-y-3 text-xs">
+              <div className="p-3 rounded-lg bg-[#2a240e] border border-[#f5cc2e]/30 space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold text-white">{liveBonusConfig.title}</span>
+                  <span className="px-2 py-0.5 rounded bg-[#f5cc2e]/20 text-[#f5cc2e] font-mono font-bold">
+                    {liveBonusConfig.enabled ? liveBonusConfig.bonusCode : 'PAUSED'}
+                  </span>
+                </div>
+                <p className="text-[#d6cfb4] leading-relaxed">{liveBonusConfig.subtitle}</p>
+                <div className="flex flex-wrap gap-3 pt-1 text-[11px] text-[#f5cc2e] tabular-nums">
+                  <span>
+                    Offer:{' '}
+                    <strong>
+                      {liveBonusConfig.bonusMode === 'FIXED'
+                        ? `Flat ${liveBonusConfig.fixedAmount.toLocaleString()}`
+                        : `${liveBonusConfig.bonusPercent}% (Max ${liveBonusConfig.maxBonusAmount.toLocaleString()})`}
+                    </strong>
+                  </span>
+                  <span>
+                    Min Balance/Deposit: <strong>{liveBonusConfig.minDeposit.toLocaleString()}</strong>
+                  </span>
+                  <span>
+                    Unlock Rule: <strong>{liveBonusConfig.wagerMultiplier}x Real Bets</strong>
+                  </span>
+                </div>
+              </div>
+
               <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  const code = couponInput.trim().toUpperCase();
-                  if (!code) {
-                    setCouponStatus('Please enter a coupon code (e.g. WIN500).');
-                    return;
-                  }
-                  if (code === 'WIN500' || code === 'WELCOME500') {
-                    setCouponStatus('WELCOME 500% Coupon applied! Deposit to receive bonus credit from your Desk.');
-                  } else {
-                    setCouponStatus(`Coupon "${code}" noted — contact Support Desk to verify eligibility on your next deposit.`);
-                  }
-                }}
+                onSubmit={handleClaimBonusCode}
                 className="p-3 rounded-lg bg-[#14120a] border border-white/15 space-y-2"
               >
-                <label className="block text-[11px] font-bold uppercase tracking-wide text-[#c7bfa2]">
-                  Enter Bonus Coupon Code
-                </label>
+                <div className="flex items-center justify-between">
+                  <label className="block text-[11px] font-bold uppercase tracking-wide text-[#c7bfa2]">
+                    Enter Bonus Code
+                  </label>
+                  {liveBonusConfig.enabled && (
+                    <button
+                      type="button"
+                      onClick={() => setCouponInput(liveBonusConfig.bonusCode)}
+                      className="text-[11px] font-mono font-bold text-[#a855f7] hover:underline"
+                    >
+                      Use {liveBonusConfig.bonusCode}
+                    </button>
+                  )}
+                </div>
                 <div className="flex gap-2">
                   <input
                     type="text"
                     value={couponInput}
                     onChange={(e) => setCouponInput(e.target.value)}
-                    placeholder="WIN500"
+                    placeholder={liveBonusConfig.bonusCode || 'WIN500'}
                     className="flex-1 px-3 py-2 rounded-lg bg-[#252110] border border-white/15 text-white uppercase font-mono focus:outline-none focus:border-[#7c00ff]"
                   />
                   <button
                     type="submit"
-                    className="px-4 py-2 rounded-lg bg-[#7c00ff] hover:bg-[#6a00db] text-white font-bold"
+                    disabled={couponBusy || !liveBonusConfig.enabled}
+                    className="px-4 py-2 rounded-lg bg-[#7c00ff] hover:bg-[#6a00db] disabled:opacity-50 text-white font-bold"
                   >
-                    Apply
+                    {couponBusy ? 'Applying...' : 'Apply'}
                   </button>
                 </div>
-                {couponStatus && <p className="text-[11px] text-emerald-300">{couponStatus}</p>}
+                {couponError && <p className="text-[11px] text-rose-300 font-semibold">{couponError}</p>}
+                {couponStatus && <p className="text-[11px] text-emerald-300 font-semibold">{couponStatus}</p>}
               </form>
-              <div className="p-3 rounded-lg bg-[#2a240e] border border-[#f5cc2e]/30 flex items-center justify-between gap-2">
-                <div>
-                  <div className="font-bold text-white">500% Welcome Deposit Bonus</div>
-                  <div className="text-[#c7bfa2]">Credited on approved first deposit</div>
+
+              {clientAccount && (clientAccount.bonusLocked ?? 0) > 0 && (
+                <div className="p-3 rounded-lg bg-[#171226] border border-[#a855f7]/45 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[#d8b4fe] font-bold">Locked Bonus Wallet</span>
+                    <strong className="font-mono text-[#f5cc2e] tabular-nums">
+                      {(clientAccount.bonusLocked ?? 0).toLocaleString()}
+                    </strong>
+                  </div>
+                  <div className="flex items-center justify-between text-[11px] text-[#d6cfb4] tabular-nums">
+                    <span>Real-Money Wagering Progress</span>
+                    <span>
+                      <strong className="text-white">
+                        {(clientAccount.bonusWagerProgress ?? 0).toLocaleString()}
+                      </strong>{' '}
+                      / {(clientAccount.bonusWagerRequired ?? 0).toLocaleString()}
+                    </span>
+                  </div>
+                  <div className="h-2 rounded-full bg-white/10 overflow-hidden">
+                    <div
+                      className="h-full bg-gradient-to-r from-[#7c00ff] to-[#f5cc2e]"
+                      style={{
+                        width: `${Math.min(
+                          100,
+                          Math.round(
+                            ((clientAccount.bonusWagerProgress ?? 0) /
+                              Math.max(1, clientAccount.bonusWagerRequired ?? 1)) *
+                              100
+                          )
+                        )}%`,
+                      }}
+                    />
+                  </div>
+                  <p className="text-[11px] text-[#c7bfa2]">
+                    Bet with your real money balance first. Once real-money bets reach{' '}
+                    <strong className="text-white">
+                      {(clientAccount.bonusWagerRequired ?? 0).toLocaleString()}
+                    </strong>
+                    , locked bonus transfers automatically into your withdrawable balance.
+                  </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setBonusModalOpen(false);
-                    if (!clientAccount) {
+              )}
+
+              <div className="grid grid-cols-2 gap-2">
+                <div className="p-3 rounded-lg bg-[#14120a] border border-white/10">
+                  <div className="text-[11px] text-[#b9b092]">Real Balance</div>
+                  <strong className="font-mono text-white tabular-nums">
+                    {clientAccount ? clientAccount.chips.toLocaleString() : '0'}
+                  </strong>
+                </div>
+                <div className="p-3 rounded-lg bg-[#14120a] border border-white/10">
+                  <div className="text-[11px] text-[#b9b092]">Bonus Unlocked</div>
+                  <strong className="font-mono text-emerald-400 tabular-nums">
+                    {clientAccount ? (clientAccount.bonusRedeemed ?? 0).toLocaleString() : '0'}
+                  </strong>
+                </div>
+              </div>
+
+              <div className="flex justify-end gap-2">
+                {!clientAccount ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBonusModalOpen(false);
                       setAuthModalMode('signup');
-                    } else {
+                    }}
+                    className="w-full py-2 rounded-lg bg-[#f5cc2e] text-[#14120a] font-bold"
+                  >
+                    Create Player ID / Login to Claim
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBonusModalOpen(false);
                       setDwStatusMsg(null);
                       setDwModalOpen('DEPOSIT');
-                    }
-                  }}
-                  className="px-3 py-1.5 rounded-lg bg-[#16a34a] text-white font-bold shrink-0"
-                >
-                  Deposit
-                </button>
-              </div>
-              <div className="p-3 rounded-lg bg-[#14120a] border border-white/10 flex items-center justify-between">
-                <span className="text-[#d6cfb4]">Bonus Redeemed</span>
-                <strong className="font-mono text-[#f5cc2e]">
-                  {clientAccount ? (clientAccount.bonusRedeemed ?? 0).toFixed(2) : '0.00'}
-                </strong>
+                    }}
+                    className="px-4 py-2 rounded-lg bg-[#16a34a] text-white font-bold"
+                  >
+                    Deposit Real Balance
+                  </button>
+                )}
               </div>
             </div>
           </div>
@@ -5144,8 +5382,39 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
               </button>
             </div>
             <p className="text-xs text-[#d6cfb4] leading-relaxed">
-              Refer players to WINZILLA BOOK and earn daily turnover commission directly in your wallet. Share your referral ID once signed in.
+              Refer players to WINZILLA BOOK and earn daily turnover commission directly in your wallet. Share your active invite link below.
             </p>
+            {(() => {
+              const inviteLink = clientAccount?.branchCode
+                ? `${activeShareOrigin}/c/signup?ref=${encodeURIComponent(clientAccount.branchCode)}`
+                : `${activeShareOrigin}/c`;
+              return (
+                <div className="p-3 rounded-lg bg-black/40 border border-[#f5cc2e]/25 space-y-2">
+                  <div className="text-[11px] font-bold text-[#f5cc2e]">
+                    {clientAccount ? 'Your Active Referral Link' : 'Active Short Play Link'}
+                  </div>
+                  <div className="font-mono text-[11px] text-white break-all">{inviteLink}</div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (typeof navigator !== 'undefined' && navigator.clipboard && inviteLink) {
+                        navigator.clipboard
+                          .writeText(inviteLink)
+                          .then(() => {
+                            setCopiedAffiliateUrl(true);
+                            setTimeout(() => setCopiedAffiliateUrl(false), 1800);
+                          })
+                          .catch(() => {});
+                      }
+                    }}
+                    className="px-3 py-1.5 rounded bg-[#f5cc2e] hover:bg-[#eab308] text-[#14120a] text-[11px] font-extrabold inline-flex items-center gap-1.5"
+                  >
+                    <Copy className="w-3.5 h-3.5" />
+                    <span>{copiedAffiliateUrl ? 'Copied!' : 'Copy Invite Link'}</span>
+                  </button>
+                </div>
+              );
+            })()}
             <div className="flex justify-end gap-2">
               {!clientAccount && (
                 <button

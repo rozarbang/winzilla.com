@@ -12,8 +12,10 @@ import {
   Copy,
   CreditCard,
   Download,
+  ExternalLink,
   Eye,
   EyeOff,
+  Gift,
   Globe,
   HelpCircle,
   Image as ImageIcon,
@@ -44,13 +46,16 @@ import type {
   AccountPublic,
   BetnexIntegrationStatus,
   BetRecord,
+  BonusConfig,
   BucketStatus,
   DepositWithdrawRequest,
+  DomainConfig,
   GameApiConfigPublic,
   LedgerEntry,
   MatchMarket,
   PLTrends30d,
   SettlementRecord,
+  ShortLinkItem,
   SportKey,
   UserHistoryEntry,
   UserRole,
@@ -255,6 +260,41 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const [supportBusy, setSupportBusy] = useState(false);
   const [supportError, setSupportError] = useState('');
 
+  // Main Admin (SDM) Live Bonus Campaign Editor state
+  const [bonusConfigDraft, setBonusConfigDraft] = useState<BonusConfig>({
+    enabled: true,
+    title: 'Welcome Joining Bonus',
+    subtitle: 'Apply bonus code & complete 3x real-money wagering to unlock bonus for play or withdrawal.',
+    bonusCode: 'WIN500',
+    bonusMode: 'PERCENT_DEPOSIT',
+    bonusPercent: 100,
+    fixedAmount: 500,
+    maxBonusAmount: 15000,
+    minDeposit: 500,
+    wagerMultiplier: 3,
+  });
+  const [bonusDirty, setBonusDirty] = useState(false);
+  const [bonusBusy, setBonusBusy] = useState(false);
+  const [bonusError, setBonusError] = useState('');
+
+  // Main Admin (SDM) Live Domain, Backup Mirrors & Short Link Manager state
+  const [domainConfigDraft, setDomainConfigDraft] = useState<DomainConfig>({
+    primaryClientUrl: '',
+    primaryMasterUrl: '',
+    backupDomains: [],
+    activeDomainNote: '',
+    shortLinks: [],
+  });
+  const [domainDirty, setDomainDirty] = useState(false);
+  const [domainBusy, setDomainBusy] = useState(false);
+  const [domainError, setDomainError] = useState('');
+  const [newBackupDomainInput, setNewBackupDomainInput] = useState('');
+  const [newShortSlug, setNewShortSlug] = useState('');
+  const [newShortLabel, setNewShortLabel] = useState('');
+  const [newShortTargetType, setNewShortTargetType] = useState<'INTERNAL' | 'URL'>('INTERNAL');
+  const [newShortTarget, setNewShortTarget] = useState('/c');
+  const [copiedDomainKey, setCopiedDomainKey] = useState<string | null>(null);
+
   // Manage Sport / Game API Drawer
   const [managingSport, setManagingSport] = useState<SportKey | null>(null);
   const [apiForm, setApiForm] = useState({
@@ -279,6 +319,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   // Create Account / Master / Dashboard Desk / Multi-Login Modal
   const [createAccountOpen, setCreateAccountOpen] = useState(false);
   const [createMultiParentId, setCreateMultiParentId] = useState<string>('');
+  const [createSdmMultiMode, setCreateSdmMultiMode] = useState(false);
   const [newAccForm, setNewAccForm] = useState({
     username: '',
     displayName: '',
@@ -409,6 +450,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const isAdminRoot = account?.role === 'SDM';
   const isDashboardDesk = account?.role === 'DASHBOARD';
   const isMultiLoginStaff = Boolean(account?.isMultiLogin);
+  const isPrimarySdm = Boolean(account?.role === 'SDM' && !account?.isMultiLogin);
   const isMasterRole = Boolean(
     account && account.role !== 'SDM' && account.role !== 'DASHBOARD' && account.role !== 'CLIENT'
   );
@@ -476,6 +518,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const [dashDwTypeFilter, setDashDwTypeFilter] = useState<'ALL' | 'DEPOSIT' | 'WITHDRAW'>('ALL');
   const [dwQueueTypeFilter, setDwQueueTypeFilter] = useState<'ALL' | 'DEPOSIT' | 'WITHDRAW'>('ALL');
   const [dwQueueStatusFilter, setDwQueueStatusFilter] = useState<'ALL' | 'PENDING' | 'APPROVED' | 'REJECTED'>('ALL');
+  const [dwBranchFilter, setDwBranchFilter] = useState<string>('ALL');
   const [dwFromDate, setDwFromDate] = useState('');
   const [dwToDate, setDwToDate] = useState('');
   const [dwActionModal, setDwActionModal] = useState<{
@@ -516,6 +559,12 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             setSupportPhoneDraft(data.caller.supportPhone || data.siteSupport?.supportPhone || '');
             setSupportWhatsappDraft(data.caller.supportWhatsapp || data.siteSupport?.supportWhatsapp || '');
           }
+        }
+        if (data.bonusConfig && !bonusDirty) {
+          setBonusConfigDraft(data.bonusConfig);
+        }
+        if (data.domainConfig && !domainDirty) {
+          setDomainConfigDraft(data.domainConfig);
         }
         setAccounts(data.accounts || []);
         setUplineNodes(data.uplineNodes || []);
@@ -628,6 +677,178 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     } finally {
       setSupportBusy(false);
     }
+  };
+
+  const handleSaveBonusConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!token || !isAdminRoot) return;
+    setBonusError('');
+    setBonusBusy(true);
+    try {
+      const res = await fetch('/api/admin/bonus-config', {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(bonusConfigDraft),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setBonusError(data.error || 'Unable to save bonus settings.');
+      } else {
+        setBonusDirty(false);
+        if (data.bonusConfig) setBonusConfigDraft(data.bonusConfig);
+        await loadOverview(token);
+        await onBootstrapRefresh();
+        cloudSync?.syncNow();
+        setAdminToast(
+          `Bonus ${data.bonusConfig?.bonusCode || bonusConfigDraft.bonusCode} (${data.bonusConfig?.wagerMultiplier || 3}x wager) saved & published live to Client site!`
+        );
+      }
+    } catch {
+      setBonusError('Network error while saving bonus campaign.');
+    } finally {
+      setBonusBusy(false);
+    }
+  };
+
+  const handleCopyDomainLink = (text: string, key: string) => {
+    if (typeof navigator !== 'undefined' && navigator.clipboard && text) {
+      navigator.clipboard
+        .writeText(text)
+        .then(() => {
+          setCopiedDomainKey(key);
+          setTimeout(() => setCopiedDomainKey(null), 1800);
+        })
+        .catch(() => {});
+    }
+  };
+
+  const saveDomainConfigToServer = async (nextConfig: DomainConfig, toastMsg: string): Promise<boolean> => {
+    if (!token || !isAdminRoot) return false;
+    setDomainError('');
+    setDomainBusy(true);
+    try {
+      const res = await fetch('/api/admin/domain-config', {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(nextConfig),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setDomainError(data.error || 'Unable to save domain & short link settings.');
+        return false;
+      }
+      setDomainDirty(false);
+      if (data.domainConfig) setDomainConfigDraft(data.domainConfig);
+      await loadOverview(token);
+      await onBootstrapRefresh();
+      cloudSync?.syncNow();
+      setAdminToast(toastMsg);
+      return true;
+    } catch {
+      setDomainError('Network error while saving domain settings.');
+      return false;
+    } finally {
+      setDomainBusy(false);
+    }
+  };
+
+  const handleSaveDomainConfigForm = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await saveDomainConfigToServer(
+      domainConfigDraft,
+      'Live Domain, Backup Mirrors & Short Links saved and published across the site!'
+    );
+  };
+
+  const handleAddBackupMirror = async () => {
+    const raw = newBackupDomainInput.trim();
+    if (!raw) return;
+    const nextBackups = [...domainConfigDraft.backupDomains, raw];
+    const ok = await saveDomainConfigToServer(
+      { ...domainConfigDraft, backupDomains: nextBackups },
+      `Backup mirror "${raw}" added.`
+    );
+    if (ok) setNewBackupDomainInput('');
+  };
+
+  const handleActivateBackupMirror = async (mirrorUrl: string) => {
+    const prevPrimary = domainConfigDraft.primaryClientUrl.trim();
+    const filteredBackups = domainConfigDraft.backupDomains.filter((d) => d !== mirrorUrl);
+    if (prevPrimary && prevPrimary !== mirrorUrl && !filteredBackups.includes(prevPrimary)) {
+      filteredBackups.unshift(prevPrimary);
+    }
+    await saveDomainConfigToServer(
+      {
+        ...domainConfigDraft,
+        primaryClientUrl: mirrorUrl,
+        backupDomains: filteredBackups,
+      },
+      `Switched active Primary Client URL to ${mirrorUrl}!`
+    );
+  };
+
+  const handleRemoveBackupMirror = async (mirrorUrl: string) => {
+    const filtered = domainConfigDraft.backupDomains.filter((d) => d !== mirrorUrl);
+    await saveDomainConfigToServer(
+      { ...domainConfigDraft, backupDomains: filtered },
+      `Removed backup mirror ${mirrorUrl}.`
+    );
+  };
+
+  const handleAddShortLink = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const slug = newShortSlug.trim().toLowerCase().replace(/^\/+|\/+$/g, '').replace(/^go\//, '');
+    const target = newShortTarget.trim();
+    if (!slug || !target) {
+      setDomainError('Enter both a short slug (e.g. vip) and target destination.');
+      return;
+    }
+    const nextItem: ShortLinkItem = {
+      id: `sl-${Date.now()}`,
+      slug,
+      label: newShortLabel.trim() || slug,
+      targetType: newShortTargetType,
+      target,
+      enabled: true,
+      clicks: 0,
+      createdAt: new Date().toISOString(),
+    };
+    const ok = await saveDomainConfigToServer(
+      {
+        ...domainConfigDraft,
+        shortLinks: [nextItem, ...domainConfigDraft.shortLinks],
+      },
+      `Short link /go/${slug} created & active!`
+    );
+    if (ok) {
+      setNewShortSlug('');
+      setNewShortLabel('');
+      setNewShortTarget(newShortTargetType === 'INTERNAL' ? '/c' : '');
+    }
+  };
+
+  const handleToggleShortLink = async (id: string) => {
+    const nextLinks = domainConfigDraft.shortLinks.map((item) =>
+      item.id === id ? { ...item, enabled: !item.enabled } : item
+    );
+    await saveDomainConfigToServer(
+      { ...domainConfigDraft, shortLinks: nextLinks },
+      'Short link status updated.'
+    );
+  };
+
+  const handleDeleteShortLink = async (id: string, slug: string) => {
+    const nextLinks = domainConfigDraft.shortLinks.filter((item) => item.id !== id);
+    await saveDomainConfigToServer(
+      { ...domainConfigDraft, shortLinks: nextLinks },
+      `Deleted short link /go/${slug}.`
+    );
   };
 
   useEffect(() => {
@@ -1206,8 +1427,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       );
       return;
     }
-    const isMultiMode = Boolean(createMultiParentId) || isDashboardDesk;
-    const isMasterCreation = isAdminRoot && ['SM', 'M', 'BR'].includes(newAccForm.role);
+    const isSdmMultiMode = isAdminRoot && createSdmMultiMode;
+    const isMultiMode = !isSdmMultiMode && (Boolean(createMultiParentId) || isDashboardDesk);
+    const isMasterCreation = isAdminRoot && !isSdmMultiMode && ['SM', 'M', 'BR'].includes(newAccForm.role);
     if (isMasterCreation && createMasterConnectMode === 'CREATE_NEW') {
       const dashChk = getPasswordStrengthChecks(connectDashPassword);
       if (!dashChk.ok) {
@@ -1216,7 +1438,19 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       }
     }
     const payload = isAdminRoot
-      ? isMultiMode
+      ? isSdmMultiMode
+        ? {
+            ...newAccForm,
+            role: 'SDM' as UserRole,
+            isMultiLogin: true,
+            multiLoginParentId: createMultiParentId || account?.id,
+            chips: 0,
+            creditLimit: 0,
+            commissionPct: 0,
+            partnershipPct: 100,
+            bucketStatus: 'CLOSED' as BucketStatus,
+          }
+        : isMultiMode
         ? {
             ...newAccForm,
             role: 'DASHBOARD' as UserRole,
@@ -1259,6 +1493,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     } else {
       setCreateAccountOpen(false);
       setCreateMultiParentId('');
+      setCreateSdmMultiMode(false);
       setCreateMasterConnectMode('NONE');
       setConnectDashUsername('');
       setConnectDashPassword('');
@@ -1277,20 +1512,29 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         if (createdAcc?.role === 'CLIENT') {
           setInspectParentId(isAdminRoot ? createdAcc.parentId || null : null);
           setRoleFilter('CLIENT');
+        } else if (createdAcc?.role === 'SDM' && createdAcc?.isMultiLogin) {
+          setInspectParentId(null);
+          setRoleFilter('SDM');
         } else {
           setInspectParentId(null);
           setRoleFilter('ALL');
         }
         setSelectedBranchFilter('ALL');
         setUserSearch('');
-        if (createdAcc?.role !== 'DASHBOARD') {
+        if (createdAcc?.role !== 'DASHBOARD' && !(createdAcc?.role === 'SDM' && createdAcc?.isMultiLogin)) {
           setActiveView('user_management');
         }
       }
       setAdminToast(
-        `Created ${createdAcc?.isMultiLogin ? 'Dashboard Multi-Login' : createdAcc?.role || payload.role} "${
-          createdAcc?.username || payload.username
-        }"${linkedDash ? ` & connected Dashboard "${linkedDash.username}"` : ''}.`
+        `Created ${
+          createdAcc?.role === 'SDM' && createdAcc?.isMultiLogin
+            ? 'Main Admin Multi-Login'
+            : createdAcc?.isMultiLogin
+            ? 'Dashboard Multi-Login'
+            : createdAcc?.role || payload.role
+        } "${createdAcc?.username || payload.username}"${
+          linkedDash ? ` & connected Dashboard "${linkedDash.username}"` : ''
+        }.`
       );
       await loadOverview(token);
       if (isAdminRoot && cloudSync?.isConnected) {
@@ -1708,7 +1952,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   );
 
   const branchSummaryCards = useMemo(() => {
-    const branchNodes = downlineAccounts.filter((a) => a.role !== 'CLIENT' && a.role !== 'DASHBOARD');
+    const branchNodes = downlineAccounts.filter(
+      (a) => a.role !== 'CLIENT' && a.role !== 'DASHBOARD' && a.role !== 'SDM'
+    );
 
     const getBranchSubtreeIds = (rootId: string): Set<string> => {
       const ids = new Set<string>([rootId]);
@@ -1775,7 +2021,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       if (roleFilter === 'ALL') {
         if (!inspectParentId) {
           // Main Admin (SDM): show ONLY Masters/Branches created in Main Admin by default
-          if (isAdminRoot && (u.role === 'CLIENT' || u.role === 'DASHBOARD')) return false;
+          if (isAdminRoot && (u.role === 'CLIENT' || u.role === 'DASHBOARD' || u.role === 'SDM')) return false;
           // Master (SM/M/BR): show Connected Dashboard User(s) first; clicking Dashboard drills down to Clients
           if (!isAdminRoot && u.role !== 'DASHBOARD') return false;
         }
@@ -1893,8 +2139,155 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     [dwRequests]
   );
 
+  // Main Admin (SDM): Per-Dashboard & Per-Branch Live Monitoring Breakdown (View-Only)
+  const dashboardMonitorSummary = useMemo(() => {
+    const primaryDashboards = downlineAccounts.filter((a) => a.role === 'DASHBOARD' && !a.isMultiLogin);
+    const allMasters = downlineAccounts.filter(
+      (a) => a.role !== 'CLIENT' && a.role !== 'DASHBOARD' && a.role !== 'SDM'
+    );
+
+    const buildSubtreeIds = (rootId: string): Set<string> => {
+      const ids = new Set<string>([rootId]);
+      let added = true;
+      while (added) {
+        added = false;
+        for (const acc of accounts) {
+          if (acc.parentId && ids.has(acc.parentId) && !ids.has(acc.id)) {
+            ids.add(acc.id);
+            added = true;
+          }
+        }
+      }
+      return ids;
+    };
+
+    const usedReqIds = new Set<string>();
+    const rows: Array<{
+      key: string;
+      dash?: AccountPublic;
+      branch?: AccountPublic;
+      label: string;
+      branchLabel: string;
+      poolChips: number;
+      pendingDepCount: number;
+      pendingDepAmount: number;
+      approvedDepCount: number;
+      approvedDepAmount: number;
+      pendingWdrlCount: number;
+      pendingWdrlAmount: number;
+      approvedWdrlCount: number;
+      approvedWdrlAmount: number;
+      rejectedCount: number;
+      matchReq: (r: DepositWithdrawRequest) => boolean;
+    }> = [];
+
+    const summarizeReqs = (matched: DepositWithdrawRequest[]) => {
+      let pendingDepCount = 0;
+      let pendingDepAmount = 0;
+      let approvedDepCount = 0;
+      let approvedDepAmount = 0;
+      let pendingWdrlCount = 0;
+      let pendingWdrlAmount = 0;
+      let approvedWdrlCount = 0;
+      let approvedWdrlAmount = 0;
+      let rejectedCount = 0;
+      for (const r of matched) {
+        if (r.type === 'DEPOSIT') {
+          if (r.status === 'PENDING') {
+            pendingDepCount += 1;
+            pendingDepAmount += r.amount;
+          } else if (r.status === 'APPROVED') {
+            approvedDepCount += 1;
+            approvedDepAmount += r.amount;
+          } else {
+            rejectedCount += 1;
+          }
+        } else {
+          if (r.status === 'PENDING') {
+            pendingWdrlCount += 1;
+            pendingWdrlAmount += r.amount;
+          } else if (r.status === 'APPROVED') {
+            approvedWdrlCount += 1;
+            approvedWdrlAmount += r.amount;
+          } else {
+            rejectedCount += 1;
+          }
+        }
+      }
+      return {
+        pendingDepCount,
+        pendingDepAmount,
+        approvedDepCount,
+        approvedDepAmount,
+        pendingWdrlCount,
+        pendingWdrlAmount,
+        approvedWdrlCount,
+        approvedWdrlAmount,
+        rejectedCount,
+      };
+    };
+
+    for (const dash of primaryDashboards) {
+      const ownerBranch = allMasters.find((m) => m.id === dash.ownerMasterId);
+      const staffIds = new Set<string>([
+        dash.id,
+        ...downlineAccounts
+          .filter((ml) => ml.role === 'DASHBOARD' && ml.multiLoginParentId === dash.id)
+          .map((ml) => ml.id),
+      ]);
+      const subtree = ownerBranch ? buildSubtreeIds(ownerBranch.id) : new Set<string>();
+      const matchReq = (r: DepositWithdrawRequest) =>
+        staffIds.has(r.branchId) ||
+        (ownerBranch ? r.branchId === ownerBranch.id || subtree.has(r.userId) || subtree.has(r.branchId) : false);
+      const matched = dwRequests.filter((r) => !usedReqIds.has(r.id) && matchReq(r));
+      matched.forEach((r) => usedReqIds.add(r.id));
+      rows.push({
+        key: dash.id,
+        dash,
+        branch: ownerBranch,
+        label: `${dash.username} (${dash.displayName})`,
+        branchLabel: ownerBranch ? `${ownerBranch.branchName} · ${ownerBranch.branchCode}` : dash.branchName,
+        poolChips: ownerBranch ? ownerBranch.chips : dash.chips,
+        ...summarizeReqs(matched),
+        matchReq,
+      });
+    }
+
+    // Include any branches without a connected Dashboard desk that still have clients or D/W requests
+    for (const br of allMasters) {
+      if (primaryDashboards.some((d) => d.ownerMasterId === br.id)) continue;
+      const subtree = buildSubtreeIds(br.id);
+      const matchReq = (r: DepositWithdrawRequest) =>
+        r.branchId === br.id || subtree.has(r.userId) || subtree.has(r.branchId);
+      const matched = dwRequests.filter((r) => !usedReqIds.has(r.id) && matchReq(r));
+      if (matched.length === 0 && !accounts.some((a) => a.parentId === br.id && a.role === 'CLIENT')) continue;
+      matched.forEach((r) => usedReqIds.add(r.id));
+      rows.push({
+        key: br.id,
+        branch: br,
+        label: `${br.username} (No Desk Linked)`,
+        branchLabel: `${br.branchName} · ${br.branchCode}`,
+        poolChips: br.chips,
+        ...summarizeReqs(matched),
+        matchReq,
+      });
+    }
+
+    const totals = summarizeReqs(dwRequests);
+    return {
+      rows,
+      totals,
+      totalDashboards: primaryDashboards.length,
+    };
+  }, [accounts, downlineAccounts, dwRequests]);
+
   const filteredDwQueue = useMemo(() => {
+    const selectedMonitorRow =
+      dwBranchFilter !== 'ALL'
+        ? dashboardMonitorSummary.rows.find((row) => row.key === dwBranchFilter)
+        : undefined;
     return dwRequests.filter((r) => {
+      if (selectedMonitorRow && !selectedMonitorRow.matchReq(r)) return false;
       if (dwQueueTypeFilter !== 'ALL' && r.type !== dwQueueTypeFilter) return false;
       if (dwQueueStatusFilter !== 'ALL' && r.status !== dwQueueStatusFilter) return false;
       const dateStr = new Date(r.createdAt).toISOString().slice(0, 10);
@@ -1902,7 +2295,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       if (dwToDate && dateStr > dwToDate) return false;
       return true;
     });
-  }, [dwRequests, dwQueueTypeFilter, dwQueueStatusFilter, dwFromDate, dwToDate]);
+  }, [dwRequests, dwQueueTypeFilter, dwQueueStatusFilter, dwBranchFilter, dashboardMonitorSummary, dwFromDate, dwToDate]);
 
   const handleExportDwCsv = () => {
     const headers = [
@@ -1981,8 +2374,14 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     [downlineAccounts, account]
   );
 
+  const sdmMultiLogins = useMemo(
+    () => downlineAccounts.filter((u) => u.role === 'SDM' && u.isMultiLogin),
+    [downlineAccounts]
+  );
+
   const openCreateDashboardDesk = (multiParentId = '') => {
     setCreateAccError('');
+    setCreateSdmMultiMode(false);
     setCreateMultiParentId(multiParentId);
     setNewAccForm((prev) => ({
       ...prev,
@@ -1998,6 +2397,34 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       creditLimit: 0,
       commissionPct: 0,
       partnershipPct: 0,
+    }));
+    setCreateAccountOpen(true);
+  };
+
+  const openCreateSdmMultiLogin = () => {
+    if (!account) return;
+    setCreateAccError('');
+    setCreateSdmMultiMode(true);
+    setCreateMultiParentId(account.id);
+    setCreateMasterConnectMode('NONE');
+    setConnectDashUsername('');
+    setConnectDashPassword('');
+    setConnectExistingDashId('');
+    setNewAccForm((prev) => ({
+      ...prev,
+      username: '',
+      displayName: '',
+      password: '',
+      role: 'SDM',
+      parentId: account.id,
+      branchName: account.branchName,
+      branchCode: account.branchCode,
+      bucketStatus: 'CLOSED',
+      chips: 0,
+      creditLimit: 0,
+      commissionPct: 0,
+      partnershipPct: 100,
+      enabledSports: [...account.enabledSports],
     }));
     setCreateAccountOpen(true);
   };
@@ -2552,7 +2979,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             </button>
             {isAdminRoot && (
               <span className="hidden xl:inline-flex px-2 py-0.5 rounded bg-white/10 text-[#f5cc2e] font-mono text-[10px] font-bold uppercase tracking-wider shrink-0">
-                Super Duper Master
+                {isMultiLoginStaff ? 'Main Admin Multi-Login' : 'Super Duper Master'}
               </span>
             )}
 
@@ -2846,7 +3273,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               onLogout={onLogout}
               variant="dark"
               extraItems={
-                isAdminRoot ? (
+                isPrimarySdm ? (
                   <button
                     type="button"
                     onClick={() => {
@@ -2929,23 +3356,36 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           <div className="flex items-center gap-2 flex-wrap">
             {isAdminRoot && (
               <>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMintTargetId(account.id);
-                    setMintAmount(10000000);
-                    setMintError('');
-                    setMintOpen(true);
-                  }}
-                  className="px-3.5 py-2 rounded-md bg-emerald-500 text-[#09140d] text-xs font-bold hover:bg-emerald-400 transition-colors inline-flex items-center gap-1.5"
-                >
-                  <Plus className="w-4 h-4" />
-                  Add Unlimited Chips
-                </button>
+                {isPrimarySdm && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMintTargetId(account.id);
+                        setMintAmount(10000000);
+                        setMintError('');
+                        setMintOpen(true);
+                      }}
+                      className="px-3.5 py-2 rounded-md bg-emerald-500 text-[#09140d] text-xs font-bold hover:bg-emerald-400 transition-colors inline-flex items-center gap-1.5"
+                    >
+                      <Plus className="w-4 h-4" />
+                      Add Unlimited Chips
+                    </button>
+                    <button
+                      type="button"
+                      onClick={openCreateSdmMultiLogin}
+                      className="px-3.5 py-2 rounded-md bg-purple-600 hover:bg-purple-700 text-white text-xs font-bold transition-colors inline-flex items-center gap-1.5"
+                    >
+                      <Plus className="w-4 h-4" />
+                      Main Admin Multi-Login
+                    </button>
+                  </>
+                )}
                 <button
                   type="button"
                   onClick={() => {
                     setCreateAccError('');
+                    setCreateSdmMultiMode(false);
                     setCreateMultiParentId('');
                     setCreateMasterConnectMode('NONE');
                     setConnectDashUsername('');
@@ -2962,7 +3402,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                   className="px-3.5 py-2 rounded-md bg-[#f5cc2e] text-[#14120a] text-xs font-bold hover:bg-[#ffd94a] transition-colors inline-flex items-center gap-1.5"
                 >
                   <Plus className="w-4 h-4" />
-                  Create SDM / Master / Dash / User
+                  {isPrimarySdm ? 'Create SDM / Master / Dash / User' : 'Create Master / Dash / User'}
                 </button>
               </>
             )}
@@ -3057,9 +3497,19 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               <div className="p-4 rounded-lg bg-white border border-slate-200">
                 <div className="text-xs text-slate-500 font-medium">Available Chips Pool</div>
                 <div className="text-xl font-mono font-bold text-slate-900 tabular-nums mt-1">
-                  {(liveCaller?.chips ?? account.chips).toLocaleString()}
+                  {(
+                    (isAdminRoot && isMultiLoginStaff
+                      ? accounts.find((a) => a.role === 'SDM' && !a.isMultiLogin)?.chips
+                      : undefined) ??
+                    liveCaller?.chips ??
+                    account.chips
+                  ).toLocaleString()}
                 </div>
-                <div className="text-[11px] text-slate-500 mt-1">{ROLE_LABEL[account.role]}</div>
+                <div className="text-[11px] text-slate-500 mt-1">
+                  {isAdminRoot && isMultiLoginStaff
+                    ? 'Main Admin Multi-Login (Shared SDM Pool)'
+                    : ROLE_LABEL[account.role]}
+                </div>
               </div>
               {isAdminRoot ? (
                 <>
@@ -3144,13 +3594,116 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               </div>
             </section>
 
-            {/* Live Client Deposit & Withdrawal Requests (SDM Root Only; Masters use connected Dashboard Desk) */}
+            {/* All Created Dashboards & Branches · Live Deposit / Withdraw Monitor (SDM View-Only — Approvals inside Dashboard Desk) */}
             {isAdminRoot && (
+            <>
+            <section className="rounded-lg bg-white border border-slate-200 shadow-sm overflow-hidden">
+              <div className="bg-[#0f172a] text-white px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="font-display font-bold text-base text-[#f5cc2e] flex flex-wrap items-center gap-2">
+                    <Layers className="w-4 h-4" />
+                    <span>All Created Dashboards · Branch Deposit &amp; Withdraw Monitor</span>
+                    <span className="px-2 py-0.5 rounded bg-white/15 text-neutral-100 text-[10px] font-mono">
+                      VIEW ONLY · DESK APPROVES
+                    </span>
+                  </h2>
+                  <p className="text-[11px] text-slate-300 mt-0.5">
+                    Live totals for every created Dashboard Desk &amp; Branch (Pending Deposit, Approved Deposit, Pending Withdraw, Approved Withdraw). Approvals &amp; rejections stay locked inside each Dashboard Desk.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 text-xs tabular-nums">
+                  <span className="px-2.5 py-1 rounded bg-white/10 font-mono">
+                    Dashboards: <strong>{dashboardMonitorSummary.totalDashboards}</strong>
+                  </span>
+                  <span className="px-2.5 py-1 rounded bg-emerald-600/85 font-mono">
+                    App. Dep: <strong>{dashboardMonitorSummary.totals.approvedDepCount}</strong> ({dashboardMonitorSummary.totals.approvedDepAmount.toLocaleString()})
+                  </span>
+                  <span className="px-2.5 py-1 rounded bg-sky-600/85 font-mono">
+                    App. Wdrl: <strong>{dashboardMonitorSummary.totals.approvedWdrlCount}</strong> ({dashboardMonitorSummary.totals.approvedWdrlAmount.toLocaleString()})
+                  </span>
+                </div>
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs border-collapse">
+                  <thead>
+                    <tr className="bg-slate-100 text-slate-800 border-b border-slate-200">
+                      <th className="px-4 py-2.5">Dashboard Desk</th>
+                      <th className="px-4 py-2.5">Branch / Master</th>
+                      <th className="px-4 py-2.5 text-right">Pool Chips</th>
+                      <th className="px-4 py-2.5 text-right text-amber-800">Pending Deposit</th>
+                      <th className="px-4 py-2.5 text-right text-emerald-800">Approved Deposit</th>
+                      <th className="px-4 py-2.5 text-right text-orange-800">Pending Withdraw</th>
+                      <th className="px-4 py-2.5 text-right text-sky-800">Approved Withdraw</th>
+                      <th className="px-4 py-2.5 text-right text-rose-700">Rejected</th>
+                      <th className="px-4 py-2.5 text-right">Monitor</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200 tabular-nums">
+                    {dashboardMonitorSummary.rows.length === 0 ? (
+                      <tr>
+                        <td colSpan={9} className="py-6 text-center text-slate-500">
+                          No Dashboards or Branches created yet. Create a Dashboard Desk in User Management to monitor branch activity here.
+                        </td>
+                      </tr>
+                    ) : (
+                      dashboardMonitorSummary.rows.map((row) => (
+                        <tr
+                          key={row.key}
+                          className={`hover:bg-slate-50 ${
+                            dwBranchFilter === row.key ? 'bg-amber-50/80' : ''
+                          }`}
+                        >
+                          <td className="px-4 py-2.5 font-bold text-slate-900">{row.label}</td>
+                          <td className="px-4 py-2.5 text-slate-700">{row.branchLabel}</td>
+                          <td className="px-4 py-2.5 text-right font-mono font-bold text-slate-900">
+                            {row.poolChips.toLocaleString()}
+                          </td>
+                          <td className="px-4 py-2.5 text-right font-mono">
+                            <span className="font-bold text-amber-700">{row.pendingDepCount}</span>
+                            <span className="text-slate-500"> · {row.pendingDepAmount.toLocaleString()}</span>
+                          </td>
+                          <td className="px-4 py-2.5 text-right font-mono">
+                            <span className="font-bold text-emerald-700">{row.approvedDepCount}</span>
+                            <span className="text-slate-500"> · {row.approvedDepAmount.toLocaleString()}</span>
+                          </td>
+                          <td className="px-4 py-2.5 text-right font-mono">
+                            <span className="font-bold text-orange-700">{row.pendingWdrlCount}</span>
+                            <span className="text-slate-500"> · {row.pendingWdrlAmount.toLocaleString()}</span>
+                          </td>
+                          <td className="px-4 py-2.5 text-right font-mono">
+                            <span className="font-bold text-sky-700">{row.approvedWdrlCount}</span>
+                            <span className="text-slate-500"> · {row.approvedWdrlAmount.toLocaleString()}</span>
+                          </td>
+                          <td className="px-4 py-2.5 text-right font-mono font-semibold text-rose-600">
+                            {row.rejectedCount}
+                          </td>
+                          <td className="px-4 py-2.5 text-right whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setDwBranchFilter(row.key);
+                                setDashDwFilter('ALL');
+                                setDashDwTypeFilter('ALL');
+                              }}
+                              className="px-2.5 py-1 rounded bg-slate-900 hover:bg-black text-[#f5cc2e] font-bold text-[11px]"
+                            >
+                              Filter Logs
+                            </button>
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+
             <section className="rounded-lg bg-white border border-slate-200 shadow-sm overflow-hidden">
               <div className="bg-[#0b0b0b] text-white px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h2 className="font-display font-bold text-base text-[#f5cc2e] flex flex-wrap items-center gap-2">
-                    <span>Client Deposit &amp; Withdraw Requests</span>
+                    <span>Live Client Deposit &amp; Withdraw Log (View-Only)</span>
                     <span
                       className={`px-2 py-0.5 rounded text-[11px] font-mono font-bold ${
                         pendingDwCount > 0 ? 'bg-rose-600 text-white' : 'bg-white/15 text-neutral-200'
@@ -3166,10 +3719,24 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                     </span>
                   </h2>
                   <p className="text-[11px] text-neutral-300">
-                    All client Deposit and Withdraw requests appear here live every 5 seconds. Approve or Reject directly from your Master Dashboard.
+                    All branch Pending, Approved, and Rejected requests appear live every 5 seconds. Main Admin monitoring only — approvals are disabled here.
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    value={dwBranchFilter}
+                    onChange={(e) => setDwBranchFilter(e.target.value)}
+                    className="px-2.5 py-1 rounded bg-white/10 border border-white/20 text-xs text-white focus:outline-none"
+                  >
+                    <option value="ALL" className="text-slate-900">
+                      All Dashboards &amp; Branches
+                    </option>
+                    {dashboardMonitorSummary.rows.map((row) => (
+                      <option key={row.key} value={row.key} className="text-slate-900">
+                        {row.label} · {row.branchLabel}
+                      </option>
+                    ))}
+                  </select>
                   <div className="inline-flex rounded-md bg-white/10 p-0.5 border border-white/15 text-xs">
                     <button
                       type="button"
@@ -3235,21 +3802,28 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                     <tr className="bg-slate-100 text-slate-800 border-b border-slate-200">
                       <th className="px-4 py-2.5">Requested</th>
                       <th className="px-4 py-2.5">Client ID</th>
-                      <th className="px-4 py-2.5">Branch</th>
+                      <th className="px-4 py-2.5">Branch / Desk</th>
                       <th className="px-4 py-2.5">Type</th>
                       <th className="px-4 py-2.5">Method / Ref</th>
                       <th className="px-4 py-2.5">Slip</th>
                       <th className="px-4 py-2.5 text-right">Amount (Pts)</th>
                       <th className="px-4 py-2.5">Status / Reason</th>
-                      <th className="px-4 py-2.5 text-right">Actions</th>
+                      <th className="px-4 py-2.5 text-right">Desk Status</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200 tabular-nums">
                     {(() => {
+                      const branchRow =
+                        dwBranchFilter !== 'ALL'
+                          ? dashboardMonitorSummary.rows.find((row) => row.key === dwBranchFilter)
+                          : undefined;
+                      const branchScoped = branchRow
+                        ? dwRequests.filter((r) => branchRow.matchReq(r))
+                        : dwRequests;
                       const byStatus =
                         dashDwFilter === 'PENDING'
-                          ? dwRequests.filter((r) => r.status === 'PENDING')
-                          : dwRequests.slice(0, 20);
+                          ? branchScoped.filter((r) => r.status === 'PENDING')
+                          : branchScoped.slice(0, 30);
                       const list =
                         dashDwTypeFilter === 'ALL'
                           ? byStatus
@@ -3330,27 +3904,12 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                           </td>
                           <td className="px-4 py-2.5 text-right whitespace-nowrap">
                             {req.status === 'PENDING' ? (
-                              <div className="inline-flex items-center gap-1.5">
-                                <button
-                                  type="button"
-                                  disabled={processingDwId === req.id}
-                                  onClick={() => openDwActionModal(req, 'APPROVE')}
-                                  className="px-3 py-1 rounded bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-bold text-[11px]"
-                                >
-                                  Approve
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={processingDwId === req.id}
-                                  onClick={() => openDwActionModal(req, 'REJECT')}
-                                  className="px-3 py-1 rounded bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white font-bold text-[11px]"
-                                >
-                                  Reject
-                                </button>
-                              </div>
+                              <span className="px-2.5 py-1 rounded bg-slate-100 text-slate-600 font-semibold text-[11px]">
+                                View Only · Desk Approves
+                              </span>
                             ) : (
                               <span className="text-slate-500 text-[11px]">
-                                By {req.processedBy || 'Admin'}
+                                By {req.processedBy || 'Dashboard Desk'}
                               </span>
                             )}
                           </td>
@@ -3361,6 +3920,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                 </table>
               </div>
             </section>
+            </>
             )}
 
             {/* Read-Only Branch Clients (Signup + Manual) & Connected Dashboard Desks on Master Panel */}
@@ -3747,6 +4307,712 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               </section>
             )}
 
+            {/* SDM Live Bonus Campaign Editor (Saves & Publishes Live to Client Site Immediately) */}
+            {isAdminRoot && (
+              <section className="rounded-lg bg-white border border-violet-300 shadow-sm overflow-hidden">
+                <div className="bg-[#1b112c] text-white px-5 py-3 flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 className="font-display font-bold text-base text-[#f5cc2e] flex items-center gap-2">
+                      <Gift className="w-4 h-4 text-violet-300" />
+                      <span>Client Bonus Code &amp; 3x Wagering Campaign (Live)</span>
+                    </h2>
+                    <p className="text-[11px] text-violet-200">
+                      Set how much bonus to give, the promo code, and wagering multiplier (default 3x real-money bet before bonus unlocks to withdraw or play). Saving pushes live immediately.
+                    </p>
+                  </div>
+                  <label className="inline-flex items-center gap-2 text-xs font-bold bg-white/10 px-3 py-1.5 rounded-md cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={bonusConfigDraft.enabled}
+                      onChange={(e) => {
+                        setBonusDirty(true);
+                        setBonusConfigDraft((prev) => ({ ...prev, enabled: e.target.checked }));
+                      }}
+                      className="rounded border-white/30 text-violet-500"
+                    />
+                    <span>{bonusConfigDraft.enabled ? 'Campaign LIVE' : 'Campaign PAUSED'}</span>
+                  </label>
+                </div>
+
+                <form onSubmit={handleSaveBonusConfig} className="p-4 sm:p-5 space-y-3 text-xs">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">Bonus Code (Client Applies)</label>
+                      <input
+                        type="text"
+                        value={bonusConfigDraft.bonusCode}
+                        onChange={(e) => {
+                          setBonusDirty(true);
+                          setBonusConfigDraft((prev) => ({
+                            ...prev,
+                            bonusCode: e.target.value.toUpperCase(),
+                          }));
+                        }}
+                        placeholder="WIN500"
+                        className="w-full px-3 py-2 rounded-md border border-slate-300 font-mono uppercase text-sm font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-violet-500"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">Bonus Type</label>
+                      <select
+                        value={bonusConfigDraft.bonusMode}
+                        onChange={(e) => {
+                          setBonusDirty(true);
+                          setBonusConfigDraft((prev) => ({
+                            ...prev,
+                            bonusMode: e.target.value === 'FIXED' ? 'FIXED' : 'PERCENT_DEPOSIT',
+                          }));
+                        }}
+                        className="w-full px-3 py-2 rounded-md border border-slate-300 text-sm text-slate-900 bg-white focus:outline-none focus:ring-2 focus:ring-violet-500"
+                      >
+                        <option value="PERCENT_DEPOSIT">% on Deposit Amount</option>
+                        <option value="FIXED">Fixed Bonus Amount (₹ / Pts)</option>
+                      </select>
+                    </div>
+
+                    {bonusConfigDraft.bonusMode === 'FIXED' ? (
+                      <div>
+                        <label className="block font-bold text-slate-700 mb-1">Fixed Bonus Amount</label>
+                        <input
+                          type="number"
+                          min={1}
+                          value={bonusConfigDraft.fixedAmount}
+                          onChange={(e) => {
+                            setBonusDirty(true);
+                            setBonusConfigDraft((prev) => ({ ...prev, fixedAmount: Number(e.target.value) }));
+                          }}
+                          className="w-full px-3 py-2 rounded-md border border-slate-300 font-mono text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-violet-500"
+                        />
+                      </div>
+                    ) : (
+                      <div>
+                        <label className="block font-bold text-slate-700 mb-1">Bonus Percentage (%)</label>
+                        <input
+                          type="number"
+                          min={1}
+                          max={1000}
+                          value={bonusConfigDraft.bonusPercent}
+                          onChange={(e) => {
+                            setBonusDirty(true);
+                            setBonusConfigDraft((prev) => ({ ...prev, bonusPercent: Number(e.target.value) }));
+                          }}
+                          className="w-full px-3 py-2 rounded-md border border-slate-300 font-mono text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-violet-500"
+                        />
+                      </div>
+                    )}
+
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">Real-Money Wager Multiplier (x)</label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={50}
+                        value={bonusConfigDraft.wagerMultiplier}
+                        onChange={(e) => {
+                          setBonusDirty(true);
+                          setBonusConfigDraft((prev) => ({ ...prev, wagerMultiplier: Number(e.target.value) }));
+                        }}
+                        className="w-full px-3 py-2 rounded-md border border-slate-300 font-mono text-sm font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-violet-500"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">Max Bonus Cap (0 = No Cap)</label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={bonusConfigDraft.maxBonusAmount}
+                        onChange={(e) => {
+                          setBonusDirty(true);
+                          setBonusConfigDraft((prev) => ({ ...prev, maxBonusAmount: Number(e.target.value) }));
+                        }}
+                        className="w-full px-3 py-2 rounded-md border border-slate-300 font-mono text-sm text-slate-900"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">Min Qualifying Deposit</label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={bonusConfigDraft.minDeposit}
+                        onChange={(e) => {
+                          setBonusDirty(true);
+                          setBonusConfigDraft((prev) => ({ ...prev, minDeposit: Number(e.target.value) }));
+                        }}
+                        className="w-full px-3 py-2 rounded-md border border-slate-300 font-mono text-sm text-slate-900"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">Banner Title</label>
+                      <input
+                        type="text"
+                        value={bonusConfigDraft.title}
+                        onChange={(e) => {
+                          setBonusDirty(true);
+                          setBonusConfigDraft((prev) => ({ ...prev, title: e.target.value }));
+                        }}
+                        placeholder="Welcome Joining Bonus"
+                        className="w-full px-3 py-2 rounded-md border border-slate-300 text-sm text-slate-900"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">Subtitle / Terms Note</label>
+                      <input
+                        type="text"
+                        value={bonusConfigDraft.subtitle}
+                        onChange={(e) => {
+                          setBonusDirty(true);
+                          setBonusConfigDraft((prev) => ({ ...prev, subtitle: e.target.value }));
+                        }}
+                        placeholder="Complete 3x real-money bets to unlock"
+                        className="w-full px-3 py-2 rounded-md border border-slate-300 text-sm text-slate-900"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                    <span className="text-[11px] text-slate-600">
+                      Rule: Player applies <strong>{bonusConfigDraft.bonusCode}</strong> → bonus goes to Locked Bonus Wallet → player places <strong>{bonusConfigDraft.wagerMultiplier}x</strong> real-money bets first → bonus auto-unlocks for betting or withdrawal.
+                    </span>
+                    <button
+                      type="submit"
+                      disabled={bonusBusy}
+                      className="px-5 py-2.5 rounded-md bg-violet-700 hover:bg-violet-800 text-white font-extrabold text-xs shadow-sm disabled:opacity-60"
+                    >
+                      {bonusBusy ? 'Publishing Live...' : 'Save Bonus & Publish Live'}
+                    </button>
+                  </div>
+                  {bonusError && (
+                    <div className="p-2.5 rounded bg-rose-50 border border-rose-200 text-rose-700 font-semibold">
+                      {bonusError}
+                    </div>
+                  )}
+                </form>
+              </section>
+            )}
+
+            {/* SDM Live Domains, Backup Mirrors & Short Link Manager (/c, /m, /go/:slug) */}
+            {isAdminRoot && (() => {
+              const currentOrigin = typeof window !== 'undefined' ? window.location.origin : '';
+              const activeClientBase = (domainConfigDraft.primaryClientUrl || currentOrigin).replace(/\/+$/, '');
+              const activeMasterBase = (domainConfigDraft.primaryMasterUrl || `${currentOrigin}/m`).replace(/\/+$/, '');
+              const quickLinks = [
+                { key: 'short-client', title: 'Short Client Link', url: `${activeClientBase}/c` },
+                { key: 'short-signup', title: 'Short Signup Link', url: `${activeClientBase}/c/signup` },
+                { key: 'short-master', title: 'Short Master / Admin Link', url: activeMasterBase },
+                { key: 'short-cb', title: 'BETNEX Callback URL', url: `${activeClientBase}/api/betnex/callback` },
+              ];
+
+              return (
+                <section className="rounded-lg bg-white border border-sky-300 shadow-sm overflow-hidden">
+                  <div className="bg-[#0c1b2a] text-white px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <h2 className="font-display font-bold text-base text-[#f5cc2e] flex items-center gap-2">
+                        <Globe className="w-4 h-4 text-sky-400" />
+                        <span>Live Domains, Backup Mirrors &amp; Short Links (/c, /m, /go/...)</span>
+                      </h2>
+                      <p className="text-[11px] text-sky-100/80">
+                        Agar link block ho toh yahan se naya domain ya backup mirror 1 click mein live karein — code change ki zaroorat nahi.
+                      </p>
+                    </div>
+                    {domainDirty && (
+                      <span className="px-2.5 py-1 rounded bg-amber-500/20 border border-amber-400/50 text-amber-200 text-[11px] font-bold">
+                        Unsaved Changes
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="p-4 sm:p-5 space-y-5 text-xs">
+                    {/* Quick Copy Active Short Links */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                      {quickLinks.map((ql) => (
+                        <div
+                          key={ql.key}
+                          className="p-2.5 rounded-md border border-slate-200 bg-slate-50 flex flex-col justify-between gap-2"
+                        >
+                          <div className="min-w-0">
+                            <div className="text-[11px] font-bold text-slate-700">{ql.title}</div>
+                            <div className="font-mono text-[11px] text-sky-800 break-all mt-0.5">{ql.url}</div>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => handleCopyDomainLink(ql.url, ql.key)}
+                              className="px-2.5 py-1 rounded bg-slate-900 hover:bg-slate-800 text-white font-semibold inline-flex items-center gap-1 text-[11px]"
+                            >
+                              <Copy className="w-3 h-3" />
+                              <span>{copiedDomainKey === ql.key ? 'Copied!' : 'Copy'}</span>
+                            </button>
+                            {ql.key !== 'short-cb' && (
+                              <a
+                                href={ql.url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="px-2 py-1 rounded border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 font-semibold inline-flex items-center gap-1 text-[11px]"
+                              >
+                                <ExternalLink className="w-3 h-3" />
+                                <span>Open</span>
+                              </a>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+
+                    {/* Primary Domain Configuration Form */}
+                    <form onSubmit={handleSaveDomainConfigForm} className="grid grid-cols-1 md:grid-cols-4 gap-3 items-end">
+                      <div>
+                        <label className="block font-bold text-slate-700 mb-1">
+                          Active Primary Client URL
+                        </label>
+                        <input
+                          type="text"
+                          value={domainConfigDraft.primaryClientUrl}
+                          onChange={(e) => {
+                            setDomainDirty(true);
+                            setDomainConfigDraft((prev) => ({ ...prev, primaryClientUrl: e.target.value }));
+                          }}
+                          placeholder="https://wz99.in (blank = current host)"
+                          className="w-full px-3 py-2 rounded-md border border-slate-300 font-mono text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-sky-500"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-bold text-slate-700 mb-1">
+                          Active Master / Admin URL (Optional)
+                        </label>
+                        <input
+                          type="text"
+                          value={domainConfigDraft.primaryMasterUrl}
+                          onChange={(e) => {
+                            setDomainDirty(true);
+                            setDomainConfigDraft((prev) => ({ ...prev, primaryMasterUrl: e.target.value }));
+                          }}
+                          placeholder="https://admin.wz99.in or https://wz99.in/m"
+                          className="w-full px-3 py-2 rounded-md border border-slate-300 font-mono text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-sky-500"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-bold text-slate-700 mb-1">
+                          Active Mirror Note
+                        </label>
+                        <input
+                          type="text"
+                          value={domainConfigDraft.activeDomainNote || ''}
+                          onChange={(e) => {
+                            setDomainDirty(true);
+                            setDomainConfigDraft((prev) => ({ ...prev, activeDomainNote: e.target.value }));
+                          }}
+                          placeholder="e.g. Mirror #2 Live for India"
+                          className="w-full px-3 py-2 rounded-md border border-slate-300 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-sky-500"
+                        />
+                      </div>
+                      <div>
+                        <button
+                          type="submit"
+                          disabled={domainBusy}
+                          className="w-full px-4 py-2.5 rounded-md bg-sky-700 hover:bg-sky-800 text-white font-extrabold text-xs shadow-sm disabled:opacity-60"
+                        >
+                          {domainBusy ? 'Saving...' : 'Save Domain Settings'}
+                        </button>
+                      </div>
+                    </form>
+
+                    {/* Backup Mirrors Pool */}
+                    <div className="rounded-md border border-slate-200 p-3.5 bg-slate-50/70 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <div className="font-bold text-slate-900 flex items-center gap-1.5">
+                            <RefreshCw className="w-3.5 h-3.5 text-sky-700" />
+                            <span>Backup Mirror Domains (1-Click Switch if Blocked)</span>
+                          </div>
+                          <div className="text-[11px] text-slate-500">
+                            Railway Custom Domains mein backup domains lagayein aur yahan save rakhein. Block hone par 1 click mein Activate karein.
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2 w-full sm:w-auto">
+                          <input
+                            type="text"
+                            value={newBackupDomainInput}
+                            onChange={(e) => setNewBackupDomainInput(e.target.value)}
+                            placeholder="e.g. wz88.in or play.wz77.com"
+                            className="flex-1 sm:w-56 px-3 py-1.5 rounded border border-slate-300 bg-white font-mono text-xs text-slate-900"
+                          />
+                          <button
+                            type="button"
+                            disabled={domainBusy || !newBackupDomainInput.trim()}
+                            onClick={handleAddBackupMirror}
+                            className="px-3 py-1.5 rounded bg-slate-900 hover:bg-slate-800 text-white font-bold inline-flex items-center gap-1 disabled:opacity-50"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            <span>Add Mirror</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      {domainConfigDraft.backupDomains.length === 0 ? (
+                        <div className="text-[11px] text-slate-500 italic">
+                          No backup mirror domains added yet. Add 1-2 extra short domains above so switching takes 1 second if your main URL is blocked.
+                        </div>
+                      ) : (
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                          {domainConfigDraft.backupDomains.map((mirror) => (
+                            <div
+                              key={mirror}
+                              className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded border border-slate-200 bg-white"
+                            >
+                              <div className="min-w-0">
+                                <div className="font-mono font-bold text-slate-900 truncate">{mirror}</div>
+                                <div className="font-mono text-[10px] text-slate-500 truncate">{mirror}/c</div>
+                              </div>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                <button
+                                  type="button"
+                                  disabled={domainBusy}
+                                  onClick={() => handleActivateBackupMirror(mirror)}
+                                  className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px]"
+                                >
+                                  Activate
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleCopyDomainLink(`${mirror}/c`, `mir-${mirror}`)}
+                                  className="px-2 py-1 rounded border border-slate-300 hover:bg-slate-100 text-slate-700 font-semibold text-[11px]"
+                                >
+                                  {copiedDomainKey === `mir-${mirror}` ? 'Copied' : 'Copy /c'}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={domainBusy}
+                                  onClick={() => handleRemoveBackupMirror(mirror)}
+                                  className="p-1 rounded text-rose-600 hover:bg-rose-50"
+                                  title="Remove mirror"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Custom Short Links (/go/:slug) Builder & Table */}
+                    <div className="rounded-md border border-slate-200 p-3.5 space-y-3">
+                      <div>
+                        <div className="font-bold text-slate-900 flex items-center gap-1.5">
+                          <Link2 className="w-3.5 h-3.5 text-sky-700" />
+                          <span>Custom Short Links (/go/slug)</span>
+                        </div>
+                        <div className="text-[11px] text-slate-500">
+                          Short links clients ko share karein. Agar domain ya WhatsApp/APK badle, bas destination update karein — purana short link automatic naye URL par redirect karega.
+                        </div>
+                      </div>
+
+                      <form onSubmit={handleAddShortLink} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2 items-end">
+                        <div>
+                          <label className="block font-semibold text-slate-700 mb-1">Short Slug (/go/...)</label>
+                          <input
+                            type="text"
+                            value={newShortSlug}
+                            onChange={(e) => setNewShortSlug(e.target.value.toLowerCase().replace(/[^a-z0-9_-]/g, ''))}
+                            placeholder="vip / app / wa"
+                            className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono text-xs text-slate-900"
+                          />
+                        </div>
+                        <div>
+                          <label className="block font-semibold text-slate-700 mb-1">Label</label>
+                          <input
+                            type="text"
+                            value={newShortLabel}
+                            onChange={(e) => setNewShortLabel(e.target.value)}
+                            placeholder="VIP Play Link"
+                            className="w-full px-2.5 py-1.5 rounded border border-slate-300 text-xs text-slate-900"
+                          />
+                        </div>
+                        <div>
+                          <label className="block font-semibold text-slate-700 mb-1">Type</label>
+                          <select
+                            value={newShortTargetType}
+                            onChange={(e) => {
+                              const nextType = e.target.value === 'URL' ? 'URL' : 'INTERNAL';
+                              setNewShortTargetType(nextType);
+                              setNewShortTarget(nextType === 'INTERNAL' ? '/c' : 'https://');
+                            }}
+                            className="w-full px-2.5 py-1.5 rounded border border-slate-300 text-xs text-slate-900 bg-white"
+                          >
+                            <option value="INTERNAL">Site Page (/c, /c/signup, /m)</option>
+                            <option value="URL">External / Mirror URL (https://)</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block font-semibold text-slate-700 mb-1">Destination Target</label>
+                          <input
+                            type="text"
+                            value={newShortTarget}
+                            onChange={(e) => setNewShortTarget(e.target.value)}
+                            placeholder={newShortTargetType === 'INTERNAL' ? '/c' : 'https://newmirror.com/c'}
+                            className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono text-xs text-slate-900"
+                          />
+                        </div>
+                        <button
+                          type="submit"
+                          disabled={domainBusy}
+                          className="px-3 py-1.5 rounded bg-sky-700 hover:bg-sky-800 text-white font-bold inline-flex items-center justify-center gap-1 h-[30px]"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>Add Short Link</span>
+                        </button>
+                      </form>
+
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-left text-xs border-collapse">
+                          <thead>
+                            <tr className="bg-slate-100 text-slate-800 border-b border-slate-200">
+                              <th className="px-3 py-2">Short URL</th>
+                              <th className="px-3 py-2">Label</th>
+                              <th className="px-3 py-2">Destination</th>
+                              <th className="px-3 py-2 text-center">Clicks</th>
+                              <th className="px-3 py-2 text-center">Status</th>
+                              <th className="px-3 py-2 text-center">Actions</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-200">
+                            {domainConfigDraft.shortLinks.length === 0 ? (
+                              <tr>
+                                <td colSpan={6} className="py-4 text-center text-slate-500">
+                                  No short links configured yet.
+                                </td>
+                              </tr>
+                            ) : (
+                              domainConfigDraft.shortLinks.map((item) => {
+                                const fullShortUrl = `${activeClientBase}/go/${item.slug}`;
+                                return (
+                                  <tr key={item.id} className="hover:bg-slate-50">
+                                    <td className="px-3 py-2 font-mono font-bold text-sky-800">
+                                      /go/{item.slug}
+                                    </td>
+                                    <td className="px-3 py-2 text-slate-800 font-medium">{item.label}</td>
+                                    <td className="px-3 py-2 font-mono text-[11px] text-slate-600 max-w-[260px] truncate">
+                                      <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 mr-1.5 text-[10px]">
+                                        {item.targetType}
+                                      </span>
+                                      {item.target}
+                                    </td>
+                                    <td className="px-3 py-2 text-center font-mono font-bold text-slate-700">
+                                      {item.clicks ?? 0}
+                                    </td>
+                                    <td className="px-3 py-2 text-center">
+                                      <button
+                                        type="button"
+                                        disabled={domainBusy}
+                                        onClick={() => handleToggleShortLink(item.id)}
+                                        className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                                          item.enabled
+                                            ? 'bg-emerald-100 text-emerald-800'
+                                            : 'bg-slate-200 text-slate-600'
+                                        }`}
+                                      >
+                                        {item.enabled ? 'ACTIVE' : 'PAUSED'}
+                                      </button>
+                                    </td>
+                                    <td className="px-3 py-2 text-center">
+                                      <div className="inline-flex items-center gap-1.5">
+                                        <button
+                                          type="button"
+                                          onClick={() => handleCopyDomainLink(fullShortUrl, `sl-${item.id}`)}
+                                          className="px-2 py-1 rounded bg-slate-900 hover:bg-slate-800 text-white font-semibold inline-flex items-center gap-1 text-[10px]"
+                                        >
+                                          <Copy className="w-3 h-3" />
+                                          <span>{copiedDomainKey === `sl-${item.id}` ? 'Copied' : 'Copy'}</span>
+                                        </button>
+                                        <button
+                                          type="button"
+                                          disabled={domainBusy}
+                                          onClick={() => handleDeleteShortLink(item.id, item.slug)}
+                                          className="p-1 rounded text-rose-600 hover:bg-rose-50"
+                                          title="Delete short link"
+                                        >
+                                          <Trash2 className="w-3.5 h-3.5" />
+                                        </button>
+                                      </div>
+                                    </td>
+                                  </tr>
+                                );
+                              })
+                            )}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+
+                    <div className="p-3 rounded bg-sky-50 border border-sky-200 text-[11px] text-sky-900 space-y-1">
+                      <div className="font-bold">Self-Service Quick Guide (No Code Update Needed):</div>
+                      <div>1. Naya short domain (jaise <span className="font-mono font-bold">wz99.in</span>) Railway → Settings → Networking → Custom Domain mein add karein.</div>
+                      <div>2. Yahan Backup Mirrors mein add karke <span className="font-bold">Activate</span> dabayein — sabhi client &amp; short links turant naye domain par shift ho jayenge.</div>
+                      <div>3. <span className="font-mono font-bold">/c</span> (Client), <span className="font-mono font-bold">/m</span> (Master/Admin), aur <span className="font-mono font-bold">/go/play</span> hamesha short route ke taur par kaam karte hain.</div>
+                    </div>
+
+                    {domainError && (
+                      <div className="p-2.5 rounded bg-rose-50 border border-rose-200 text-rose-700 font-semibold">
+                        {domainError}
+                      </div>
+                    )}
+                  </div>
+                </section>
+              );
+            })()}
+
+            {/* Main Admin Multi-Login Staff Panel (Primary SDM Only) */}
+            {isPrimarySdm && (
+              <section className="rounded-lg bg-white border border-purple-200 shadow-sm overflow-hidden">
+                <div className="bg-[#1b112c] text-white px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 className="font-display font-bold text-base text-[#f5cc2e] flex items-center gap-2">
+                      <Users className="w-4 h-4 text-purple-300" />
+                      <span>Main Admin Multi-Login Staff</span>
+                      <span className="px-2 py-0.5 rounded bg-white/15 text-white text-[11px] font-mono">
+                        {sdmMultiLogins.length} Login(s)
+                      </span>
+                    </h2>
+                    <p className="text-[11px] text-purple-200">
+                      Create &amp; manage Main Admin staff logins for shared branch monitoring, Master setup, bonus control, and reporting (cannot mint chips or delete accounts).
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={openCreateSdmMultiLogin}
+                    className="px-3.5 py-2 rounded-md bg-purple-600 hover:bg-purple-700 text-white text-xs font-bold inline-flex items-center gap-1.5 shrink-0"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Add Main Admin Multi-Login</span>
+                  </button>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs border-collapse">
+                    <thead>
+                      <tr className="bg-slate-100 text-slate-800 border-b border-slate-200">
+                        <th className="px-4 py-2.5">Username</th>
+                        <th className="px-4 py-2.5">Display Name</th>
+                        <th className="px-4 py-2.5">2FA Status</th>
+                        <th className="px-4 py-2.5">Status</th>
+                        <th className="px-4 py-2.5">Created</th>
+                        <th className="px-4 py-2.5 text-center">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200">
+                      {sdmMultiLogins.length === 0 ? (
+                        <tr>
+                          <td colSpan={6} className="py-5 text-center text-slate-500">
+                            No Main Admin Multi-Login staff added yet. Click &quot;Add Main Admin Multi-Login&quot; above to create one.
+                          </td>
+                        </tr>
+                      ) : (
+                        sdmMultiLogins.map((ml) => (
+                          <tr key={ml.id} className="hover:bg-slate-50">
+                            <td className="px-4 py-2.5 font-bold text-slate-900">
+                              <div className="flex items-center gap-1.5">
+                                <span>{ml.username}</span>
+                                <span className="px-1.5 py-0.5 rounded bg-purple-100 text-purple-800 text-[10px] font-bold">
+                                  SDM MULTI
+                                </span>
+                              </div>
+                            </td>
+                            <td className="px-4 py-2.5 text-slate-700">{ml.displayName}</td>
+                            <td className="px-4 py-2.5">
+                              <span
+                                className={`px-2 py-0.5 rounded font-bold text-[10px] ${
+                                  ml.twoFactorEnabled
+                                    ? 'bg-emerald-100 text-emerald-800'
+                                    : 'bg-slate-100 text-slate-600'
+                                }`}
+                              >
+                                {ml.twoFactorEnabled ? '2FA ACTIVE' : '2FA OFF'}
+                              </span>
+                            </td>
+                            <td className="px-4 py-2.5">
+                              <span
+                                className={`px-2 py-0.5 rounded font-bold text-[10px] ${
+                                  ml.userLocked ? 'bg-rose-100 text-rose-800' : 'bg-emerald-100 text-emerald-800'
+                                }`}
+                              >
+                                {ml.userLocked ? 'LOCKED' : 'ACTIVE'}
+                              </span>
+                            </td>
+                            <td className="px-4 py-2.5 text-slate-500 whitespace-nowrap">
+                              {new Date(ml.createdAt).toLocaleDateString()}
+                            </td>
+                            <td className="px-4 py-2.5">
+                              <div className="flex items-center justify-center gap-1">
+                                <button
+                                  type="button"
+                                  title="P - Reset Password"
+                                  onClick={() => {
+                                    setResetPwTarget(ml);
+                                    setResetPwValue('');
+                                    setResetPwCallerPw('');
+                                    setResetPwError('');
+                                  }}
+                                  className="px-2 h-7 rounded bg-[#0e7490] hover:bg-[#0891b2] text-white font-bold text-[10px] inline-flex items-center gap-1"
+                                >
+                                  <KeyRound className="w-3 h-3" />
+                                  <span>Reset PW</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  title="CS - Lock / Unlock"
+                                  onClick={() => {
+                                    setLockModalTarget(ml);
+                                    setStatusSelectValue(ml.userLocked ? 'USER_LOCKED' : 'ACTIVE');
+                                    setStatusCallerPw('');
+                                    setStatusRemark('');
+                                    setStatusError('');
+                                  }}
+                                  className={`w-7 h-7 rounded font-bold text-xs flex items-center justify-center ${
+                                    ml.userLocked ? 'bg-rose-600 text-white' : 'bg-[#ec6b98] hover:bg-[#db5483] text-white'
+                                  }`}
+                                >
+                                  CS
+                                </button>
+                                <button
+                                  type="button"
+                                  title="Session Expiry & Force Logout"
+                                  onClick={() => {
+                                    setSessionModalTarget(ml);
+                                    setSessionExpiryDraft(
+                                      ml.sessionExpiryMinutes !== undefined ? String(ml.sessionExpiryMinutes) : ''
+                                    );
+                                    setSessionForceExpire(false);
+                                    setSessionError('');
+                                  }}
+                                  className="w-7 h-7 rounded bg-purple-700 hover:bg-purple-800 text-white flex items-center justify-center"
+                                >
+                                  <Clock className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  title="Delete Main Admin Multi-Login"
+                                  onClick={() => {
+                                    setDeleteTarget(ml);
+                                    setDeleteError('');
+                                  }}
+                                  className="w-7 h-7 rounded bg-rose-700 hover:bg-rose-800 text-white flex items-center justify-center"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+            )}
+
             {/* Sports & Game API Cards */}
             <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
               {DASHBOARD_SPORTS.map((item) => {
@@ -4012,6 +5278,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                       <option value="BR">BR (Branch)</option>
                       <option value="DASHBOARD">DASHBOARD (Pending D/W Desk)</option>
                       <option value="CLIENT">CLIENT (All Players)</option>
+                      <option value="SDM">SDM (Main Admin &amp; Multi-Login)</option>
                     </>
                   ) : (
                     <>
@@ -4052,6 +5319,15 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                       }`}
                     >
                       Clients
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setRoleFilter('SDM')}
+                      className={`px-2.5 py-1 rounded font-bold ${
+                        roleFilter === 'SDM' ? 'bg-purple-700 text-white' : 'text-slate-600'
+                      }`}
+                    >
+                      Main Admin Multi
                     </button>
                   </div>
                 )}
@@ -4102,28 +5378,41 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                   Claim Commission ({(account.affComm ?? 0).toFixed(2)})
                 </button>
                 {isAdminRoot && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setCreateAccError('');
-                      setCreateMultiParentId('');
-                      setCreateMasterConnectMode('NONE');
-                      setConnectDashUsername('');
-                      setConnectDashPassword('');
-                      setConnectExistingDashId('');
-                      setNewAccForm((prev) => ({
-                        ...prev,
-                        parentId: inspectParentId || account.id,
-                        role: 'M',
-                        password: '',
-                      }));
-                      setCreateAccountOpen(true);
-                    }}
-                    className="px-3 py-1.5 rounded-md bg-[#f5cc2e] hover:bg-[#eab308] text-[#14120a] text-xs font-bold inline-flex items-center gap-1"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    Add SDM / Master / Dash / User
-                  </button>
+                  <>
+                    {isPrimarySdm && (
+                      <button
+                        type="button"
+                        onClick={openCreateSdmMultiLogin}
+                        className="px-3 py-1.5 rounded-md bg-purple-600 hover:bg-purple-700 text-white text-xs font-bold inline-flex items-center gap-1"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        Add Main Admin Multi-Login
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCreateAccError('');
+                        setCreateSdmMultiMode(false);
+                        setCreateMultiParentId('');
+                        setCreateMasterConnectMode('NONE');
+                        setConnectDashUsername('');
+                        setConnectDashPassword('');
+                        setConnectExistingDashId('');
+                        setNewAccForm((prev) => ({
+                          ...prev,
+                          parentId: inspectParentId || account.id,
+                          role: 'M',
+                          password: '',
+                        }));
+                        setCreateAccountOpen(true);
+                      }}
+                      className="px-3 py-1.5 rounded-md bg-[#f5cc2e] hover:bg-[#eab308] text-[#14120a] text-xs font-bold inline-flex items-center gap-1"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      {isPrimarySdm ? 'Add SDM / Master / Dash / User' : 'Add Master / Dash / User'}
+                    </button>
+                  </>
                 )}
               </div>
 
@@ -4156,11 +5445,19 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               {[
                 {
                   label: 'Available Balance',
-                  value: (liveCaller?.chips ?? account.chips).toLocaleString('en-IN', {
+                  value: (
+                    (isAdminRoot && isMultiLoginStaff
+                      ? accounts.find((a) => a.role === 'SDM' && !a.isMultiLogin)?.chips
+                      : undefined) ??
+                    liveCaller?.chips ??
+                    account.chips
+                  ).toLocaleString('en-IN', {
                     minimumFractionDigits: 2,
                     maximumFractionDigits: 2,
                   }),
-                  sub: `${liveCaller?.username || account.username} (${liveCaller?.role || account.role})`,
+                  sub: `${liveCaller?.username || account.username} (${
+                    isAdminRoot && isMultiLoginStaff ? 'SDM MULTI' : liveCaller?.role || account.role
+                  })`,
                   color: 'text-slate-900',
                 },
                 {
@@ -4177,13 +5474,17 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                 {
                   label: 'Upline P/L',
                   value: (isAdminRoot
-                    ? downlineAccounts.filter((a) => a.role !== 'CLIENT').reduce((s, a) => s + a.uplinkPL, 0)
+                    ? downlineAccounts
+                        .filter((a) => a.role !== 'CLIENT' && a.role !== 'SDM')
+                        .reduce((s, a) => s + a.uplinkPL, 0)
                     : (liveCaller?.uplinkPL ?? account.uplinkPL)
                   ).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
                   sub: isAdminRoot ? 'Combined Masters Upline' : 'My Branch Upline P/L',
                   color:
                     (isAdminRoot
-                      ? downlineAccounts.filter((a) => a.role !== 'CLIENT').reduce((s, a) => s + a.uplinkPL, 0)
+                      ? downlineAccounts
+                          .filter((a) => a.role !== 'CLIENT' && a.role !== 'SDM')
+                          .reduce((s, a) => s + a.uplinkPL, 0)
                       : (liveCaller?.uplinkPL ?? account.uplinkPL)) >= 0
                       ? 'text-emerald-700'
                       : 'text-rose-600',
@@ -4295,7 +5596,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                           <td className="px-3 py-3 font-mono text-slate-500">{idx + 1}</td>
                           <td className="px-3 py-3 whitespace-nowrap">
                             <div className="flex items-center gap-1.5">
-                              {u.role !== 'CLIENT' ? (
+                              {u.role !== 'CLIENT' && u.role !== 'SDM' ? (
                                 <button
                                   type="button"
                                   onClick={() => setInspectParentId(u.id)}
@@ -4338,12 +5639,18 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                             <div className="flex flex-wrap items-center gap-1">
                               <span
                                 className={`px-2 py-0.5 rounded font-bold text-[11px] ${
-                                  u.role === 'DASHBOARD'
+                                  u.role === 'SDM'
+                                    ? 'bg-purple-100 text-purple-800'
+                                    : u.role === 'DASHBOARD'
                                     ? 'bg-indigo-100 text-indigo-800'
                                     : 'bg-[#d1fae5] text-[#065f46]'
                                 }`}
                               >
-                                {u.isMultiLogin ? 'MULTI-LOGIN' : u.role}
+                                {u.role === 'SDM' && u.isMultiLogin
+                                  ? 'SDM MULTI-LOGIN'
+                                  : u.isMultiLogin
+                                  ? 'MULTI-LOGIN'
+                                  : u.role}
                               </span>
                               {u.role === 'CLIENT' && (
                                 <span
@@ -4360,9 +5667,15 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                           </td>
                           {isAdminRoot && (
                             <td className="px-3 py-3 text-center whitespace-nowrap">
-                              {u.role === 'DASHBOARD' ? (
+                              {u.role === 'DASHBOARD' || u.role === 'SDM' ? (
                                 <span className="px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 text-[10px] font-semibold">
-                                  {u.isMultiLogin ? 'Multi-Login Desk' : 'Pending D/W Desk'}
+                                  {u.role === 'SDM'
+                                    ? u.isMultiLogin
+                                      ? 'Main Admin Staff'
+                                      : 'Primary Main Admin'
+                                    : u.isMultiLogin
+                                    ? 'Multi-Login Desk'
+                                    : 'Pending D/W Desk'}
                                 </span>
                               ) : u.role !== 'CLIENT' ? (
                                 <button
@@ -4439,7 +5752,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                           </td>
                           <td className="px-3 py-3 whitespace-nowrap">
                             <div className="flex items-center justify-center gap-1">
-                              {((isAdminRoot && u.role !== 'DASHBOARD') ||
+                              {((isAdminRoot && u.role !== 'DASHBOARD' && u.role !== 'SDM') ||
                                 (!isAdminRoot && u.role === 'DASHBOARD' && !u.isMultiLogin)) && (
                                 <>
                                   <button
@@ -4512,7 +5825,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                                   </button>
                                 </>
                               )}
-                              {isAdminRoot && u.role !== 'CLIENT' && u.role !== 'DASHBOARD' && (
+                              {isAdminRoot && u.role !== 'CLIENT' && u.role !== 'DASHBOARD' && u.role !== 'SDM' && (
                                 <button
                                   type="button"
                                   title="S - Settlement"
@@ -4531,7 +5844,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                                   S
                                 </button>
                               )}
-                              {isAdminRoot && (
+                              {isAdminRoot && (u.role !== 'SDM' || (isPrimarySdm && u.isMultiLogin)) && (
                                 <>
                                   <button
                                     type="button"
@@ -4583,7 +5896,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                                   </button>
                                 </>
                               )}
-                              {isAdminRoot && u.twoFactorEnabled && (
+                              {isAdminRoot && u.twoFactorEnabled && (u.role !== 'SDM' || (isPrimarySdm && u.isMultiLogin)) && (
                                 <button
                                   type="button"
                                   title="SDM: Remove Google Authenticator (2FA)"
@@ -4593,7 +5906,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                                   <ShieldOff className="w-3.5 h-3.5" />
                                 </button>
                               )}
-                              {isAdminRoot && u.role !== 'CLIENT' && (
+                              {isAdminRoot && u.role !== 'CLIENT' && (u.role !== 'SDM' || (isPrimarySdm && u.isMultiLogin)) && (
                                 <button
                                   type="button"
                                   title="SDM: Session Expiry & Force Logout"
@@ -4618,7 +5931,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                               >
                                 <Eye className="w-3.5 h-3.5" />
                               </button>
-                              {isAdminRoot && u.role !== 'SDM' && u.id !== account?.id && (
+                              {isPrimarySdm && (u.role !== 'SDM' || u.isMultiLogin) && u.id !== account?.id && (
                                 <button
                                   type="button"
                                   title="Delete User Account"
@@ -4950,10 +6263,12 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h2 className="font-display font-bold text-lg text-slate-900">
-                    Client Deposit &amp; Withdraw Approval Queue
+                    All Branches Deposit &amp; Withdraw Queue {isAdminRoot ? '(View-Only Monitor)' : ''}
                   </h2>
                   <p className="text-xs text-slate-500">
-                    Filter Pending / Approved / Rejected requests, check uploaded deposit slips, filter by date range, enter approval/rejection reason, or download CSV.
+                    {isAdminRoot
+                      ? 'Monitor Pending, Approved, and Rejected requests across all Dashboards & Branches. Approvals happen strictly inside each connected Dashboard Desk.'
+                      : 'Filter Pending / Approved / Rejected requests, check uploaded deposit slips, filter by date range, enter approval/rejection reason, or download CSV.'}
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
@@ -5049,6 +6364,20 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2 text-xs">
+                  {isAdminRoot && (
+                    <select
+                      value={dwBranchFilter}
+                      onChange={(e) => setDwBranchFilter(e.target.value)}
+                      className="px-2.5 py-1 rounded border border-slate-300 bg-white text-slate-900 font-semibold"
+                    >
+                      <option value="ALL">All Dashboards / Branches</option>
+                      {dashboardMonitorSummary.rows.map((row) => (
+                        <option key={row.key} value={row.key}>
+                          {row.label} ({row.branchLabel})
+                        </option>
+                      ))}
+                    </select>
+                  )}
                   <span className="inline-flex items-center gap-1 font-semibold text-slate-700">
                     <Calendar className="w-3.5 h-3.5" />
                     From:
@@ -5168,26 +6497,32 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                           </td>
                           <td className="px-3 py-2.5 text-right whitespace-nowrap">
                             {req.status === 'PENDING' ? (
-                              <div className="inline-flex gap-1.5">
-                                <button
-                                  type="button"
-                                  disabled={processingDwId === req.id}
-                                  onClick={() => openDwActionModal(req, 'APPROVE')}
-                                  className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px]"
-                                >
-                                  Approve
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={processingDwId === req.id}
-                                  onClick={() => openDwActionModal(req, 'REJECT')}
-                                  className="px-2.5 py-1 rounded bg-rose-600 hover:bg-rose-700 text-white font-bold text-[11px]"
-                                >
-                                  Reject
-                                </button>
-                              </div>
+                              isAdminRoot ? (
+                                <span className="px-2.5 py-1 rounded bg-slate-100 text-slate-600 font-semibold text-[11px]">
+                                  View Only · Desk Approves
+                                </span>
+                              ) : (
+                                <div className="inline-flex gap-1.5">
+                                  <button
+                                    type="button"
+                                    disabled={processingDwId === req.id}
+                                    onClick={() => openDwActionModal(req, 'APPROVE')}
+                                    className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px]"
+                                  >
+                                    Approve
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={processingDwId === req.id}
+                                    onClick={() => openDwActionModal(req, 'REJECT')}
+                                    className="px-2.5 py-1 rounded bg-rose-600 hover:bg-rose-700 text-white font-bold text-[11px]"
+                                  >
+                                    Reject
+                                  </button>
+                                </div>
+                              )
                             ) : (
-                              <span className="text-slate-500">By {req.processedBy || 'Admin'}</span>
+                              <span className="text-slate-500">By {req.processedBy || 'Dashboard Desk'}</span>
                             )}
                           </td>
                         </tr>
@@ -6195,12 +7530,16 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               <div className="flex items-center gap-2">
                 <Building2 className="w-5 h-5 text-[#f5cc2e]" />
                 <h3 className="font-display font-bold text-base">
-                  {createMultiParentId || isDashboardDesk
+                  {createSdmMultiMode
+                    ? `Add Main Admin Multi-Login inside ${account.username}`
+                    : createMultiParentId || isDashboardDesk
                     ? `Add Multi-Login Staff inside ${
                         accounts.find((a) => a.id === (createMultiParentId || account.id))?.username || account.username
                       }`
                     : isAdminRoot
-                    ? 'Create SDM / Master / Dashboard / Client'
+                    ? isPrimarySdm
+                      ? 'Create SDM / Master / Dashboard / Client'
+                      : 'Create Master / Dashboard / Client'
                     : newAccForm.role === 'DASHBOARD'
                     ? `Create Dashboard Desk · ${account.branchName}`
                     : `Create Client (Manual) · ${account.branchName}`}
@@ -6211,6 +7550,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                 onClick={() => {
                   setCreateAccountOpen(false);
                   setCreateMultiParentId('');
+                  setCreateSdmMultiMode(false);
                 }}
                 className="p-1 rounded bg-white/10 text-white"
               >
@@ -6222,15 +7562,32 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">Account Role</label>
-                  {createMultiParentId || isDashboardDesk ? (
+                  {(createMultiParentId && !createSdmMultiMode) || isDashboardDesk ? (
                     <div className="px-3 py-2 rounded border border-purple-200 bg-purple-50 text-purple-900 font-bold">
                       Dashboard Multi-Login Staff
                     </div>
                   ) : isAdminRoot ? (
                     <select
-                      value={newAccForm.role}
+                      value={createSdmMultiMode ? 'SDM_MULTI' : newAccForm.role}
                       onChange={(e) => {
-                        const nextRole = e.target.value as UserRole;
+                        const rawVal = e.target.value;
+                        if (rawVal === 'SDM_MULTI') {
+                          setCreateSdmMultiMode(true);
+                          setCreateMultiParentId(account.id);
+                          setNewAccForm({
+                            ...newAccForm,
+                            role: 'SDM',
+                            parentId: account.id,
+                            branchName: account.branchName,
+                            branchCode: account.branchCode,
+                            bucketStatus: 'CLOSED',
+                            chips: 0,
+                          });
+                          return;
+                        }
+                        setCreateSdmMultiMode(false);
+                        setCreateMultiParentId('');
+                        const nextRole = rawVal as UserRole;
                         if (nextRole === 'CLIENT' || nextRole === 'DASHBOARD') {
                           const firstMaster =
                             accounts.find(
@@ -6264,7 +7621,12 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                       }}
                       className="w-full px-3 py-2 rounded border border-slate-300 bg-white"
                     >
-                      <option value="SDM">Super Duper Master (SDM)</option>
+                      {isPrimarySdm && (
+                        <>
+                          <option value="SDM_MULTI">Main Admin Multi-Login (SDM Staff)</option>
+                          <option value="SDM">Super Duper Master (SDM)</option>
+                        </>
+                      )}
                       <option value="SM">Super Master (SM)</option>
                       <option value="M">Master (M)</option>
                       <option value="BR">Branch (BR)</option>
@@ -6294,9 +7656,13 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                 </div>
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">
-                    {newAccForm.role === 'DASHBOARD' ? 'Connect to Master' : 'Parent Upline / Master'}
+                    {createSdmMultiMode
+                      ? 'Primary Main Admin'
+                      : newAccForm.role === 'DASHBOARD'
+                      ? 'Connect to Master'
+                      : 'Parent Upline / Master'}
                   </label>
-                  {createMultiParentId || isDashboardDesk ? (
+                  {createSdmMultiMode || (createMultiParentId && !createSdmMultiMode) || isDashboardDesk ? (
                     <div className="px-3 py-2 rounded border border-slate-200 bg-slate-100 text-slate-800 font-semibold truncate">
                       {accounts.find((a) => a.id === (createMultiParentId || account.id))?.username || account.username}
                     </div>
@@ -6322,7 +7688,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                           if (newAccForm.role === 'DASHBOARD' || newAccForm.role === 'CLIENT') {
                             return a.role !== 'SDM' && a.role !== 'CLIENT' && a.role !== 'DASHBOARD';
                           }
-                          return a.role !== 'CLIENT' && a.role !== 'DASHBOARD';
+                          return a.role !== 'CLIENT' && a.role !== 'DASHBOARD' && !a.isMultiLogin;
                         })
                         .map((a) => (
                           <option key={a.id} value={a.id}>
@@ -6347,7 +7713,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                     value={newAccForm.username}
                     onChange={(e) => setNewAccForm({ ...newAccForm, username: e.target.value })}
                     placeholder={
-                      createMultiParentId || isDashboardDesk
+                      createSdmMultiMode
+                        ? 'e.g. admin_staff01'
+                        : createMultiParentId || isDashboardDesk
                         ? 'e.g. desk_op01'
                         : newAccForm.role === 'DASHBOARD'
                         ? 'e.g. desk_mumbai'
@@ -6416,7 +7784,14 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                 })()}
               </div>
 
-              {newAccForm.role === 'DASHBOARD' || createMultiParentId || isDashboardDesk ? (
+              {createSdmMultiMode ? (
+                <div className="p-3 rounded-lg bg-purple-50 border border-purple-200 text-purple-900 space-y-1">
+                  <div className="font-bold">Main Admin Multi-Login Staff Permissions</div>
+                  <p className="text-[11px] leading-relaxed">
+                    Shares full Main Admin (SDM) monitoring across all Dashboards &amp; Branches, Masters, Live Bonus setup, Markets &amp; Reports. Uses Primary Main Admin&apos;s chip treasury and cannot mint chips, create/delete SDM logins, or modify Primary Main Admin security.
+                  </p>
+                </div>
+              ) : newAccForm.role === 'DASHBOARD' || createMultiParentId || isDashboardDesk ? (
                 <div className="p-3 rounded-lg bg-indigo-50 border border-indigo-200 text-indigo-900 space-y-1">
                   <div className="font-bold">Dashboard Desk &amp; Multi-Login Permissions</div>
                   <p className="text-[11px] leading-relaxed">
@@ -6656,6 +8031,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                   onClick={() => {
                     setCreateAccountOpen(false);
                     setCreateMultiParentId('');
+                    setCreateSdmMultiMode(false);
                   }}
                   className="px-4 py-2 rounded bg-slate-100 text-slate-700 font-semibold"
                 >
@@ -6665,7 +8041,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                   type="submit"
                   className="px-5 py-2 rounded bg-[#f5cc2e] text-slate-900 font-bold hover:bg-[#eab308]"
                 >
-                  {createMultiParentId || isDashboardDesk
+                  {createSdmMultiMode
+                    ? 'Create Main Admin Multi-Login'
+                    : createMultiParentId || isDashboardDesk
                     ? 'Create Multi-Login'
                     : newAccForm.role === 'DASHBOARD'
                     ? 'Create Dashboard Desk'
