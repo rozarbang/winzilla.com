@@ -199,6 +199,21 @@ export interface SettlementRecord {
   createdAt: string;
 }
 
+export interface AutoSettlementSummary {
+  runDate: string;
+  ranAt: string;
+  settledCount: number;
+  plusSettledCount: number;
+  minusSettledCount: number;
+  totalAddedPoints: number;
+  totalCutPoints: number;
+  skippedInsufficient: Array<{
+    username: string;
+    required: number;
+    available: number;
+  }>;
+}
+
 export interface UserHistoryEntry {
   id: string;
   accountId: string;

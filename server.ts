@@ -16,6 +16,7 @@ import QRCode from 'qrcode';
 import { createServer as createViteServer } from 'vite';
 import type {
   AccountPublic,
+  AutoSettlementSummary,
   BetnexCatalogGame,
   BetnexIntegrationStatus,
   BetnexProviderItem,
@@ -146,6 +147,8 @@ interface WinzillDatabase {
   apkDownloadUrl?: string;
   bonusConfig?: BonusConfig;
   domainConfig?: DomainConfig;
+  lastAutoSettlementDate?: string;
+  lastAutoSettlementSummary?: AutoSettlementSummary;
   accounts: StoredAccount[];
   gameApis: StoredGameApiConfig[];
   casinoGames: CasinoGameItem[];
@@ -1197,6 +1200,12 @@ function normalizeLoadedDb(parsed: Partial<WinzillDatabase>): {
     apilxTransactions: Array.isArray(parsed.apilxTransactions)
       ? parsed.apilxTransactions.slice(0, 5000)
       : [],
+    lastAutoSettlementDate:
+      typeof parsed.lastAutoSettlementDate === 'string' ? parsed.lastAutoSettlementDate : undefined,
+    lastAutoSettlementSummary:
+      parsed.lastAutoSettlementSummary && typeof parsed.lastAutoSettlementSummary === 'object'
+        ? parsed.lastAutoSettlementSummary
+        : undefined,
   };
   return { merged, migratedSdm };
 }
@@ -1628,6 +1637,209 @@ function applyUplinePLFlow(clientAccount: StoredAccount, clientNetDelta: number)
       });
     }
   }
+}
+
+function getIstClockParts(now = new Date()): {
+  dateStr: string;
+  weekday: string;
+  hour: number;
+  minute: number;
+} {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    weekday: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).formatToParts(now);
+  const map = new Map<string, string>();
+  for (const p of parts) map.set(p.type, p.value);
+  const year = map.get('year') || '1970';
+  const month = map.get('month') || '01';
+  const day = map.get('day') || '01';
+  const weekday = map.get('weekday') || '';
+  const hourRaw = Number(map.get('hour') || '0');
+  const hour = hourRaw === 24 ? 0 : hourRaw;
+  const minute = Number(map.get('minute') || '0');
+  return {
+    dateStr: `${year}-${month}-${day}`,
+    weekday,
+    hour,
+    minute,
+  };
+}
+
+function executeAccountSettlement(params: {
+  target: StoredAccount;
+  amount: number;
+  method: 'CASH' | 'BANK' | 'CHIP_ADJUSTMENT';
+  remark: string;
+  settledByUsername: string;
+  syncIntermediateAncestors?: boolean;
+}): { ok: true; record: SettlementRecord; isBookPlus: boolean } | { ok: false; error: string } {
+  const { target, amount, method, remark, settledByUsername, syncIntermediateAncestors = true } = params;
+  const curBal = Math.round(target.settlementBalance * 100) / 100;
+  const isBookPlus = curBal >= 0;
+
+  // Book Plus (+) -> ADD amount to target's Available Points, Settlement Report shows MINUS (-amount)
+  // Book Minus (-) -> WITHDRAW/CUT amount from target's Available Points (only if sufficient points exist!), Settlement Report shows PLUS (+amount)
+  if (!isBookPlus && target.chips < amount) {
+    return {
+      ok: false,
+      error: `Insufficient points in ${target.username} (${target.chips.toLocaleString()} available, ${amount.toLocaleString()} required to withdraw minus settlement).`,
+    };
+  }
+
+  if (isBookPlus) {
+    target.chips = Math.round((target.chips + amount) * 100) / 100;
+    target.settlementBalance = Math.round((curBal - amount) * 100) / 100;
+  } else {
+    target.chips = Math.round((target.chips - amount) * 100) / 100;
+    target.settlementBalance = Math.round((curBal + amount) * 100) / 100;
+  }
+
+  if (syncIntermediateAncestors && target.parentId) {
+    const ancestorDelta = isBookPlus ? -amount : amount;
+    let curr: StoredAccount | undefined = target;
+    const seen = new Set<string>([target.id]);
+    while (curr && curr.parentId) {
+      const parent = db.accounts.find((a) => a.id === curr?.parentId);
+      if (!parent || seen.has(parent.id) || parent.role === 'SDM') break;
+      seen.add(parent.id);
+      parent.settlementBalance = Math.round((parent.settlementBalance + ancestorDelta) * 100) / 100;
+      curr = parent;
+    }
+  }
+
+  const now = new Date().toISOString();
+  const record: SettlementRecord = {
+    id: `set-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+    accountId: target.id,
+    username: target.username,
+    role: target.role,
+    amount,
+    direction: isBookPlus ? 'RECEIVABLE_CLEARED' : 'PAYABLE_CLEARED',
+    reportSign: isBookPlus ? 'MINUS' : 'PLUS',
+    method,
+    remark,
+    settledBy: settledByUsername,
+    createdAt: now,
+  };
+  db.settlements.unshift(record);
+  db.ledger.unshift({
+    id: `led-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+    accountId: target.id,
+    username: target.username,
+    type: 'SETTLEMENT',
+    credit: isBookPlus ? amount : 0,
+    debit: isBookPlus ? 0 : amount,
+    balanceAfter: target.chips,
+    remark: `${method} Settlement (${isBookPlus ? 'Book + -> Points Added, Report: -' : 'Book - -> Points Cut, Report: +'}${amount.toLocaleString()}): ${remark}`,
+    counterparty: settledByUsername,
+    createdAt: now,
+  });
+
+  return { ok: true, record, isBookPlus };
+}
+
+function runWeeklyAutoSettlement(
+  triggeredBy = 'AUTO_MONDAY_00:01',
+  runDateStr?: string
+): AutoSettlementSummary {
+  const ist = getIstClockParts();
+  const effectiveDate = runDateStr || ist.dateStr;
+  const nowIso = new Date().toISOString();
+
+  // Order leaf-first (BR -> M -> SM) so lower branches reconcile before any intermediate parent
+  const roleOrder: Record<string, number> = { BR: 0, M: 1, SM: 2 };
+  const candidates = db.accounts
+    .filter(
+      (a) =>
+        (a.role === 'BR' || a.role === 'M' || a.role === 'SM') &&
+        !a.isMultiLogin &&
+        Math.abs(a.settlementBalance) >= 0.01
+    )
+    .sort((a, b) => (roleOrder[a.role] ?? 9) - (roleOrder[b.role] ?? 9));
+
+  let settledCount = 0;
+  let plusSettledCount = 0;
+  let minusSettledCount = 0;
+  let totalAddedPoints = 0;
+  let totalCutPoints = 0;
+  const skippedInsufficient: AutoSettlementSummary['skippedInsufficient'] = [];
+
+  for (const acc of candidates) {
+    const curBal = Math.round(acc.settlementBalance * 100) / 100;
+    if (Math.abs(curBal) < 0.01) continue;
+    const amount = Math.round(Math.abs(curBal) * 100) / 100;
+
+    const outcome = executeAccountSettlement({
+      target: acc,
+      amount,
+      method: 'CHIP_ADJUSTMENT',
+      remark:
+        curBal >= 0
+          ? `Monday Auto Settlement (${effectiveDate}): Book + points added`
+          : `Monday Auto Settlement (${effectiveDate}): Book - points cut`,
+      settledByUsername: triggeredBy,
+      syncIntermediateAncestors: true,
+    });
+
+    if (!outcome.ok) {
+      skippedInsufficient.push({
+        username: acc.username,
+        required: amount,
+        available: Math.round(acc.chips * 100) / 100,
+      });
+      db.history.unshift({
+        id: `hist-${Date.now()}-${acc.id}`,
+        accountId: acc.id,
+        username: acc.username,
+        action: 'AUTO_SETTLEMENT_SKIPPED',
+        detail: `Monday Settlement skipped for ${acc.username}: Book -${amount.toLocaleString()} requires ${amount.toLocaleString()} pts, available ${acc.chips.toLocaleString()} pts`,
+        ip: 'system',
+        createdAt: nowIso,
+      });
+      continue;
+    }
+
+    settledCount += 1;
+    if (outcome.isBookPlus) {
+      plusSettledCount += 1;
+      totalAddedPoints = Math.round((totalAddedPoints + amount) * 100) / 100;
+    } else {
+      minusSettledCount += 1;
+      totalCutPoints = Math.round((totalCutPoints + amount) * 100) / 100;
+    }
+  }
+
+  const summary: AutoSettlementSummary = {
+    runDate: effectiveDate,
+    ranAt: nowIso,
+    settledCount,
+    plusSettledCount,
+    minusSettledCount,
+    totalAddedPoints,
+    totalCutPoints,
+    skippedInsufficient,
+  };
+
+  db.lastAutoSettlementDate = effectiveDate;
+  db.lastAutoSettlementSummary = summary;
+  db.history.unshift({
+    id: `hist-${Date.now()}-weekly`,
+    accountId: db.accounts.find((a) => a.role === 'SDM' && !a.isMultiLogin)?.id || 'acc-sdm-root',
+    username: triggeredBy,
+    action: 'AUTO_WEEKLY_SETTLEMENT',
+    detail: `Weekly Settlement (${effectiveDate}): ${settledCount} settled (+${totalAddedPoints.toLocaleString()} added / -${totalCutPoints.toLocaleString()} cut), ${skippedInsufficient.length} skipped for insufficient points`,
+    ip: 'system',
+    createdAt: nowIso,
+  });
+  saveDatabase();
+  return summary;
 }
 
 // Tracks real-money wagering against any active locked bonus and auto-unlocks into usable/withdrawable chips once target (e.g. 3x) is met
@@ -3323,6 +3535,7 @@ async function startServer(): Promise<void> {
           ),
       history: db.history.filter((h) => visibleUsernames.has(h.username) || caller.role === 'SDM'),
       plTrends30d: buildPLTrends30d(visibleAccounts),
+      lastAutoSettlementSummary: db.lastAutoSettlementSummary,
       dbRevision,
     });
   });
@@ -4553,7 +4766,7 @@ async function startServer(): Promise<void> {
       exposure: 0,
       uplinkPL: 0,
       myPL: 0,
-      settlementBalance: role === 'SDM' || role === 'DASHBOARD' ? 0 : initialChips,
+      settlementBalance: 0,
       bonusRedeemed: 0,
       affComm: 0,
       commissionPct,
@@ -5581,7 +5794,7 @@ async function startServer(): Promise<void> {
     });
   });
 
-  // Settlement action (Admin ONLY settles Masters/Branches; Green->Red Minus, Red->Green Plus in report)
+  // Settlement action (Admin ONLY settles Masters/Branches; Book + adds points & logs Minus, Book - cuts points if available & logs Plus)
   app.post('/api/admin/accounts/:id/settle', requireAuth, requireAdminRole, (req: AuthedRequest, res) => {
     const caller = db.accounts.find((a) => a.id === req.auth?.sub);
     if (!caller) {
@@ -5595,7 +5808,7 @@ async function startServer(): Promise<void> {
       return;
     }
     const target = db.accounts.find((a) => a.id === req.params.id);
-    if (!target || target.id === caller.id || target.role === 'DASHBOARD') {
+    if (!target || target.id === caller.id || target.role === 'DASHBOARD' || target.role === 'SDM') {
       res.status(404).json({ error: 'Target Master or Branch not found.' });
       return;
     }
@@ -5610,7 +5823,7 @@ async function startServer(): Promise<void> {
     const amount = Number(req.body?.amount);
     const method = ['CASH', 'BANK', 'CHIP_ADJUSTMENT'].includes(req.body?.method)
       ? (req.body.method as 'CASH' | 'BANK' | 'CHIP_ADJUSTMENT')
-      : 'CASH';
+      : 'CHIP_ADJUSTMENT';
     const remark = String(req.body?.remark || 'Master settlement cleared by Admin').trim();
 
     if (!Number.isFinite(amount) || amount <= 0) {
@@ -5618,44 +5831,32 @@ async function startServer(): Promise<void> {
       return;
     }
 
-    // Was it Green (>= 0) or Red (< 0) before this settlement?
-    const isReceivable = target.settlementBalance >= 0;
-    if (isReceivable) {
-      target.settlementBalance = Math.round((target.settlementBalance - amount) * 100) / 100;
-    } else {
-      target.settlementBalance = Math.round((target.settlementBalance + amount) * 100) / 100;
-    }
-
-    const now = new Date().toISOString();
-    const record: SettlementRecord = {
-      id: `set-${Date.now()}`,
-      accountId: target.id,
-      username: target.username,
-      role: target.role,
-      amount,
-      direction: isReceivable ? 'RECEIVABLE_CLEARED' : 'PAYABLE_CLEARED',
-      // Green settled -> Minus Red in report; Red settled -> Plus Green in report
-      reportSign: isReceivable ? 'MINUS' : 'PLUS',
+    const result = executeAccountSettlement({
+      target,
+      amount: Math.round(amount * 100) / 100,
       method,
       remark,
-      settledBy: caller.username,
-      createdAt: now,
-    };
-    db.settlements.unshift(record);
-    db.ledger.unshift({
-      id: `led-${Date.now()}`,
-      accountId: target.id,
-      username: target.username,
-      type: 'SETTLEMENT',
-      credit: isReceivable ? 0 : amount,
-      debit: isReceivable ? amount : 0,
-      balanceAfter: target.chips,
-      remark: `${method} Settlement (${isReceivable ? 'Green->Minus' : 'Red->Plus'}): ${remark}`,
-      counterparty: caller.username,
-      createdAt: now,
+      settledByUsername: caller.username,
+      syncIntermediateAncestors: true,
     });
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+
     saveDatabase();
-    res.json({ settlement: record, account: toPublicAccount(target) });
+    res.json({ settlement: result.record, account: toPublicAccount(target) });
+  });
+
+  // Trigger Weekly Settlement Manually (Admin SDM ONLY — uses same Book+/Book- point & skip logic)
+  app.post('/api/admin/settlement/run-weekly', requireAuth, requireAdminRole, (req: AuthedRequest, res) => {
+    const caller = db.accounts.find((a) => a.id === req.auth?.sub);
+    if (!caller || caller.role !== 'SDM') {
+      res.status(403).json({ error: 'Only Main Admin (SDM) can run weekly auto-settlement.' });
+      return;
+    }
+    const summary = runWeeklyAutoSettlement(caller.username);
+    res.json({ ok: true, summary });
   });
 
   // Mass-Settle a Branch (Admin SDM ONLY: clears branch & downline settlement balances + optionally voids open bets)
@@ -5678,7 +5879,7 @@ async function startServer(): Promise<void> {
 
     const method = ['CASH', 'BANK', 'CHIP_ADJUSTMENT'].includes(req.body?.method)
       ? (req.body.method as 'CASH' | 'BANK' | 'CHIP_ADJUSTMENT')
-      : 'CASH';
+      : 'CHIP_ADJUSTMENT';
     const remark = String(req.body?.remark || `Mass-settled branch ${branch.branchName}`).trim();
     const voidOpenBets = Boolean(req.body?.voidOpenBets);
 
@@ -5711,52 +5912,49 @@ async function startServer(): Promise<void> {
       }
     }
 
-    const unsettledBranches = db.accounts.filter(
-      (a) => branchScopeIds.has(a.id) && a.role !== 'CLIENT' && a.role !== 'DASHBOARD' && a.settlementBalance !== 0
-    );
+    const roleOrder: Record<string, number> = { BR: 0, M: 1, SM: 2 };
+    const unsettledBranches = db.accounts
+      .filter(
+        (a) =>
+          branchScopeIds.has(a.id) &&
+          (a.role === 'BR' || a.role === 'M' || a.role === 'SM') &&
+          !a.isMultiLogin &&
+          Math.abs(a.settlementBalance) >= 0.01
+      )
+      .sort((a, b) => (roleOrder[a.role] ?? 9) - (roleOrder[b.role] ?? 9));
 
     let settledAccountsCount = 0;
     let totalClearedAmount = 0;
+    const skippedInsufficient: string[] = [];
 
     for (const acc of unsettledBranches) {
-      const isReceivable = acc.settlementBalance >= 0;
-      const amount = Math.round(Math.abs(acc.settlementBalance) * 100) / 100;
+      const curBal = Math.round(acc.settlementBalance * 100) / 100;
+      const amount = Math.round(Math.abs(curBal) * 100) / 100;
       if (amount <= 0) continue;
 
-      acc.settlementBalance = 0;
-      totalClearedAmount = Math.round((totalClearedAmount + amount) * 100) / 100;
-      settledAccountsCount += 1;
-
-      db.settlements.unshift({
-        id: `set-${Date.now()}-${acc.id}`,
-        accountId: acc.id,
-        username: acc.username,
-        role: acc.role,
+      const outcome = executeAccountSettlement({
+        target: acc,
         amount,
-        direction: isReceivable ? 'RECEIVABLE_CLEARED' : 'PAYABLE_CLEARED',
-        reportSign: isReceivable ? 'MINUS' : 'PLUS',
         method,
         remark,
-        settledBy: caller.username,
-        createdAt: now,
+        settledByUsername: caller.username,
+        syncIntermediateAncestors: true,
       });
+      if (!outcome.ok) {
+        skippedInsufficient.push(`${acc.username} (needs ${amount.toLocaleString()}, has ${acc.chips.toLocaleString()})`);
+        continue;
+      }
 
-      db.ledger.unshift({
-        id: `led-${Date.now()}-ms-${acc.id}`,
-        accountId: acc.id,
-        username: acc.username,
-        type: 'SETTLEMENT',
-        credit: isReceivable ? 0 : amount,
-        debit: isReceivable ? amount : 0,
-        balanceAfter: acc.chips,
-        remark: `Mass-Settle ${method} (${isReceivable ? 'Green->Minus' : 'Red->Plus'}): ${remark}`,
-        counterparty: caller.username,
-        createdAt: now,
-      });
+      totalClearedAmount = Math.round((totalClearedAmount + amount) * 100) / 100;
+      settledAccountsCount += 1;
     }
 
     if (settledAccountsCount === 0 && voidedBetsCount === 0) {
-      res.status(400).json({ error: 'No pending settlement balance or open exposure to settle on this branch.' });
+      res.status(400).json({
+        error: skippedInsufficient.length
+          ? `Cannot settle minus balance due to insufficient points: ${skippedInsufficient.join(', ')}`
+          : 'No pending settlement balance or open exposure to settle on this branch.',
+      });
       return;
     }
 
@@ -5765,7 +5963,7 @@ async function startServer(): Promise<void> {
       accountId: branch.id,
       username: branch.username,
       action: 'BRANCH_MASS_SETTLE',
-      detail: `Mass-settled ${branch.branchName}: ${settledAccountsCount} account(s) cleared (${totalClearedAmount.toLocaleString()}), ${voidedBetsCount} open bet(s) voided`,
+      detail: `Mass-settled ${branch.branchName}: ${settledAccountsCount} account(s) cleared (${totalClearedAmount.toLocaleString()}), ${voidedBetsCount} open bet(s) voided${skippedInsufficient.length ? `, skipped insufficient points: ${skippedInsufficient.join('; ')}` : ''}`,
       ip: req.ip || '127.0.0.1',
       createdAt: now,
     });
@@ -5776,6 +5974,7 @@ async function startServer(): Promise<void> {
       settledAccountsCount,
       totalClearedAmount,
       voidedBetsCount,
+      skippedInsufficient,
     });
   });
 
@@ -7362,6 +7561,22 @@ async function startServer(): Promise<void> {
       pollInFlight = false;
     }
   }, 2000);
+
+  // Automatic Weekly Settlement Scheduler: Every Monday at 00:01 AM IST (Asia/Kolkata)
+  const checkAndRunMondayAutoSettlement = () => {
+    try {
+      const ist = getIstClockParts();
+      if (ist.weekday === 'Mon' && (ist.hour > 0 || ist.minute >= 1)) {
+        if (db.lastAutoSettlementDate !== ist.dateStr) {
+          runWeeklyAutoSettlement('AUTO_MONDAY_00:01', ist.dateStr);
+        }
+      }
+    } catch (err) {
+      console.error('Monday auto-settlement scheduler error:', err);
+    }
+  };
+  checkAndRunMondayAutoSettlement();
+  setInterval(checkAndRunMondayAutoSettlement, 15000);
 
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`WINZILLA BOOK server running on http://0.0.0.0:${PORT} (Data: ${DB_PATH})`);

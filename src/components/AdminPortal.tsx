@@ -44,6 +44,7 @@ import {
 } from 'lucide-react';
 import type {
   AccountPublic,
+  AutoSettlementSummary,
   BetnexIntegrationStatus,
   BetRecord,
   BonusConfig,
@@ -248,6 +249,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const [dwRequests, setDwRequests] = useState<DepositWithdrawRequest[]>([]);
   const [history, setHistory] = useState<UserHistoryEntry[]>([]);
   const [plTrends30d, setPlTrends30d] = useState<PLTrends30d>({ branches: [], series: [] });
+  const [lastAutoSettlementSummary, setLastAutoSettlementSummary] = useState<AutoSettlementSummary | null>(null);
+  const [weeklySettleBusy, setWeeklySettleBusy] = useState(false);
   const [loadingOverview, setLoadingOverview] = useState(false);
   const [mustChangePasswordLocked, setMustChangePasswordLocked] = useState(false);
 
@@ -367,7 +370,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   // Settlement Modal (S)
   const [settleTarget, setSettleTarget] = useState<AccountPublic | null>(null);
   const [settleAmount, setSettleAmount] = useState(0);
-  const [settleMethod, setSettleMethod] = useState<'CASH' | 'BANK' | 'CHIP_ADJUSTMENT'>('CASH');
+  const [settleMethod, setSettleMethod] = useState<'CASH' | 'BANK' | 'CHIP_ADJUSTMENT'>('CHIP_ADJUSTMENT');
   const [settleRemark, setSettleRemark] = useState('');
   const [settleCallerPw, setSettleCallerPw] = useState('');
   const [settleShowPw, setSettleShowPw] = useState(false);
@@ -588,6 +591,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         setHistory(data.history || []);
         if (data.plTrends30d) {
           setPlTrends30d(data.plTrends30d);
+        }
+        if (data.lastAutoSettlementSummary) {
+          setLastAutoSettlementSummary(data.lastAutoSettlementSummary);
         }
         if (typeof data.dbRevision === 'number') {
           cloudSync?.notifyRevision(data.dbRevision);
@@ -1719,14 +1725,48 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     });
     const data = await res.json();
     if (res.ok) {
-      const signLabel = data.settlement?.reportSign === 'MINUS' ? 'Minus Red (-)' : 'Plus Green (+)';
-      setAdminToast(`Settled ${settleTarget.username}: logged as ${signLabel} in Settlement Report.`);
+      const isMinus = data.settlement?.reportSign === 'MINUS';
+      setAdminToast(
+        `Settled ${settleTarget.username}: ${
+          isMinus
+            ? `+${settleAmount.toLocaleString('en-IN')} pts added to account · logged -${settleAmount.toLocaleString('en-IN')} in Settlement Report.`
+            : `${settleAmount.toLocaleString('en-IN')} pts withdrawn/cut from account · logged +${settleAmount.toLocaleString('en-IN')} in Settlement Report.`
+        }`
+      );
       setSettleTarget(null);
       setSettleRemark('');
       setSettleCallerPw('');
       await loadOverview(token);
     } else {
       setSettleError(data.error || 'Settlement failed.');
+    }
+  };
+
+  const handleRunWeeklySettlement = async () => {
+    if (!token || !isAdminRoot || weeklySettleBusy) return;
+    setWeeklySettleBusy(true);
+    try {
+      const res = await fetch('/api/admin/settlement/run-weekly', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await res.json();
+      if (res.ok && data.summary) {
+        const s = data.summary as AutoSettlementSummary;
+        setLastAutoSettlementSummary(s);
+        setAdminToast(
+          `Weekly Settlement (${s.runDate}): ${s.settledCount} settled (+${s.totalAddedPoints.toLocaleString('en-IN')} added / -${s.totalCutPoints.toLocaleString('en-IN')} cut)${
+            s.skippedInsufficient.length
+              ? ` · ${s.skippedInsufficient.length} skipped (insufficient points)`
+              : ''
+          }.`
+        );
+        await loadOverview(token);
+      } else {
+        setAdminToast(data.error || 'Weekly settlement failed.');
+      }
+    } finally {
+      setWeeklySettleBusy(false);
     }
   };
 
@@ -2063,6 +2103,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       'Downlevel Bal',
       'Points W/L',
       'Upline P/L',
+      'Settlement Bal',
       'Bonus Redeemed',
       'Aff Comm',
       'Exposure',
@@ -2076,6 +2117,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       (u.downlevelBalance ?? 0).toFixed(2),
       u.myPL.toFixed(2),
       u.uplinkPL.toFixed(2),
+      u.settlementBalance.toFixed(2),
       (u.bonusRedeemed ?? 0).toFixed(2),
       (u.affComm ?? 0).toFixed(2),
       u.exposure.toFixed(2),
@@ -5479,7 +5521,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                         .reduce((s, a) => s + a.uplinkPL, 0)
                     : (liveCaller?.uplinkPL ?? account.uplinkPL)
                   ).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
-                  sub: isAdminRoot ? 'Combined Masters Upline' : 'My Branch Upline P/L',
+                  sub: isAdminRoot
+                    ? `Pending Settle Bal: ${(receivableTotal - payableTotal >= 0 ? '+' : '') + (receivableTotal - payableTotal).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+                    : `Settlement Bal: ${((liveCaller?.settlementBalance ?? account.settlementBalance) >= 0 ? '+' : '') + (liveCaller?.settlementBalance ?? account.settlementBalance).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
                   color:
                     (isAdminRoot
                       ? downlineAccounts
@@ -5575,6 +5619,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                       <th className="px-3 py-3 text-right">Downlevel Bal</th>
                       <th className="px-3 py-3 text-right">Points W/L</th>
                       <th className="px-3 py-3 text-right">Upline P/L</th>
+                      <th className="px-3 py-3 text-right">Settlement Bal</th>
                       <th className="px-3 py-3 text-right">Bonus Redeemed</th>
                       <th className="px-3 py-3 text-right">Aff Comm</th>
                       <th className="px-3 py-3 text-right">Exposure</th>
@@ -5584,7 +5629,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                   <tbody className="divide-y divide-slate-200 tabular-nums">
                     {filteredUsers.length === 0 ? (
                       <tr>
-                        <td colSpan={isAdminRoot ? 12 : 11} className="py-8 text-center text-slate-500">
+                        <td colSpan={isAdminRoot ? 13 : 12} className="py-8 text-center text-slate-500">
                           {isAdminRoot
                             ? 'No Masters or users found for the selected filter.'
                             : 'No client IDs assigned to your branch yet.'}
@@ -5741,6 +5786,21 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                               maximumFractionDigits: 2,
                             })}
                           </td>
+                          <td
+                            className={`px-3 py-3 text-right font-mono font-bold ${
+                              u.settlementBalance > 0
+                                ? 'text-[#008000]'
+                                : u.settlementBalance < 0
+                                ? 'text-[#cc0000]'
+                                : 'text-slate-500'
+                            }`}
+                          >
+                            {u.settlementBalance > 0 ? '+' : ''}
+                            {u.settlementBalance.toLocaleString('en-IN', {
+                              minimumFractionDigits: 2,
+                              maximumFractionDigits: 2,
+                            })}
+                          </td>
                           <td className="px-3 py-3 text-right font-mono text-slate-700">
                             {(u.bonusRedeemed ?? 0).toFixed(2)}
                           </td>
@@ -5834,6 +5894,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                                     setSettleAmount(
                                       Math.max(1, Math.round(Math.abs(u.settlementBalance) * 100) / 100)
                                     );
+                                    setSettleMethod('CHIP_ADJUSTMENT');
                                     setSettleRemark(u.branchCode || '');
                                     setSettleCallerPw('');
                                     setSettleShowPw(false);
@@ -6538,167 +6599,244 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         {/* 4. SETTLEMENT PAGE (Green Receivable & Red Payable - MAIN ADMIN SDM ONLY) */}
         {activeView === 'settlement_page' && isAdminRoot && (
           <div className="space-y-4">
-            <section className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-start">
-            <div className="rounded-lg overflow-hidden bg-white border border-slate-200 shadow-sm">
-              <table className="w-full text-center text-xs sm:text-sm border-collapse">
-                <thead>
-                  <tr className="bg-[#008000] text-white">
-                    <th className="px-3 py-3 font-semibold">UT</th>
-                    <th className="px-3 py-3 font-semibold">Username</th>
-                    <th className="px-3 py-3 font-semibold">Chip</th>
-                    <th className="px-3 py-3 font-semibold">Action</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-200 tabular-nums">
-                  {receivableAccounts.length === 0 ? (
-                    <tr>
-                      <td colSpan={4} className="py-6 text-slate-500">
-                        No receivable branch balances pending.
-                      </td>
-                    </tr>
-                  ) : (
-                    receivableAccounts.map((acc) => (
-                      <tr key={acc.id}>
-                        <td className="px-3 py-3">
-                          <span className="px-2 py-0.5 rounded bg-[#d7f3f7] text-slate-800 font-bold text-xs">
-                            {acc.role}
-                          </span>
-                        </td>
-                        <td className="px-3 py-3 font-medium text-slate-800">{acc.username}</td>
-                        <td className="px-3 py-3 font-mono font-semibold text-[#008000]">
-                          {acc.settlementBalance.toFixed(4)}
-                        </td>
-                        <td className="px-3 py-3">
-                          <div className="inline-flex items-center gap-2">
-                            {isAdminRoot ? (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setSettleTarget(acc);
-                                  setSettleAmount(Math.round(acc.settlementBalance * 100) / 100);
-                                  setSettleError('');
-                                }}
-                                className="px-3 py-1.5 rounded bg-[#f5cc2e] hover:bg-[#eab308] text-white font-bold text-xs shadow-sm"
-                              >
-                                SETTLEMENT
-                              </button>
-                            ) : (
-                              <span className="text-[11px] font-semibold text-slate-400">
-                                Admin Settled Only
-                              </span>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => setHistoryModalUser(acc)}
-                              className="px-3 py-1.5 rounded bg-[#f5cc2e] hover:bg-[#eab308] text-white font-bold text-xs shadow-sm"
-                            >
-                              HISTORY
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    ))
+            <section className="rounded-lg bg-white border border-slate-200 p-4 shadow-sm flex flex-wrap items-center justify-between gap-3">
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded bg-slate-900 text-amber-300 text-xs font-bold">
+                    <Clock className="w-3.5 h-3.5" />
+                    Auto Weekly Settlement: Every Monday 12:01 AM IST
+                  </span>
+                  {lastAutoSettlementSummary && (
+                    <span className="text-xs font-semibold text-slate-600">
+                      Last Run: {lastAutoSettlementSummary.runDate} · {lastAutoSettlementSummary.settledCount} Settled (+
+                      {lastAutoSettlementSummary.totalAddedPoints.toLocaleString('en-IN')} pts / -
+                      {lastAutoSettlementSummary.totalCutPoints.toLocaleString('en-IN')} pts)
+                    </span>
                   )}
-                  <tr>
-                    <td className="px-3 py-2.5 text-slate-600">#</td>
-                    <td className="px-3 py-2.5 text-slate-700 font-medium">Up-Line P/L</td>
-                    <td className="px-3 py-2.5 font-mono text-[#008000]">
-                      {receivableAccounts.reduce((s, a) => s + a.uplinkPL, 0).toFixed(3)}
-                    </td>
-                    <td className="px-3 py-2.5 text-slate-400">-</td>
-                  </tr>
-                  <tr>
-                    <td className="px-3 py-2.5 text-slate-600">#</td>
-                    <td className="px-3 py-2.5 text-slate-700 font-medium">My P/L</td>
-                    <td className="px-3 py-2.5 font-mono text-[#008000]">
-                      {receivableAccounts.reduce((s, a) => s + a.myPL, 0).toFixed(4)}
-                    </td>
-                    <td className="px-3 py-2.5 text-slate-400">-</td>
-                  </tr>
-                </tbody>
-                <tfoot>
-                  <tr className="bg-[#008000] text-white font-bold tabular-nums">
-                    <td className="px-3 py-3" />
-                    <td className="px-3 py-3">Total</td>
-                    <td className="px-3 py-3 font-mono">{receivableTotal.toFixed(4)}</td>
-                    <td className="px-3 py-3" />
-                  </tr>
-                </tfoot>
-              </table>
-            </div>
+                </div>
+                <p className="text-xs text-slate-600">
+                  <strong>Book (+) Client Loss:</strong> Settle adds points to Master &amp; logs{' '}
+                  <strong className="text-rose-600">-amount</strong> in Settlement Report.{' '}
+                  <strong>Book (-) Client Win:</strong> Settle cuts points from Master (if available; skips if low points) &amp; logs{' '}
+                  <strong className="text-emerald-700">+amount</strong> in Settlement Report.
+                </p>
+                {lastAutoSettlementSummary && lastAutoSettlementSummary.skippedInsufficient.length > 0 && (
+                  <div className="text-[11px] font-semibold text-rose-700 bg-rose-50 border border-rose-200 rounded px-2.5 py-1.5">
+                    Skipped (Insufficient Points):{' '}
+                    {lastAutoSettlementSummary.skippedInsufficient
+                      .map(
+                        (sk) =>
+                          `${sk.username} (needs ${sk.required.toLocaleString('en-IN')} pts, has ${sk.available.toLocaleString('en-IN')} pts)`
+                      )
+                      .join(' · ')}
+                  </div>
+                )}
+              </div>
+              <button
+                type="button"
+                disabled={weeklySettleBusy}
+                onClick={handleRunWeeklySettlement}
+                className="px-4 py-2 rounded bg-[#4d82e3] hover:bg-[#3b70d4] disabled:opacity-60 text-white font-bold text-xs inline-flex items-center gap-1.5 shadow-sm shrink-0"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${weeklySettleBusy ? 'animate-spin' : ''}`} />
+                {weeklySettleBusy ? 'Running Settlement...' : 'Run Weekly Settlement Now'}
+              </button>
+            </section>
 
-            <div className="rounded-lg overflow-hidden bg-white border border-slate-200 shadow-sm">
-              <table className="w-full text-center text-xs sm:text-sm border-collapse">
-                <thead>
-                  <tr className="bg-[#cc0000] text-white">
-                    <th className="px-3 py-3 font-semibold">UT</th>
-                    <th className="px-3 py-3 font-semibold">Username</th>
-                    <th className="px-3 py-3 font-semibold">Chip</th>
-                    <th className="px-3 py-3 font-semibold">Action</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-200 tabular-nums">
-                  {payableAccounts.length === 0 ? (
-                    <tr>
-                      <td colSpan={4} className="py-5 text-slate-500">
-                        No payable balances.
-                      </td>
+            <section className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-start">
+              <div className="rounded-lg overflow-hidden bg-white border border-slate-200 shadow-sm">
+                <div className="bg-emerald-50 border-b border-emerald-200 px-3 py-2 text-xs font-bold text-emerald-900">
+                  Book (+) Client Loss · Settle Adds Points to Master &amp; Logs (-) in Report
+                </div>
+                <table className="w-full text-center text-xs sm:text-sm border-collapse">
+                  <thead>
+                    <tr className="bg-[#008000] text-white">
+                      <th className="px-3 py-3 font-semibold">UT</th>
+                      <th className="px-3 py-3 font-semibold">Username</th>
+                      <th className="px-3 py-3 font-semibold">Book (+)</th>
+                      <th className="px-3 py-3 font-semibold">Action</th>
                     </tr>
-                  ) : (
-                    payableAccounts.map((acc) => (
-                      <tr key={acc.id}>
-                        <td className="px-3 py-3">
-                          <span className="px-2 py-0.5 rounded bg-rose-100 text-rose-900 font-bold text-xs">
-                            {acc.role}
-                          </span>
-                        </td>
-                        <td className="px-3 py-3 font-medium text-slate-800">{acc.username}</td>
-                        <td className="px-3 py-3 font-mono font-semibold text-[#cc0000]">
-                          {Math.abs(acc.settlementBalance).toFixed(4)}
-                        </td>
-                        <td className="px-3 py-3">
-                          <div className="inline-flex items-center gap-2">
-                            {isAdminRoot ? (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setSettleTarget(acc);
-                                  setSettleAmount(Math.round(Math.abs(acc.settlementBalance) * 100) / 100);
-                                  setSettleError('');
-                                }}
-                                className="px-3 py-1.5 rounded bg-[#f5cc2e] hover:bg-[#eab308] text-white font-bold text-xs shadow-sm"
-                              >
-                                SETTLEMENT
-                              </button>
-                            ) : (
-                              <span className="text-[11px] font-semibold text-slate-400">
-                                Admin Settled Only
-                              </span>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => setHistoryModalUser(acc)}
-                              className="px-3 py-1.5 rounded bg-[#f5cc2e] hover:bg-[#eab308] text-white font-bold text-xs shadow-sm"
-                            >
-                              HISTORY
-                            </button>
-                          </div>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200 tabular-nums">
+                    {receivableAccounts.length === 0 ? (
+                      <tr>
+                        <td colSpan={4} className="py-6 text-slate-500">
+                          No receivable (+) branch balances pending.
                         </td>
                       </tr>
-                    ))
-                  )}
-                </tbody>
-                <tfoot>
-                  <tr className="bg-[#cc0000] text-white font-bold tabular-nums">
-                    <td className="px-3 py-3" />
-                    <td className="px-3 py-3">Total</td>
-                    <td className="px-3 py-3 font-mono">{payableTotal.toFixed(4)}</td>
-                    <td className="px-3 py-3" />
-                  </tr>
-                </tfoot>
-              </table>
-            </div>
-          </section>
+                    ) : (
+                      receivableAccounts.map((acc) => (
+                        <tr key={acc.id}>
+                          <td className="px-3 py-3">
+                            <span className="px-2 py-0.5 rounded bg-[#d7f3f7] text-slate-800 font-bold text-xs">
+                              {acc.role}
+                            </span>
+                          </td>
+                          <td className="px-3 py-3">
+                            <div className="font-medium text-slate-800">{acc.username}</div>
+                            <div className="text-[11px] font-mono text-slate-500">
+                              Avail: {acc.chips.toLocaleString('en-IN')} pts
+                            </div>
+                          </td>
+                          <td className="px-3 py-3 font-mono font-semibold text-[#008000]">
+                            +{acc.settlementBalance.toFixed(2)}
+                          </td>
+                          <td className="px-3 py-3">
+                            <div className="inline-flex items-center gap-2">
+                              {isAdminRoot ? (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setSettleTarget(acc);
+                                    setSettleAmount(Math.round(acc.settlementBalance * 100) / 100);
+                                    setSettleMethod('CHIP_ADJUSTMENT');
+                                    setSettleRemark(acc.branchCode || '');
+                                    setSettleCallerPw('');
+                                    setSettleShowPw(false);
+                                    setSettleError('');
+                                  }}
+                                  className="px-3 py-1.5 rounded bg-[#f5cc2e] hover:bg-[#eab308] text-slate-900 font-bold text-xs shadow-sm"
+                                >
+                                  SETTLEMENT
+                                </button>
+                              ) : (
+                                <span className="text-[11px] font-semibold text-slate-400">
+                                  Admin Settled Only
+                                </span>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => setHistoryModalUser(acc)}
+                                className="px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-white font-bold text-xs shadow-sm"
+                              >
+                                HISTORY
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                    <tr>
+                      <td className="px-3 py-2.5 text-slate-600">#</td>
+                      <td className="px-3 py-2.5 text-slate-700 font-medium">Up-Line P/L</td>
+                      <td className="px-3 py-2.5 font-mono text-[#008000]">
+                        {receivableAccounts.reduce((s, a) => s + a.uplinkPL, 0).toFixed(2)}
+                      </td>
+                      <td className="px-3 py-2.5 text-slate-400">-</td>
+                    </tr>
+                    <tr>
+                      <td className="px-3 py-2.5 text-slate-600">#</td>
+                      <td className="px-3 py-2.5 text-slate-700 font-medium">My P/L</td>
+                      <td className="px-3 py-2.5 font-mono text-[#008000]">
+                        {receivableAccounts.reduce((s, a) => s + a.myPL, 0).toFixed(2)}
+                      </td>
+                      <td className="px-3 py-2.5 text-slate-400">-</td>
+                    </tr>
+                  </tbody>
+                  <tfoot>
+                    <tr className="bg-[#008000] text-white font-bold tabular-nums">
+                      <td className="px-3 py-3" />
+                      <td className="px-3 py-3">Total</td>
+                      <td className="px-3 py-3 font-mono">+{receivableTotal.toFixed(2)}</td>
+                      <td className="px-3 py-3" />
+                    </tr>
+                  </tfoot>
+                </table>
+              </div>
+
+              <div className="rounded-lg overflow-hidden bg-white border border-slate-200 shadow-sm">
+                <div className="bg-rose-50 border-b border-rose-200 px-3 py-2 text-xs font-bold text-rose-900">
+                  Book (-) Client Win · Settle Cuts Points from Master (If Available) &amp; Logs (+) in Report
+                </div>
+                <table className="w-full text-center text-xs sm:text-sm border-collapse">
+                  <thead>
+                    <tr className="bg-[#cc0000] text-white">
+                      <th className="px-3 py-3 font-semibold">UT</th>
+                      <th className="px-3 py-3 font-semibold">Username</th>
+                      <th className="px-3 py-3 font-semibold">Book (-)</th>
+                      <th className="px-3 py-3 font-semibold">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200 tabular-nums">
+                    {payableAccounts.length === 0 ? (
+                      <tr>
+                        <td colSpan={4} className="py-5 text-slate-500">
+                          No payable (-) balances.
+                        </td>
+                      </tr>
+                    ) : (
+                      payableAccounts.map((acc) => {
+                        const needAmt = Math.abs(acc.settlementBalance);
+                        const hasLowPoints = acc.chips < needAmt;
+                        return (
+                          <tr key={acc.id}>
+                            <td className="px-3 py-3">
+                              <span className="px-2 py-0.5 rounded bg-rose-100 text-rose-900 font-bold text-xs">
+                                {acc.role}
+                              </span>
+                            </td>
+                            <td className="px-3 py-3">
+                              <div className="font-medium text-slate-800">{acc.username}</div>
+                              <div
+                                className={`text-[11px] font-mono ${
+                                  hasLowPoints ? 'text-rose-600 font-bold' : 'text-slate-500'
+                                }`}
+                              >
+                                Avail: {acc.chips.toLocaleString('en-IN')} pts
+                                {hasLowPoints ? ' (Low Pts)' : ''}
+                              </div>
+                            </td>
+                            <td className="px-3 py-3 font-mono font-semibold text-[#cc0000]">
+                              -{needAmt.toFixed(2)}
+                            </td>
+                            <td className="px-3 py-3">
+                              <div className="inline-flex items-center gap-2">
+                                {isAdminRoot ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setSettleTarget(acc);
+                                      setSettleAmount(Math.round(needAmt * 100) / 100);
+                                      setSettleMethod('CHIP_ADJUSTMENT');
+                                      setSettleRemark(acc.branchCode || '');
+                                      setSettleCallerPw('');
+                                      setSettleShowPw(false);
+                                      setSettleError('');
+                                    }}
+                                    className="px-3 py-1.5 rounded bg-[#f5cc2e] hover:bg-[#eab308] text-slate-900 font-bold text-xs shadow-sm"
+                                  >
+                                    SETTLEMENT
+                                  </button>
+                                ) : (
+                                  <span className="text-[11px] font-semibold text-slate-400">
+                                    Admin Settled Only
+                                  </span>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => setHistoryModalUser(acc)}
+                                  className="px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-white font-bold text-xs shadow-sm"
+                                >
+                                  HISTORY
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                  <tfoot>
+                    <tr className="bg-[#cc0000] text-white font-bold tabular-nums">
+                      <td className="px-3 py-3" />
+                      <td className="px-3 py-3">Total</td>
+                      <td className="px-3 py-3 font-mono">-{payableTotal.toFixed(2)}</td>
+                      <td className="px-3 py-3" />
+                    </tr>
+                  </tfoot>
+                </table>
+              </div>
+            </section>
           </div>
         )}
 
@@ -6958,7 +7096,11 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               <div>
                 <h2 className="font-display font-bold text-lg text-slate-900">Settlement Report</h2>
                 <p className="text-xs text-slate-500">
-                  Main Admin settlements appear here for both Admin and the settled Master. Settling a Green balance records as <strong className="text-rose-600">Minus (-) Red</strong>; settling a Red balance records as <strong className="text-emerald-700">Plus (+) Green</strong>.
+                  Admin &amp; Monday Auto Settlements appear here for both SDM and the settled Master. Settling a{' '}
+                  <strong className="text-[#008000]">Book (+)</strong> balance adds points &amp; logs{' '}
+                  <strong className="text-rose-600">-amount</strong>; settling a{' '}
+                  <strong className="text-[#cc0000]">Book (-)</strong> balance cuts points &amp; logs{' '}
+                  <strong className="text-emerald-700">+amount</strong>.
                 </p>
               </div>
               {!isAdminRoot && (
@@ -6971,8 +7113,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                         : 'bg-rose-100 text-[#cc0000]'
                     }`}
                   >
-                    {(liveCaller?.settlementBalance ?? account.settlementBalance) >= 0 ? 'GREEN ' : 'RED '}
-                    {(liveCaller?.settlementBalance ?? account.settlementBalance).toLocaleString()}
+                    {(liveCaller?.settlementBalance ?? account.settlementBalance) > 0 ? '+' : ''}
+                    {(liveCaller?.settlementBalance ?? account.settlementBalance).toLocaleString('en-IN')}
                   </span>
                 </div>
               )}
@@ -8291,166 +8433,204 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       )}
 
       {/* SETTLEMENT MODAL (S button - ADMIN SDM ONLY) */}
-      {settleTarget && isAdminRoot && (
-        <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
-          <div className="w-full max-w-lg rounded-lg overflow-hidden bg-white text-slate-900 shadow-2xl border border-slate-200">
-            <div className="bg-[#4d82e3] text-white px-5 py-3.5 flex items-center justify-between">
-              <h3 className="font-display font-bold text-lg">Settlement</h3>
-              <button
-                type="button"
-                onClick={() => setSettleTarget(null)}
-                className="p-1 rounded hover:bg-white/15 text-white"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-            <form onSubmit={handleConfirmSettlement} className="p-5 space-y-3.5 text-sm">
-              <div className="grid grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-bold text-slate-800 mb-1">From User</label>
-                  <input
-                    type="text"
-                    readOnly
-                    value={settleTarget.username}
-                    className="w-full px-3 py-2.5 rounded bg-slate-100 border border-slate-200 text-slate-800 font-medium cursor-not-allowed"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold text-slate-800 mb-1">Profit/Loss</label>
-                  <input
-                    type="text"
-                    readOnly
-                    value={settleTarget.settlementBalance.toFixed(2)}
-                    className="w-full px-3 py-2.5 rounded bg-slate-100 border border-slate-200 text-slate-800 font-mono cursor-not-allowed"
-                  />
-                </div>
+      {settleTarget && isAdminRoot && (() => {
+        const primarySdmAcc =
+          accounts.find((a) => a.role === 'SDM' && !a.isMultiLogin) || liveCaller || account;
+        const isBookPlus = settleTarget.settlementBalance >= 0;
+        const insufficientMinusPoints = !isBookPlus && (settleAmount || 0) > settleTarget.chips;
+        const remainingPreview = Math.max(
+          0,
+          Math.abs(settleTarget.settlementBalance) - (settleAmount || 0)
+        );
+        return (
+          <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
+            <div className="w-full max-w-lg rounded-lg overflow-hidden bg-white text-slate-900 shadow-2xl border border-slate-200">
+              <div className="bg-[#4d82e3] text-white px-5 py-3.5 flex items-center justify-between">
+                <h3 className="font-display font-bold text-lg">Settlement</h3>
+                <button
+                  type="button"
+                  onClick={() => setSettleTarget(null)}
+                  className="p-1 rounded hover:bg-white/15 text-white"
+                >
+                  <X className="w-5 h-5" />
+                </button>
               </div>
-
-              <div className="grid grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-bold text-slate-800 mb-1">Bonus Redeemed</label>
-                  <input
-                    type="text"
-                    readOnly
-                    value={(settleTarget.bonusRedeemed ?? 0).toFixed(2)}
-                    className="w-full px-3 py-2.5 rounded bg-slate-100 border border-slate-200 text-slate-800 font-mono cursor-not-allowed"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold text-slate-800 mb-1">Aff Comm</label>
-                  <input
-                    type="text"
-                    readOnly
-                    value={(settleTarget.affComm ?? 0).toFixed(2)}
-                    className="w-full px-3 py-2.5 rounded bg-slate-100 border border-slate-200 text-slate-800 font-mono cursor-not-allowed"
-                  />
-                  <div className="text-right text-xs font-bold text-[#4d82e3] font-mono mt-1">0.00</div>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-bold text-slate-800 mb-1">To User</label>
-                  <input
-                    type="text"
-                    readOnly
-                    value={liveCaller?.username || account.username}
-                    className="w-full px-3 py-2.5 rounded bg-slate-100 border border-slate-200 text-slate-800 font-medium cursor-not-allowed"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold text-slate-800 mb-1">Profit/Loss</label>
-                  <input
-                    type="text"
-                    readOnly
-                    value={settleTarget.settlementBalance.toFixed(2)}
-                    className="w-full px-3 py-2.5 rounded bg-slate-100 border border-slate-200 text-slate-800 font-mono cursor-not-allowed"
-                  />
-                  <div className="text-right text-xs font-bold text-[#4d82e3] font-mono mt-1">
-                    {Math.max(0, Math.abs(settleTarget.settlementBalance) - (settleAmount || 0)).toFixed(2)}
-                  </div>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-3 gap-3">
-                <div className="col-span-2">
-                  <label className="block text-xs font-bold text-slate-800 mb-1">Points</label>
-                  <input
-                    type="number"
-                    min={0.01}
-                    step="any"
-                    required
-                    value={settleAmount || ''}
-                    onChange={(e) => setSettleAmount(Number(e.target.value))}
-                    className="w-full px-3 py-2.5 rounded bg-slate-100 border border-slate-200 font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#4d82e3]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold text-slate-800 mb-1">Method</label>
-                  <select
-                    value={settleMethod}
-                    onChange={(e) =>
-                      setSettleMethod(e.target.value as 'CASH' | 'BANK' | 'CHIP_ADJUSTMENT')
-                    }
-                    className="w-full px-2.5 py-2.5 rounded bg-slate-100 border border-slate-200 text-xs font-semibold text-slate-900"
-                  >
-                    <option value="CASH">Cash</option>
-                    <option value="BANK">Bank</option>
-                    <option value="CHIP_ADJUSTMENT">Chips</option>
-                  </select>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-bold text-slate-800 mb-1">Remarks</label>
-                  <input
-                    type="text"
-                    value={settleRemark}
-                    onChange={(e) => setSettleRemark(e.target.value)}
-                    placeholder="Remarks"
-                    className="w-full px-3 py-2.5 rounded bg-slate-100 border border-slate-200 text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#4d82e3]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold text-[#4d82e3] mb-1">Password</label>
-                  <div className="relative">
+              <form onSubmit={handleConfirmSettlement} className="p-5 space-y-3.5 text-sm">
+                <div className="grid grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-800 mb-1">From User</label>
                     <input
-                      type={settleShowPw ? 'text' : 'password'}
-                      required
-                      value={settleCallerPw}
-                      onChange={(e) => setSettleCallerPw(e.target.value)}
-                      placeholder="Enter your password"
-                      className="w-full px-3 py-2.5 pr-9 rounded bg-slate-100 border border-slate-200 text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#4d82e3]"
+                      type="text"
+                      readOnly
+                      value={primarySdmAcc.username}
+                      className="w-full px-3 py-2.5 rounded bg-slate-100 border border-slate-200 text-slate-800 font-semibold cursor-not-allowed"
                     />
-                    <button
-                      type="button"
-                      onClick={() => setSettleShowPw((s) => !s)}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-700 hover:text-slate-950"
-                    >
-                      {settleShowPw ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                    </button>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-800 mb-1">Profit/Loss</label>
+                    <input
+                      type="text"
+                      readOnly
+                      value={primarySdmAcc.settlementBalance.toFixed(2)}
+                      className="w-full px-3 py-2.5 rounded bg-slate-100 border border-slate-200 text-slate-800 font-mono cursor-not-allowed"
+                    />
                   </div>
                 </div>
-              </div>
 
-              {settleError && (
-                <div className="p-2.5 rounded bg-rose-50 border border-rose-200 text-xs text-rose-700 font-semibold">
-                  {settleError}
+                <div className="grid grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-800 mb-1">Bonus Redeemed</label>
+                    <input
+                      type="text"
+                      readOnly
+                      value={(settleTarget.bonusRedeemed ?? 0).toFixed(2)}
+                      className="w-full px-3 py-2.5 rounded bg-slate-100 border border-slate-200 text-slate-800 font-mono cursor-not-allowed"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-800 mb-1">Aff Comm</label>
+                    <input
+                      type="text"
+                      readOnly
+                      value={(settleTarget.affComm ?? 0).toFixed(2)}
+                      className="w-full px-3 py-2.5 rounded bg-slate-100 border border-slate-200 text-slate-800 font-mono cursor-not-allowed"
+                    />
+                    <div className="text-right text-xs font-bold text-slate-500 font-mono mt-1">
+                      Avail Points: {settleTarget.chips.toLocaleString('en-IN')}
+                    </div>
+                  </div>
                 </div>
-              )}
 
-              <button
-                type="submit"
-                className="w-full py-2.5 rounded bg-[#4d82e3] hover:bg-[#3b70d4] text-white font-bold text-sm inline-flex items-center justify-center gap-2 transition-colors"
-              >
-                {settleTarget.settlementBalance >= 0 ? 'Withdraw' : 'Deposit'}
-                <LogIn className="w-4 h-4" />
-              </button>
-            </form>
+                <div className="grid grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-800 mb-1">To User</label>
+                    <input
+                      type="text"
+                      readOnly
+                      value={settleTarget.username}
+                      className="w-full px-3 py-2.5 rounded bg-slate-100 border border-slate-200 text-slate-800 font-semibold cursor-not-allowed"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-800 mb-1">Profit/Loss</label>
+                    <input
+                      type="text"
+                      readOnly
+                      value={`${settleTarget.settlementBalance > 0 ? '+' : ''}${settleTarget.settlementBalance.toFixed(2)}`}
+                      className={`w-full px-3 py-2.5 rounded bg-slate-100 border border-slate-200 font-mono font-bold cursor-not-allowed ${
+                        isBookPlus ? 'text-[#008000]' : 'text-[#cc0000]'
+                      }`}
+                    />
+                    <div className="text-right text-xs font-bold text-[#4d82e3] font-mono mt-1">
+                      Rem: {isBookPlus ? '+' : '-'}
+                      {remainingPreview.toFixed(2)}
+                    </div>
+                  </div>
+                </div>
+
+                <div
+                  className={`p-2.5 rounded border text-xs font-semibold ${
+                    isBookPlus
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                      : 'bg-rose-50 border-rose-200 text-rose-900'
+                  }`}
+                >
+                  {isBookPlus
+                    ? `Book (+) Client Loss: Settling ADDS +${(settleAmount || 0).toLocaleString('en-IN')} points to ${settleTarget.username} and records -${(settleAmount || 0).toLocaleString('en-IN')} in Settlement Report.`
+                    : `Book (-) Client Win: Settling WITHDRAWS -${(settleAmount || 0).toLocaleString('en-IN')} points from ${settleTarget.username} and records +${(settleAmount || 0).toLocaleString('en-IN')} in Settlement Report.`}
+                </div>
+
+                <div className="grid grid-cols-3 gap-3">
+                  <div className="col-span-2">
+                    <label className="block text-xs font-bold text-slate-800 mb-1">Points</label>
+                    <input
+                      type="number"
+                      min={0.01}
+                      step="any"
+                      required
+                      value={settleAmount || ''}
+                      onChange={(e) => setSettleAmount(Number(e.target.value))}
+                      className="w-full px-3 py-2.5 rounded bg-slate-100 border border-slate-200 font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#4d82e3]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-800 mb-1">Method</label>
+                    <select
+                      value={settleMethod}
+                      onChange={(e) =>
+                        setSettleMethod(e.target.value as 'CASH' | 'BANK' | 'CHIP_ADJUSTMENT')
+                      }
+                      className="w-full px-2.5 py-2.5 rounded bg-slate-100 border border-slate-200 text-xs font-semibold text-slate-900"
+                    >
+                      <option value="CHIP_ADJUSTMENT">Chips</option>
+                      <option value="CASH">Cash</option>
+                      <option value="BANK">Bank</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-800 mb-1">Remarks</label>
+                    <input
+                      type="text"
+                      value={settleRemark}
+                      onChange={(e) => setSettleRemark(e.target.value)}
+                      placeholder="Remarks"
+                      className="w-full px-3 py-2.5 rounded bg-slate-100 border border-slate-200 text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#4d82e3]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-[#4d82e3] mb-1">Password</label>
+                    <div className="relative">
+                      <input
+                        type={settleShowPw ? 'text' : 'password'}
+                        required
+                        value={settleCallerPw}
+                        onChange={(e) => setSettleCallerPw(e.target.value)}
+                        placeholder="Enter your password"
+                        className="w-full px-3 py-2.5 pr-9 rounded bg-slate-100 border border-slate-200 text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#4d82e3]"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setSettleShowPw((s) => !s)}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-700 hover:text-slate-950"
+                      >
+                        {settleShowPw ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                {insufficientMinusPoints && (
+                  <div className="p-2.5 rounded bg-amber-50 border border-amber-300 text-xs text-amber-900 font-semibold">
+                    Insufficient points: {settleTarget.username} only has{' '}
+                    {settleTarget.chips.toLocaleString('en-IN')} available points (needs{' '}
+                    {(settleAmount || 0).toLocaleString('en-IN')} to settle minus book).
+                  </div>
+                )}
+
+                {settleError && (
+                  <div className="p-2.5 rounded bg-rose-50 border border-rose-200 text-xs text-rose-700 font-semibold">
+                    {settleError}
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={insufficientMinusPoints}
+                  className={`w-full py-2.5 rounded font-bold text-sm inline-flex items-center justify-center gap-2 transition-colors disabled:opacity-50 disabled:cursor-not-allowed text-white ${
+                    isBookPlus ? 'bg-[#16a34a] hover:bg-[#15803d]' : 'bg-[#cc0000] hover:bg-[#b91c1c]'
+                  }`}
+                >
+                  {isBookPlus ? 'Add Points (+ Deposit)' : 'Withdraw Points (-)'}
+                  <LogIn className="w-4 h-4" />
+                </button>
+              </form>
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* HISTORY MODAL */}
       {historyModalUser && (
