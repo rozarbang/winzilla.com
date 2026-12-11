@@ -5764,7 +5764,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                               maximumFractionDigits: 2,
                             })}
                           </td>
-                          <td className="px-3 py-3 text-right font-mono font-semibold text-slate-700">
+                          <td className="px-3 py-3 text-right font-mono font-bold text-slate-900">
                             <div>
                               {(u.downlevelBalance ?? 0).toLocaleString('en-IN', {
                                 minimumFractionDigits: 2,
@@ -5772,7 +5772,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                               })}
                             </div>
                             {u.role !== 'CLIENT' && (
-                              <div className="text-[10px] text-slate-500">
+                              <div className="text-[10px] font-bold text-slate-600">
                                 Clients ({u.clientCount ?? 0}): {(u.clientDownlineChips ?? 0).toLocaleString('en-IN')}
                               </div>
                             )}
@@ -5803,7 +5803,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                                 ? 'text-[#008000]'
                                 : u.settlementBalance < 0
                                 ? 'text-[#cc0000]'
-                                : 'text-slate-500'
+                                : 'text-slate-900'
                             }`}
                           >
                             {u.settlementBalance > 0 ? '+' : ''}
@@ -5812,13 +5812,13 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                               maximumFractionDigits: 2,
                             })}
                           </td>
-                          <td className="px-3 py-3 text-right font-mono text-slate-700">
+                          <td className="px-3 py-3 text-right font-mono font-bold text-slate-900">
                             {(u.bonusRedeemed ?? 0).toFixed(2)}
                           </td>
-                          <td className="px-3 py-3 text-right font-mono text-slate-700">
+                          <td className="px-3 py-3 text-right font-mono font-bold text-slate-900">
                             {(u.affComm ?? 0).toFixed(2)}
                           </td>
-                          <td className="px-3 py-3 text-right font-mono font-semibold text-slate-800">
+                          <td className="px-3 py-3 text-right font-mono font-bold text-slate-900">
                             {u.exposure.toFixed(2)}
                           </td>
                           <td className="px-3 py-3 whitespace-nowrap">

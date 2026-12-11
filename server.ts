@@ -1186,7 +1186,21 @@ function normalizeLoadedDb(parsed: Partial<WinzillDatabase>): {
     return out;
   };
   for (const acc of accounts) {
+    if (acc.role === 'SDM') {
+      if (Math.abs(acc.uplinkPL) < 0.01 && Math.abs(acc.settlementBalance) >= 0.01) {
+        acc.settlementBalance = 0;
+        fixedLegacySettlement = true;
+      }
+      continue;
+    }
     if (acc.role === 'SM' || acc.role === 'M' || acc.role === 'BR') {
+      if (Math.abs(acc.uplinkPL) < 0.01) {
+        if (Math.abs(acc.settlementBalance) >= 0.01) {
+          acc.settlementBalance = 0;
+          fixedLegacySettlement = true;
+        }
+        continue;
+      }
       const subtree = collectSubtreeIds(acc.id);
       let netSettled = 0;
       for (const s of settlementsList) {
@@ -1194,14 +1208,15 @@ function normalizeLoadedDb(parsed: Partial<WinzillDatabase>): {
           netSettled += s.direction === 'RECEIVABLE_CLEARED' ? s.amount : -s.amount;
         }
       }
-      const expectedBal = Math.round((acc.uplinkPL - netSettled) * 100) / 100;
-      if (
-        !(Math.abs(acc.settlementBalance) < 0.01 && Math.abs(acc.uplinkPL) < 0.01) &&
-        Math.abs(acc.settlementBalance - expectedBal) >= 0.01
-      ) {
-        acc.settlementBalance = expectedBal;
+      if (netSettled === 0 && Math.abs(acc.settlementBalance - acc.uplinkPL) >= 0.01) {
+        acc.settlementBalance = Math.round(acc.uplinkPL * 100) / 100;
         fixedLegacySettlement = true;
       }
+      continue;
+    }
+    if (acc.role === 'CLIENT' && Math.abs(acc.myPL) < 0.01 && Math.abs(acc.settlementBalance) >= 0.01) {
+      acc.settlementBalance = 0;
+      fixedLegacySettlement = true;
     }
   }
 
