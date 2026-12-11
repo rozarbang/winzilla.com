@@ -1702,8 +1702,19 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     e.preventDefault();
     if (!token || !settleTarget || !isAdminRoot) return;
     setSettleError('');
+    const pendingUpline = Math.abs(settleTarget.settlementBalance);
+    if (pendingUpline < 0.01) {
+      setSettleError('No pending Upline P/L balance. Regular points cannot be settled.');
+      return;
+    }
     if (!settleAmount || settleAmount <= 0) {
       setSettleError('Settlement points must be greater than zero.');
+      return;
+    }
+    if (settleAmount > pendingUpline + 0.001) {
+      setSettleError(
+        `Settlement amount (${settleAmount.toLocaleString('en-IN')}) cannot exceed pending Upline balance (${pendingUpline.toLocaleString('en-IN')}).`
+      );
       return;
     }
     if (!settleCallerPw) {
@@ -5888,19 +5899,23 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                               {isAdminRoot && u.role !== 'CLIENT' && u.role !== 'DASHBOARD' && u.role !== 'SDM' && (
                                 <button
                                   type="button"
-                                  title="S - Settlement"
+                                  disabled={Math.abs(u.settlementBalance) < 0.01}
+                                  title={
+                                    Math.abs(u.settlementBalance) < 0.01
+                                      ? 'No Upline P/L to settle (Points cannot be settled)'
+                                      : 'S - Settlement'
+                                  }
                                   onClick={() => {
+                                    if (Math.abs(u.settlementBalance) < 0.01) return;
                                     setSettleTarget(u);
-                                    setSettleAmount(
-                                      Math.max(1, Math.round(Math.abs(u.settlementBalance) * 100) / 100)
-                                    );
+                                    setSettleAmount(Math.round(Math.abs(u.settlementBalance) * 100) / 100);
                                     setSettleMethod('CHIP_ADJUSTMENT');
                                     setSettleRemark(u.branchCode || '');
                                     setSettleCallerPw('');
                                     setSettleShowPw(false);
                                     setSettleError('');
                                   }}
-                                  className="w-7 h-7 rounded bg-[#4d82e3] hover:bg-[#3b70d4] text-white font-bold text-xs flex items-center justify-center"
+                                  className="w-7 h-7 rounded bg-[#4d82e3] hover:bg-[#3b70d4] disabled:opacity-40 disabled:cursor-not-allowed text-white font-bold text-xs flex items-center justify-center"
                                 >
                                   S
                                 </button>
@@ -8436,12 +8451,12 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       {settleTarget && isAdminRoot && (() => {
         const primarySdmAcc =
           accounts.find((a) => a.role === 'SDM' && !a.isMultiLogin) || liveCaller || account;
+        const maxUplineSettle = Math.round(Math.abs(settleTarget.settlementBalance) * 100) / 100;
+        const hasUplineBalance = maxUplineSettle >= 0.01;
         const isBookPlus = settleTarget.settlementBalance >= 0;
+        const exceedsUpline = (settleAmount || 0) > maxUplineSettle + 0.001;
         const insufficientMinusPoints = !isBookPlus && (settleAmount || 0) > settleTarget.chips;
-        const remainingPreview = Math.max(
-          0,
-          Math.abs(settleTarget.settlementBalance) - (settleAmount || 0)
-        );
+        const remainingPreview = Math.max(0, maxUplineSettle - (settleAmount || 0));
         return (
           <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
             <div className="w-full max-w-lg rounded-lg overflow-hidden bg-white text-slate-900 shadow-2xl border border-slate-200">
@@ -8495,9 +8510,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                       value={(settleTarget.affComm ?? 0).toFixed(2)}
                       className="w-full px-3 py-2.5 rounded bg-slate-100 border border-slate-200 text-slate-800 font-mono cursor-not-allowed"
                     />
-                    <div className="text-right text-xs font-bold text-slate-500 font-mono mt-1">
-                      Avail Points: {settleTarget.chips.toLocaleString('en-IN')}
-                    </div>
+                    <div className="text-right text-xs font-bold text-[#4d82e3] font-mono mt-1">0.00</div>
                   </div>
                 </div>
 
@@ -8522,22 +8535,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                       }`}
                     />
                     <div className="text-right text-xs font-bold text-[#4d82e3] font-mono mt-1">
-                      Rem: {isBookPlus ? '+' : '-'}
                       {remainingPreview.toFixed(2)}
                     </div>
                   </div>
-                </div>
-
-                <div
-                  className={`p-2.5 rounded border text-xs font-semibold ${
-                    isBookPlus
-                      ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
-                      : 'bg-rose-50 border-rose-200 text-rose-900'
-                  }`}
-                >
-                  {isBookPlus
-                    ? `Book (+) Client Loss: Settling ADDS +${(settleAmount || 0).toLocaleString('en-IN')} points to ${settleTarget.username} and records -${(settleAmount || 0).toLocaleString('en-IN')} in Settlement Report.`
-                    : `Book (-) Client Win: Settling WITHDRAWS -${(settleAmount || 0).toLocaleString('en-IN')} points from ${settleTarget.username} and records +${(settleAmount || 0).toLocaleString('en-IN')} in Settlement Report.`}
                 </div>
 
                 <div className="grid grid-cols-3 gap-3">
@@ -8546,6 +8546,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                     <input
                       type="number"
                       min={0.01}
+                      max={maxUplineSettle > 0 ? maxUplineSettle : undefined}
                       step="any"
                       required
                       value={settleAmount || ''}
@@ -8602,11 +8603,13 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                   </div>
                 </div>
 
-                {insufficientMinusPoints && (
+                {(!hasUplineBalance || exceedsUpline || insufficientMinusPoints) && (
                   <div className="p-2.5 rounded bg-amber-50 border border-amber-300 text-xs text-amber-900 font-semibold">
-                    Insufficient points: {settleTarget.username} only has{' '}
-                    {settleTarget.chips.toLocaleString('en-IN')} available points (needs{' '}
-                    {(settleAmount || 0).toLocaleString('en-IN')} to settle minus book).
+                    {!hasUplineBalance
+                      ? 'No pending Upline P/L balance. Points cannot be settled.'
+                      : exceedsUpline
+                      ? `Amount cannot exceed pending Upline balance (${maxUplineSettle.toLocaleString('en-IN')}).`
+                      : `Insufficient points: ${settleTarget.username} only has ${settleTarget.chips.toLocaleString('en-IN')} available points.`}
                   </div>
                 )}
 
@@ -8618,12 +8621,12 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
 
                 <button
                   type="submit"
-                  disabled={insufficientMinusPoints}
+                  disabled={!hasUplineBalance || exceedsUpline || insufficientMinusPoints}
                   className={`w-full py-2.5 rounded font-bold text-sm inline-flex items-center justify-center gap-2 transition-colors disabled:opacity-50 disabled:cursor-not-allowed text-white ${
                     isBookPlus ? 'bg-[#16a34a] hover:bg-[#15803d]' : 'bg-[#cc0000] hover:bg-[#b91c1c]'
                   }`}
                 >
-                  {isBookPlus ? 'Add Points (+ Deposit)' : 'Withdraw Points (-)'}
+                  {isBookPlus ? 'Add' : 'Wdrl'}
                   <LogIn className="w-4 h-4" />
                 </button>
               </form>

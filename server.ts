@@ -1161,6 +1161,50 @@ function normalizeLoadedDb(parsed: Partial<WinzillDatabase>): {
     ...seed.casinoGames.filter((g) => !seenCasinoIds.has(g.id)),
   ];
 
+  const settlementsList = Array.isArray(parsed.settlements) ? parsed.settlements : seed.settlements;
+  let fixedLegacySettlement = false;
+  const childIdsByParent = new Map<string, string[]>();
+  for (const a of accounts) {
+    if (a.parentId) {
+      const list = childIdsByParent.get(a.parentId) || [];
+      list.push(a.id);
+      childIdsByParent.set(a.parentId, list);
+    }
+  }
+  const collectSubtreeIds = (rootId: string): Set<string> => {
+    const out = new Set<string>([rootId]);
+    const queue = [rootId];
+    while (queue.length > 0) {
+      const cur = queue.shift()!;
+      for (const cid of childIdsByParent.get(cur) || []) {
+        if (!out.has(cid)) {
+          out.add(cid);
+          queue.push(cid);
+        }
+      }
+    }
+    return out;
+  };
+  for (const acc of accounts) {
+    if (acc.role === 'SM' || acc.role === 'M' || acc.role === 'BR') {
+      const subtree = collectSubtreeIds(acc.id);
+      let netSettled = 0;
+      for (const s of settlementsList) {
+        if (subtree.has(s.accountId)) {
+          netSettled += s.direction === 'RECEIVABLE_CLEARED' ? s.amount : -s.amount;
+        }
+      }
+      const expectedBal = Math.round((acc.uplinkPL - netSettled) * 100) / 100;
+      if (
+        !(Math.abs(acc.settlementBalance) < 0.01 && Math.abs(acc.uplinkPL) < 0.01) &&
+        Math.abs(acc.settlementBalance - expectedBal) >= 0.01
+      ) {
+        acc.settlementBalance = expectedBal;
+        fixedLegacySettlement = true;
+      }
+    }
+  }
+
   const merged: WinzillDatabase = {
     siteName: parsed.siteName || 'WINZILLA BOOK',
     newsTicker: parsed.newsTicker || seed.newsTicker,
@@ -1191,7 +1235,7 @@ function normalizeLoadedDb(parsed: Partial<WinzillDatabase>): {
     matches: Array.isArray(parsed.matches) ? parsed.matches : seed.matches,
     bets: Array.isArray(parsed.bets) ? parsed.bets : seed.bets,
     ledger: Array.isArray(parsed.ledger) ? parsed.ledger : seed.ledger,
-    settlements: Array.isArray(parsed.settlements) ? parsed.settlements : seed.settlements,
+    settlements: settlementsList,
     dwRequests: Array.isArray(parsed.dwRequests) ? parsed.dwRequests : seed.dwRequests,
     history: Array.isArray(parsed.history) ? parsed.history : seed.history,
     dailyBranchHistory: Array.isArray(parsed.dailyBranchHistory)
@@ -1207,7 +1251,7 @@ function normalizeLoadedDb(parsed: Partial<WinzillDatabase>): {
         ? parsed.lastAutoSettlementSummary
         : undefined,
   };
-  return { merged, migratedSdm };
+  return { merged, migratedSdm: migratedSdm || fixedLegacySettlement };
 }
 
 function tryReadDatabaseFile(filePath: string): WinzillDatabase | null {
@@ -1682,6 +1726,18 @@ function executeAccountSettlement(params: {
 }): { ok: true; record: SettlementRecord; isBookPlus: boolean } | { ok: false; error: string } {
   const { target, amount, method, remark, settledByUsername, syncIntermediateAncestors = true } = params;
   const curBal = Math.round(target.settlementBalance * 100) / 100;
+  if (Math.abs(curBal) < 0.01) {
+    return {
+      ok: false,
+      error: `No pending Upline P/L balance for ${target.username}. Available points cannot be settled.`,
+    };
+  }
+  if (amount > Math.abs(curBal) + 0.001) {
+    return {
+      ok: false,
+      error: `Settlement amount (${amount.toLocaleString()}) cannot exceed pending Upline balance (${Math.abs(curBal).toLocaleString()}).`,
+    };
+  }
   const isBookPlus = curBal >= 0;
 
   // Book Plus (+) -> ADD amount to target's Available Points, Settlement Report shows MINUS (-amount)
@@ -5808,7 +5864,13 @@ async function startServer(): Promise<void> {
       return;
     }
     const target = db.accounts.find((a) => a.id === req.params.id);
-    if (!target || target.id === caller.id || target.role === 'DASHBOARD' || target.role === 'SDM') {
+    if (
+      !target ||
+      target.id === caller.id ||
+      target.role === 'DASHBOARD' ||
+      target.role === 'SDM' ||
+      target.role === 'CLIENT'
+    ) {
       res.status(404).json({ error: 'Target Master or Branch not found.' });
       return;
     }
