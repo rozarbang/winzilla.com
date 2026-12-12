@@ -5,6 +5,7 @@ import {
   BookOpen,
   CheckCircle2,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   CircleDot,
   Compass,
@@ -33,6 +34,7 @@ import {
   Plus,
   QrCode,
   Radio,
+  RefreshCw,
   Search,
   ShieldCheck,
   SlidersHorizontal,
@@ -143,12 +145,10 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
   const [activeBottomTab, setActiveBottomTabState] = useState<BottomNavTab>('home');
   const [tabHistory, setTabHistory] = useState<BottomNavTab[]>([]);
   const setActiveBottomTab = (next: BottomNavTab) => {
-    setActiveBottomTabState((curr) => {
-      if (curr !== next) {
-        setTabHistory((prev) => [...prev.slice(-15), curr]);
-      }
-      return next;
-    });
+    if (activeBottomTab !== next) {
+      setTabHistory((prev) => [...prev.slice(-15), activeBottomTab]);
+      setActiveBottomTabState(next);
+    }
   };
   const [selectedSport, setSelectedSport] = useState<'all' | 'inplay' | SportKey>('all');
   const [expandedMatchId, setExpandedMatchId] = useState<string | null>(null);
@@ -288,6 +288,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
     gameID: number | string;
     gameName?: string;
   } | null>(null);
+  const [pendingBetnexGame, setPendingBetnexGame] = useState<BetnexCatalogGame | null>(null);
   const [betnexConfigured, setBetnexConfigured] = useState<boolean>(false);
   const [betnexProviders, setBetnexProviders] = useState<BetnexProviderItem[]>([]);
   const [betnexShowAllProviders, setBetnexShowAllProviders] = useState<boolean>(false);
@@ -312,12 +313,34 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
         void onRefreshClientData();
       }
     };
+    const handleIframeMessage = (ev: MessageEvent) => {
+      const d = ev.data;
+      const action =
+        typeof d === 'string'
+          ? d.toLowerCase()
+          : d && typeof d === 'object'
+          ? String((d as Record<string, unknown>).action || (d as Record<string, unknown>).type || '').toLowerCase()
+          : '';
+      if (
+        action === 'close' ||
+        action === 'exit' ||
+        action === 'exit_game' ||
+        action === 'gohome' ||
+        action === 'home' ||
+        action === 'backtolobby'
+      ) {
+        setActiveBetnexSession(null);
+        void onRefreshClientData();
+      }
+    };
     window.addEventListener('focus', handleFocusRefresh);
     document.addEventListener('visibilitychange', handleFocusRefresh);
+    window.addEventListener('message', handleIframeMessage);
     return () => {
       window.clearInterval(timer);
       window.removeEventListener('focus', handleFocusRefresh);
       document.removeEventListener('visibilitychange', handleFocusRefresh);
+      window.removeEventListener('message', handleIframeMessage);
     };
   }, [authToken, activeBetnexSession, onRefreshClientData]);
 
@@ -443,9 +466,11 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
     return Trophy;
   };
 
-  const handleLaunchBetnexGame = async (game: BetnexCatalogGame) => {
+  const handleLaunchBetnexGame = async (game: BetnexCatalogGame, tokenOverride?: string) => {
     setBetnexLaunchError('');
-    if (!authToken || !clientAccount) {
+    const effectiveToken = tokenOverride || authToken;
+    if (!effectiveToken || (!clientAccount && !tokenOverride)) {
+      setPendingBetnexGame(game);
       setAuthModalMode('login');
       return;
     }
@@ -456,13 +481,16 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${authToken}`,
+          Authorization: `Bearer ${effectiveToken}`,
         },
         body: JSON.stringify({
           gameId: game.id,
           provider: game.provider,
           platform: isMobile ? 2 : 1,
-          homeUrl: typeof window !== 'undefined' ? window.location.href : undefined,
+          homeUrl:
+            typeof window !== 'undefined'
+              ? `${window.location.origin}${window.location.pathname}`
+              : undefined,
           lang: 'en',
         }),
       });
@@ -482,18 +510,35 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
         setBetnexLaunchError('Provider returned an invalid game URL.');
         return;
       }
+      setDrawerOpen(false);
+      setAuthModalMode(null);
       setActiveBetnexSession({
         url: safeLaunchUrl,
         providerName: data.provider || game.providerName || game.provider,
         gameID: game.id,
         gameName: data.gameName || game.name,
       });
+      if (typeof window !== 'undefined') {
+        window.scrollTo({ top: 0, behavior: 'auto' });
+      }
     } catch {
       setBetnexLaunchError('Network error while connecting to live game server.');
     } finally {
       setBetnexLaunching(false);
     }
   };
+
+  useEffect(() => {
+    if (!authToken || !clientAccount) {
+      setActiveBetnexSession(null);
+      return;
+    }
+    if (pendingBetnexGame && !clientAccount.mustChangePassword) {
+      const queued = pendingBetnexGame;
+      setPendingBetnexGame(null);
+      void handleLaunchBetnexGame(queued, authToken);
+    }
+  }, [authToken, clientAccount, pendingBetnexGame]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Affiliate, Bonus, Security, APK & Profile Tool Modals
   const [affiliateModalOpen, setAffiliateModalOpen] = useState(false);
@@ -667,6 +712,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
     }
     if (authModalMode) {
       setAuthModalMode(null);
+      setPendingBetnexGame(null);
       return true;
     }
     if (bonusModalOpen) {
@@ -693,20 +739,69 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
       setExpandedMatchId(null);
       return true;
     }
+    if (
+      activeBottomTab === 'casino' &&
+      (betnexSelectedCategory !== 'ALL' || betnexSelectedProvider !== 'ALL' || betnexSearch.trim() !== '')
+    ) {
+      if (betnexSearch.trim() !== '') {
+        setBetnexSearch('');
+        return true;
+      }
+      if (betnexSelectedCategory !== 'ALL') {
+        setBetnexSelectedCategory('ALL');
+        return true;
+      }
+      if (betnexSelectedProvider !== 'ALL') {
+        setBetnexSelectedProvider('ALL');
+        return true;
+      }
+    }
     if (tabHistory.length > 0) {
       const prev = tabHistory[tabHistory.length - 1];
       setTabHistory((h) => h.slice(0, -1));
       setActiveBottomTabState(prev);
+      if (prev === 'home') setSelectedSport('all');
       return true;
     }
     if (activeBottomTab !== 'home') {
       setActiveBottomTabState('home');
+      setSelectedSport('all');
+      return true;
+    }
+    if (selectedSport !== 'all') {
+      setSelectedSport('all');
       return true;
     }
     return false;
   };
 
-  useDoubleFingerBack(handleClientBack, true);
+  const hasClientBackTarget = Boolean(
+    clientSlipPreview ||
+      profileMenuOpen ||
+      supportPopoverOpen ||
+      apkModalOpen ||
+      clientToolModal ||
+      changePwOpen ||
+      profileSettingsOpen ||
+      activeBetnexSession ||
+      dwModalOpen ||
+      authModalMode ||
+      bonusModalOpen ||
+      affiliateModalOpen ||
+      drawerOpen ||
+      betSlip ||
+      selectedMatchId ||
+      expandedMatchId ||
+      (activeBottomTab === 'casino' &&
+        (betnexSelectedCategory !== 'ALL' ||
+          betnexSelectedProvider !== 'ALL' ||
+          betnexSearch.trim() !== '')) ||
+      tabHistory.length > 0 ||
+      activeBottomTab !== 'home' ||
+      selectedSport !== 'all'
+  );
+
+  useDoubleFingerBack(handleClientBack, true, hasClientBackTarget);
 
   const handleTriggerApkDownload = async () => {
     setApkInstallStatus('');
@@ -1266,9 +1361,15 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
   }
 
   return (
-    <div className="min-h-screen bg-[#18150b] text-[#f7f4eb] pb-20 lg:pb-8">
+    <div
+      className={
+        activeBetnexSession
+          ? 'min-h-[100dvh] flex flex-col bg-[#18150b] text-[#f7f4eb]'
+          : 'min-h-screen bg-[#18150b] text-[#f7f4eb] pb-20 lg:pb-8'
+      }
+    >
       {/* Android / Tablet APK Install Top Strip (matching Download APK + (i) + X design) */}
-      {!apkBannerDismissed && !pwa.isInstalled && (
+      {!activeBetnexSession && !apkBannerDismissed && !pwa.isInstalled && (
         <div className="bg-[#110f08] border-b border-[#f5cc2e]/25">
           <div className="max-w-[1440px] mx-auto px-3 sm:px-5 py-1.5 flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
@@ -1308,7 +1409,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
       )}
 
       {/* Top Bar — Pure Client Experience */}
-      <header className="sticky top-0 z-40 bg-[#403513]/95 backdrop-blur border-b border-[#f5cc2e]/25">
+      <header className="sticky top-0 z-40 bg-[#403513]/95 backdrop-blur border-b border-[#f5cc2e]/25 shrink-0">
         <div className="max-w-[1440px] mx-auto px-2 sm:px-5 h-14 flex items-center justify-between gap-1.5 sm:gap-2">
           <div className="flex items-center gap-1.5 sm:gap-2.5 min-w-0 overflow-hidden">
             <button
@@ -1322,6 +1423,10 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
             <button
               type="button"
               onClick={() => {
+                if (activeBetnexSession) {
+                  setActiveBetnexSession(null);
+                  void onRefreshClientData();
+                }
                 setActiveBottomTab('home');
                 setSelectedSport('all');
                 setSelectedMatchId(null);
@@ -1345,7 +1450,13 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
               <div ref={profileMenuRef} className="relative flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => setActiveBottomTab('preferences')}
+                  onClick={() => {
+                    if (activeBetnexSession) {
+                      setActiveBetnexSession(null);
+                      void onRefreshClientData();
+                    }
+                    setActiveBottomTab('preferences');
+                  }}
                   className="text-right leading-tight tabular-nums hover:opacity-90"
                 >
                   <div className="text-[11px] sm:text-xs font-extrabold text-white flex items-center justify-end gap-1">
@@ -1392,6 +1503,10 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                         type="button"
                         onClick={() => {
                           setProfileMenuOpen(false);
+                          if (activeBetnexSession) {
+                            setActiveBetnexSession(null);
+                            void onRefreshClientData();
+                          }
                           setActiveBottomTab('home');
                           setSelectedSport('all');
                           setSelectedMatchId(null);
@@ -1527,55 +1642,178 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
         </div>
       </header>
 
-      {/* Gold News Ticker */}
-      <div className="bg-[#f5cc2e] text-[#14120a] text-xs font-semibold py-1.5 overflow-hidden border-b border-black/15">
-        <div className="max-w-[1440px] mx-auto px-4 flex items-center gap-3">
-          <span className="inline-flex items-center gap-1 font-bold uppercase tracking-wide shrink-0 bg-[#14120a] text-[#f5cc2e] px-2 py-0.5 rounded">
-            News
-          </span>
-          <div className="overflow-hidden flex-1">
-            <div className="animate-ticker">
-              <span className="pr-12">{bootstrap.newsTicker}</span>
-              <span className="pr-12">{bootstrap.newsTicker}</span>
+      {activeBetnexSession ? (
+        <section className="flex-1 flex flex-col bg-[#0d111a] relative">
+          {/* Same-Page Inline Game Bar (Home + Back + Game Switcher + Balance — No New Tab) */}
+          <div className="bg-[#13213c] border-b border-[#38bdf8]/25 px-2.5 sm:px-4 h-11 flex items-center justify-between gap-2 shrink-0">
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveBetnexSession(null);
+                  setActiveBottomTab('home');
+                  setSelectedSport('all');
+                  setSelectedMatchId(null);
+                  void onRefreshClientData();
+                }}
+                aria-label="Home"
+                title="Home"
+                className="w-8 h-8 rounded-lg bg-[#1d2f52] hover:bg-[#273f6d] border border-[#38bdf8]/35 text-[#38bdf8] flex items-center justify-center transition-colors shrink-0"
+              >
+                <Home className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveBetnexSession(null);
+                  void onRefreshClientData();
+                }}
+                aria-label="Back to Games"
+                title="Back"
+                className="px-2 py-1.5 rounded-lg bg-[#1d2f52] hover:bg-[#273f6d] border border-white/15 text-white text-[11px] font-bold inline-flex items-center gap-0.5 transition-colors shrink-0"
+              >
+                <ChevronLeft className="w-3.5 h-3.5" />
+                <span>Back</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setClientToolModal('rule')}
+                className="px-2 py-1.5 rounded-lg bg-[#1d2f52] hover:bg-[#273f6d] border border-white/15 text-[#f5cc2e] text-[11px] font-bold inline-flex items-center gap-1 transition-colors shrink-0"
+                title="Game & Exchange Rules"
+              >
+                <BookOpen className="w-3.5 h-3.5" />
+                <span className="hidden min-[380px]:inline underline">Rules</span>
+              </button>
+            </div>
+
+            <div className="flex-1 min-w-0 max-w-xs mx-auto">
+              <select
+                aria-label="Switch Live Game"
+                value={String(activeBetnexSession.gameID)}
+                disabled={betnexLaunching}
+                onChange={(e) => {
+                  const chosen = betnexGames.find((g) => String(g.id) === e.target.value);
+                  if (chosen) void handleLaunchBetnexGame(chosen);
+                }}
+                className="w-full px-2.5 py-1.5 rounded-lg bg-[#0d1628] border border-white/25 text-white text-xs font-bold truncate focus:outline-none focus:border-[#f5cc2e]"
+              >
+                {!betnexGames.some((g) => String(g.id) === String(activeBetnexSession.gameID)) && (
+                  <option value={String(activeBetnexSession.gameID)}>
+                    {activeBetnexSession.gameName || `${activeBetnexSession.providerName} #${activeBetnexSession.gameID}`}
+                  </option>
+                )}
+                {betnexGames.slice(0, 250).map((g) => (
+                  <option key={`${g.provider}-${g.id}`} value={String(g.id)}>
+                    {g.name} ({g.providerName || g.provider})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => void onRefreshClientData()}
+                title="Refresh Balance"
+                aria-label="Refresh Balance"
+                className="w-7 h-7 rounded-lg bg-[#1d2f52] hover:bg-[#273f6d] text-[#f5cc2e] flex items-center justify-center transition-colors"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+              </button>
+              <div className="px-2 py-1 rounded-lg bg-[#0d1628] border border-[#f5cc2e]/40 text-[11px] font-extrabold text-white font-mono tabular-nums whitespace-nowrap">
+                BAL: <span className="text-[#f5cc2e]">{clientAccount ? clientAccount.chips.toFixed(0) : '0'}</span>
+              </div>
             </div>
           </div>
-        </div>
-      </div>
 
-      {/* Prominent Full-Width DEPOSIT & WITHDRAW Bar when Client is Logged In */}
-      {clientAccount && (
-        <div className="max-w-[1440px] mx-auto px-3 sm:px-5 pt-3">
-          <div className="grid grid-cols-2 gap-2.5">
-            <button
-              type="button"
-              onClick={() => {
-                setDwStatusMsg(null);
-                setDwSlipImage('');
-                setDwModalOpen('DEPOSIT');
-              }}
-              className="py-2.5 px-4 rounded-lg bg-[#16a34a] hover:bg-[#15803d] text-white font-display font-black text-sm sm:text-base tracking-wider uppercase flex items-center justify-center gap-2 shadow-lg transition-colors"
-            >
-              <PiggyBank className="w-5 h-5" />
-              <span>DEPOSIT</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setDwStatusMsg(null);
-                setDwSlipImage('');
-                setDwModalOpen('WITHDRAW');
-              }}
-              className="py-2.5 px-4 rounded-lg bg-[#f97316] hover:bg-[#ea580c] text-white font-display font-black text-sm sm:text-base tracking-wider uppercase flex items-center justify-center gap-2 shadow-lg transition-colors"
-            >
-              <HandCoins className="w-5 h-5" />
-              <span>WITHDRAW</span>
-            </button>
+          <div className="bg-[#0284c7] px-3 py-1 flex items-center justify-between text-[11px] font-bold text-white shrink-0">
+            <span className="uppercase tracking-wide truncate">
+              GAME · {activeBetnexSession.gameName || 'LIVE GAME'}
+            </span>
+            <span className="text-sky-100 text-[10px] uppercase shrink-0 ml-2">
+              {activeBetnexSession.providerName} · Same Page
+            </span>
           </div>
-        </div>
-      )}
 
-      {/* Main Content + Desktop Bet Slip Grid */}
-      <div className="max-w-[1440px] mx-auto px-3 sm:px-5 pt-4 grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+          {/* Left & Right Bezel Edge Touch Strips so Mobile/Tablet Finger Swipe-Back works over Iframe */}
+          <div
+            aria-hidden="true"
+            className="fixed left-0 top-[100px] bottom-0 w-5 sm:w-6 lg:w-4 z-40 touch-pan-y"
+          />
+          <div
+            aria-hidden="true"
+            className="fixed right-0 top-[100px] bottom-0 w-5 sm:w-6 lg:w-4 z-40 touch-pan-y"
+          />
+
+          <iframe
+            src={activeBetnexSession.url}
+            title={`${activeBetnexSession.providerName} Game ${activeBetnexSession.gameID}`}
+            allow="fullscreen; autoplay; clipboard-write; encrypted-media"
+            onLoad={(e) => {
+              try {
+                const frameOrigin = e.currentTarget.contentWindow?.location?.origin;
+                if (frameOrigin && typeof window !== 'undefined' && frameOrigin === window.location.origin) {
+                  setActiveBetnexSession(null);
+                  void onRefreshClientData();
+                }
+              } catch {
+                // Cross-origin while active provider game is loaded — expected
+              }
+            }}
+            className="w-full flex-1 min-h-[calc(100dvh-7.8rem)] bg-black border-0"
+          />
+        </section>
+      ) : (
+        <>
+          {/* Gold News Ticker */}
+          <div className="bg-[#f5cc2e] text-[#14120a] text-xs font-semibold py-1.5 overflow-hidden border-b border-black/15">
+            <div className="max-w-[1440px] mx-auto px-4 flex items-center gap-3">
+              <span className="inline-flex items-center gap-1 font-bold uppercase tracking-wide shrink-0 bg-[#14120a] text-[#f5cc2e] px-2 py-0.5 rounded">
+                News
+              </span>
+              <div className="overflow-hidden flex-1">
+                <div className="animate-ticker">
+                  <span className="pr-12">{bootstrap.newsTicker}</span>
+                  <span className="pr-12">{bootstrap.newsTicker}</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Prominent Full-Width DEPOSIT & WITHDRAW Bar when Client is Logged In */}
+          {clientAccount && (
+            <div className="max-w-[1440px] mx-auto px-3 sm:px-5 pt-3">
+              <div className="grid grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDwStatusMsg(null);
+                    setDwSlipImage('');
+                    setDwModalOpen('DEPOSIT');
+                  }}
+                  className="py-2.5 px-4 rounded-lg bg-[#16a34a] hover:bg-[#15803d] text-white font-display font-black text-sm sm:text-base tracking-wider uppercase flex items-center justify-center gap-2 shadow-lg transition-colors"
+                >
+                  <PiggyBank className="w-5 h-5" />
+                  <span>DEPOSIT</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDwStatusMsg(null);
+                    setDwSlipImage('');
+                    setDwModalOpen('WITHDRAW');
+                  }}
+                  className="py-2.5 px-4 rounded-lg bg-[#f97316] hover:bg-[#ea580c] text-white font-display font-black text-sm sm:text-base tracking-wider uppercase flex items-center justify-center gap-2 shadow-lg transition-colors"
+                >
+                  <HandCoins className="w-5 h-5" />
+                  <span>WITHDRAW</span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Main Content + Desktop Bet Slip Grid */}
+          <div className="max-w-[1440px] mx-auto px-3 sm:px-5 pt-4 grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
         {/* Left/Center Main Exchange Column */}
         <main className="lg:col-span-8 xl:col-span-9 space-y-6">
           {activeBottomTab === 'preferences' ? (
@@ -3226,6 +3464,19 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
               ) : (
                 <>
                   {/* BETNEX Live Casino Category Preview Sections on Home */}
+                  {betnexLaunchError && (
+                    <div className="p-2.5 rounded-lg bg-rose-500/15 border border-rose-500/40 text-xs text-rose-200 flex items-center justify-between gap-2">
+                      <span>{betnexLaunchError}</span>
+                      <button
+                        type="button"
+                        onClick={() => setBetnexLaunchError('')}
+                        className="text-rose-200 hover:text-white shrink-0"
+                        aria-label="Dismiss error"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  )}
                   {betnexConfigured && groupedBetnexCategories.length > 0 && (
                     <div className="space-y-4">
                       {groupedBetnexCategories.slice(0, 3).map((group) => (
@@ -3596,6 +3847,8 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
           </div>
         </aside>
       </div>
+      </>
+      )}
 
       {/* Mobile & Tablet Bet Slip Floating Drawer */}
       {betSlip && (
@@ -3670,6 +3923,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
       )}
 
       {/* Mobile Bottom Navigation Bar */}
+      {!activeBetnexSession && (
       <nav className="lg:hidden fixed bottom-0 inset-x-0 z-40 h-14 bg-[#2c2711] border-t border-[#f5cc2e]/25 grid grid-cols-5 items-center text-[11px]">
         <button
           type="button"
@@ -3731,6 +3985,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
           <span>Preferences</span>
         </button>
       </nav>
+      )}
 
       {/* Slide-out Navigation Drawer (Client Sports & Wallet Only — Zero Admin Links) */}
       {drawerOpen && (
@@ -3758,6 +4013,10 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                     key={s.sport}
                     type="button"
                     onClick={() => {
+                      if (activeBetnexSession) {
+                        setActiveBetnexSession(null);
+                        void onRefreshClientData();
+                      }
                       if (s.sport === 'casino' || s.sport === 'fantasy') {
                         setActiveBottomTab('casino');
                       } else {
@@ -3834,7 +4093,10 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
               <button
                 type="button"
                 aria-label="Close Sign Up"
-                onClick={() => setAuthModalMode(null)}
+                onClick={() => {
+                  setAuthModalMode(null);
+                  setPendingBetnexGame(null);
+                }}
                 className="absolute right-4 top-4 w-7 h-7 rounded-full bg-white text-[#14120a] flex items-center justify-center hover:bg-[#f5cc2e] transition-colors"
               >
                 <X className="w-4 h-4 stroke-[2.5]" />
@@ -4097,7 +4359,10 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
               </div>
               <button
                 type="button"
-                onClick={() => setAuthModalMode(null)}
+                onClick={() => {
+                  setAuthModalMode(null);
+                  setPendingBetnexGame(null);
+                }}
                 className="p-1.5 rounded-lg bg-white/10 text-white"
               >
                 <X className="w-4 h-4" />
@@ -4715,58 +4980,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
         </div>
       )}
 
-      {/* Live Casino Embedded Game Modal (BETNEX) */}
-      {activeBetnexSession && (
-        <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4">
-          <div className="w-full max-w-5xl h-[88vh] rounded-2xl bg-[#14120a] border border-[#f5cc2e]/50 shadow-2xl overflow-hidden flex flex-col">
-            <div className="px-4 py-3 bg-[#1c180c] border-b border-white/10 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2.5">
-                <Dice5 className="w-4 h-4 text-[#f5cc2e]" />
-                <div>
-                  <div className="font-display font-extrabold text-sm text-white uppercase">
-                    {activeBetnexSession.providerName} ·{' '}
-                    {activeBetnexSession.gameName || `Game #${activeBetnexSession.gameID}`}
-                  </div>
-                  <div className="text-[11px] text-[#c7bfa2]">
-                    Wallet Balance:{' '}
-                    <span className="font-mono font-bold text-[#f5cc2e] tabular-nums">
-                      {clientAccount ? clientAccount.chips.toLocaleString() : '0'}
-                    </span>
-                  </div>
-                </div>
-              </div>
-              <div className="flex items-center gap-2">
-                <a
-                  href={activeBetnexSession.url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="px-3 py-1.5 rounded-lg bg-[#2a240e] hover:bg-[#3a3114] border border-[#f5cc2e]/40 text-[#f5cc2e] text-xs font-bold"
-                >
-                  Open in New Tab
-                </a>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setActiveBetnexSession(null);
-                    void onRefreshClientData();
-                  }}
-                  className="px-3 py-1.5 rounded-lg bg-[#f5cc2e] hover:bg-[#ffd94a] text-[#14120a] text-xs font-extrabold"
-                >
-                  Close Game
-                </button>
-              </div>
-            </div>
-            <iframe
-              src={activeBetnexSession.url}
-              title={`${activeBetnexSession.providerName} Game ${activeBetnexSession.gameID}`}
-              allow="fullscreen; autoplay"
-              className="w-full flex-1 bg-black border-0"
-            />
-          </div>
-        </div>
-      )}
-
-      {/* Floating Live Casino & 24/7 Customer Support Corner Widgets */}
+      {!activeBetnexSession && (
       <button
         type="button"
         onClick={() => setActiveBottomTab('casino')}
@@ -4776,8 +4990,9 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
         <Dice5 className="w-5 h-5 text-[#f5cc2e]" />
         <span className="text-[8px] font-black leading-none uppercase">CASINO</span>
       </button>
+      )}
 
-      {supportBubbleOpen && (
+      {!activeBetnexSession && supportBubbleOpen && (
         <div className="fixed right-3 bottom-16 lg:bottom-5 z-30 flex flex-col items-end gap-2">
           {supportPopoverOpen && (
             <div className="w-60 rounded-xl bg-[#1c190d] border border-[#22c55e]/50 shadow-2xl p-3 space-y-2 text-xs">
@@ -5436,6 +5651,15 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                 Close
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {betnexLaunching && (
+        <div className="fixed inset-0 z-50 bg-black/65 backdrop-blur-xs flex items-center justify-center p-4 pointer-events-auto">
+          <div className="px-5 py-3.5 rounded-xl bg-[#1c190d] border border-[#f5cc2e]/60 text-white shadow-2xl flex items-center gap-3 text-xs sm:text-sm font-bold">
+            <RefreshCw className="w-4 h-4 text-[#f5cc2e] animate-spin shrink-0" />
+            <span>Opening game on this page...</span>
           </div>
         </div>
       )}

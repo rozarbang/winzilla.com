@@ -1029,7 +1029,18 @@ export const DashboardDeskPortal: React.FC<DashboardDeskPortalProps> = ({
     return false;
   };
 
-  useDoubleFingerBack(handleDeskBack, true);
+  const hasDeskBackTarget = Boolean(
+    profileSettingsOpen ||
+      changePwOpen ||
+      quickDwModal ||
+      qrPreviewAccount ||
+      deletePaymentTarget ||
+      removeUtrTarget ||
+      sectionHistory.length > 0 ||
+      activeSection !== 'global_search'
+  );
+
+  useDoubleFingerBack(handleDeskBack, true, hasDeskBackTarget);
 
   const renderDepositTable = (rows: DepositWithdrawRequest[], showActionsOnPending: boolean, isPendingUtrMode = false) => (
     <section className="rounded bg-white border border-slate-200 shadow-sm overflow-hidden">

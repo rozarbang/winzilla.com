@@ -2600,7 +2600,34 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     return false;
   };
 
-  useDoubleFingerBack(handleAdminBack, !isDashboardDesk);
+  const hasAdminBackTarget = Boolean(
+    dwSlipPreview ||
+      dwActionModal ||
+      profileInspector ||
+      connectMasterModalTarget ||
+      sdmPolicyOpen ||
+      sessionModalTarget ||
+      twoFaModalOpen ||
+      profileSettingsOpen ||
+      selfResetOpen ||
+      massSettleBranch ||
+      deleteTarget ||
+      resetPwTarget ||
+      lockModalTarget ||
+      editNewsOpen ||
+      historyModalUser ||
+      settleTarget ||
+      chipModalTarget ||
+      mintOpen ||
+      createAccountOpen ||
+      managingSport ||
+      openDropdown ||
+      inspectParentId ||
+      viewHistory.length > 0 ||
+      activeView !== 'dashboard'
+  );
+
+  useDoubleFingerBack(handleAdminBack, !isDashboardDesk, hasAdminBackTarget);
 
   if (!token || !account || account.role === 'CLIENT') {
     return (
