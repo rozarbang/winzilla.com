@@ -1309,15 +1309,15 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
 
       {/* Top Bar — Pure Client Experience */}
       <header className="sticky top-0 z-40 bg-[#403513]/95 backdrop-blur border-b border-[#f5cc2e]/25">
-        <div className="max-w-[1440px] mx-auto px-3 sm:px-5 h-14 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
+        <div className="max-w-[1440px] mx-auto px-2 sm:px-5 h-14 flex items-center justify-between gap-1.5 sm:gap-2">
+          <div className="flex items-center gap-1.5 sm:gap-2.5 min-w-0 overflow-hidden">
             <button
               type="button"
               onClick={() => setDrawerOpen(true)}
               aria-label="Open menu"
-              className="w-9 h-9 rounded-full bg-white text-[#14120a] flex items-center justify-center hover:bg-[#f5cc2e] transition-colors shrink-0"
+              className="w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-white text-[#14120a] flex items-center justify-center hover:bg-[#f5cc2e] transition-colors shrink-0"
             >
-              <Menu className="w-5 h-5" />
+              <Menu className="w-4 h-4 sm:w-5 sm:h-5" />
             </button>
             <button
               type="button"
@@ -1326,9 +1326,9 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                 setSelectedSport('all');
                 setSelectedMatchId(null);
               }}
-              className="text-left focus-visible:outline-none shrink-0"
+              className="text-left focus-visible:outline-none min-w-0"
             >
-              <WinzillLogo />
+              <WinzillLogo mobileResponsive />
             </button>
             {clientAccount && clientAccount.username === 'demouser' && (
               <span
@@ -1340,7 +1340,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
             )}
           </div>
 
-          <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+          <div className="flex items-center gap-1 sm:gap-2.5 shrink-0">
             {clientAccount ? (
               <div ref={profileMenuRef} className="relative flex items-center gap-2">
                 <button
@@ -1497,9 +1497,9 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                   type="button"
                   disabled={demoLoginLoading}
                   onClick={handleDemoLogin}
-                  className="px-3 sm:px-4 py-1.5 rounded-full bg-[#16a34a] hover:bg-[#15803d] text-white text-xs sm:text-sm font-bold transition-colors whitespace-nowrap shrink-0"
+                  className="px-2.5 sm:px-4 py-1 sm:py-1.5 rounded-full bg-[#16a34a] hover:bg-[#15803d] text-white text-[11px] sm:text-sm font-bold transition-colors whitespace-nowrap shrink-0"
                 >
-                  {demoLoginLoading ? 'Loading...' : 'Demo'}
+                  {demoLoginLoading ? '...' : 'Demo'}
                 </button>
                 <button
                   type="button"
@@ -1507,7 +1507,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                     setAuthModalMode('login');
                     setAuthError('');
                   }}
-                  className="px-4 sm:px-5 py-1.5 rounded-full bg-[#f5cc2e] text-[#14120a] text-xs sm:text-sm font-bold hover:bg-[#ffd94a] transition-colors whitespace-nowrap shrink-0"
+                  className="px-2.5 sm:px-5 py-1 sm:py-1.5 rounded-full bg-[#f5cc2e] text-[#14120a] text-[11px] sm:text-sm font-bold hover:bg-[#ffd94a] transition-colors whitespace-nowrap shrink-0"
                 >
                   Login
                 </button>
@@ -1517,7 +1517,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                     setAuthModalMode('signup');
                     setAuthError('');
                   }}
-                  className="px-4 sm:px-5 py-1.5 rounded-full bg-[#6d5f24] border border-[#f5cc2e]/40 text-white text-xs sm:text-sm font-semibold hover:bg-[#7d6d2b] transition-colors whitespace-nowrap shrink-0"
+                  className="px-2.5 sm:px-5 py-1 sm:py-1.5 rounded-full bg-[#6d5f24] border border-[#f5cc2e]/40 text-white text-[11px] sm:text-sm font-semibold hover:bg-[#7d6d2b] transition-colors whitespace-nowrap shrink-0"
                 >
                   Signup
                 </button>
