@@ -450,6 +450,11 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const [sdmPolicyBusy, setSdmPolicyBusy] = useState(false);
   const [sdmPolicyError, setSdmPolicyError] = useState('');
   const [sdm2faSearch, setSdm2faSearch] = useState('');
+  const [sdm2faFilter, setSdm2faFilter] = useState<'ALL' | 'MASTERS' | 'DASHBOARDS' | 'ACTIVE_ONLY'>('ALL');
+  const [sdmRemoveAllBusy, setSdmRemoveAllBusy] = useState(false);
+  const [sdmRemoveAllConfirm, setSdmRemoveAllConfirm] = useState<
+    'ALL_MASTERS_DASHBOARDS' | 'MASTERS' | 'DASHBOARDS' | null
+  >(null);
 
   const isAdminRoot = account?.role === 'SDM';
   const isDashboardDesk = account?.role === 'DASHBOARD';
@@ -1069,16 +1074,52 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
 
   const handleSdmRemove2fa = async (target: AccountPublic) => {
     if (!token || !isAdminRoot) return;
-    const res = await fetch(`/api/admin/accounts/${target.id}/remove-2fa`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${token}` },
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      setAdminToast(data.error || 'Failed to remove 2FA.');
-    } else {
-      setAdminToast(`Removed Google Authenticator (2FA) from ${target.username} (${target.role}).`);
-      await loadOverview(token);
+    try {
+      const res = await fetch(`/api/admin/accounts/${target.id}/remove-2fa`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setAdminToast(data.error || 'Failed to remove 2FA.');
+      } else {
+        setAdminToast(`Removed Google Authenticator (2FA) from ${target.username} (${target.role}).`);
+        await loadOverview(token);
+      }
+    } catch {
+      setAdminToast('Network error removing 2FA.');
+    }
+  };
+
+  const handleSdmRemoveAll2fa = async (scope: 'ALL_MASTERS_DASHBOARDS' | 'MASTERS' | 'DASHBOARDS') => {
+    if (!token || !isAdminRoot) return;
+    setSdmRemoveAllBusy(true);
+    try {
+      const res = await fetch('/api/admin/remove-all-2fa', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ scope }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setAdminToast(data.error || 'Failed to remove 2FA.');
+      } else {
+        const count = Number(data.removedCount || 0);
+        setSdmRemoveAllConfirm(null);
+        setAdminToast(
+          count > 0
+            ? `Removed Google Authenticator (2FA) from ${count} Master/Dashboard account(s).`
+            : 'No matching Masters or Dashboards currently had 2FA active.'
+        );
+        await loadOverview(token);
+      }
+    } catch {
+      setAdminToast('Network error removing 2FA.');
+    } finally {
+      setSdmRemoveAllBusy(false);
     }
   };
 
@@ -3320,6 +3361,45 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           </div>
 
           <div className="relative flex items-center gap-2 shrink-0 ml-auto flex-nowrap">
+            {isAdminRoot && (() => {
+              const activeMasterDash2faCount = accounts.filter(
+                (u) =>
+                  u.twoFactorEnabled &&
+                  (u.role === 'SM' ||
+                    u.role === 'M' ||
+                    u.role === 'BR' ||
+                    u.role === 'DASHBOARD' ||
+                    (isPrimarySdm && u.role === 'SDM' && u.isMultiLogin))
+              ).length;
+              return (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSdmGlobalExpiryDraft(defaultSessionExpiryMinutes);
+                    setSdmGeneratedRecoveryKey('');
+                    setSdmPolicyError('');
+                    setSdm2faSearch('');
+                    setSdm2faFilter('ALL');
+                    setSdmRemoveAllConfirm(null);
+                    setSdmPolicyOpen(true);
+                  }}
+                  title="SDM: Remove Google Authenticator (2FA) for any Master or Dashboard"
+                  className={`px-2.5 py-1.5 rounded-md text-xs font-bold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 border ${
+                    activeMasterDash2faCount > 0
+                      ? 'bg-rose-600 hover:bg-rose-700 text-white border-rose-400'
+                      : 'bg-white/10 hover:bg-white/20 text-[#f5cc2e] border-[#f5cc2e]/40'
+                  }`}
+                >
+                  <ShieldOff className="w-3.5 h-3.5" />
+                  <span className="hidden md:inline">2FA Reset</span>
+                  {activeMasterDash2faCount > 0 && (
+                    <span className="px-1.5 py-0.2 rounded-full bg-white text-rose-700 text-[10px] font-extrabold">
+                      {activeMasterDash2faCount}
+                    </span>
+                  )}
+                </button>
+              );
+            })()}
             {isAdminRoot && cloudSync && (
               <button
                 type="button"
@@ -3719,6 +3799,19 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                   <span className="px-2.5 py-1 rounded bg-sky-600/85 font-mono">
                     App. Wdrl: <strong>{dashboardMonitorSummary.totals.approvedWdrlCount}</strong> ({dashboardMonitorSummary.totals.approvedWdrlAmount.toLocaleString()})
                   </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSdm2faSearch('');
+                      setSdm2faFilter('DASHBOARDS');
+                      setSdmRemoveAllConfirm(null);
+                      setSdmPolicyOpen(true);
+                    }}
+                    className="px-2.5 py-1 rounded bg-amber-500 hover:bg-amber-600 text-[#14120a] font-bold inline-flex items-center gap-1"
+                  >
+                    <ShieldOff className="w-3.5 h-3.5" />
+                    <span>Dashboard 2FA Reset</span>
+                  </button>
                 </div>
               </div>
 
@@ -3728,6 +3821,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                     <tr className="bg-slate-100 text-slate-800 border-b border-slate-200">
                       <th className="px-4 py-2.5">Dashboard Desk</th>
                       <th className="px-4 py-2.5">Branch / Master</th>
+                      <th className="px-4 py-2.5 text-center">2FA Auth</th>
                       <th className="px-4 py-2.5 text-right">Pool Chips</th>
                       <th className="px-4 py-2.5 text-right text-amber-800">Pending Deposit</th>
                       <th className="px-4 py-2.5 text-right text-emerald-800">Approved Deposit</th>
@@ -3740,7 +3834,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                   <tbody className="divide-y divide-slate-200 tabular-nums">
                     {dashboardMonitorSummary.rows.length === 0 ? (
                       <tr>
-                        <td colSpan={9} className="py-6 text-center text-slate-500">
+                        <td colSpan={10} className="py-6 text-center text-slate-500">
                           No Dashboards or Branches created yet. Create a Dashboard Desk in User Management to monitor branch activity here.
                         </td>
                       </tr>
@@ -3754,6 +3848,27 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                         >
                           <td className="px-4 py-2.5 font-bold text-slate-900">{row.label}</td>
                           <td className="px-4 py-2.5 text-slate-700">{row.branchLabel}</td>
+                          <td className="px-4 py-2.5 text-center whitespace-nowrap">
+                            {row.dash ? (
+                              row.dash.twoFactorEnabled ? (
+                                <button
+                                  type="button"
+                                  onClick={() => row.dash && void handleSdmRemove2fa(row.dash)}
+                                  title={`Remove 2FA Authenticator from ${row.dash.username}`}
+                                  className="px-2 py-1 rounded bg-rose-600 hover:bg-rose-700 text-white font-bold text-[10px] inline-flex items-center gap-1"
+                                >
+                                  <ShieldOff className="w-3 h-3" />
+                                  <span>Remove 2FA</span>
+                                </button>
+                              ) : (
+                                <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-500 text-[10px] font-bold">
+                                  2FA OFF
+                                </span>
+                              )
+                            ) : (
+                              <span className="text-[10px] text-slate-400">—</span>
+                            )}
+                          </td>
                           <td className="px-4 py-2.5 text-right font-mono font-bold text-slate-900">
                             {row.poolChips.toLocaleString()}
                           </td>
@@ -5542,6 +5657,19 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                       <Plus className="w-3.5 h-3.5" />
                       {isPrimarySdm ? 'Add SDM / Master / Dash / User' : 'Add Master / Dash / User'}
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSdm2faSearch('');
+                        setSdm2faFilter('ALL');
+                        setSdmRemoveAllConfirm(null);
+                        setSdmPolicyOpen(true);
+                      }}
+                      className="px-3 py-1.5 rounded-md bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold inline-flex items-center gap-1"
+                    >
+                      <ShieldOff className="w-3.5 h-3.5" />
+                      Remove 2FA (Masters &amp; Dashboards)
+                    </button>
                   </>
                 )}
               </div>
@@ -6054,9 +6182,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                                   type="button"
                                   title="SDM: Remove Google Authenticator (2FA)"
                                   onClick={() => handleSdmRemove2fa(u)}
-                                  className="w-7 h-7 rounded bg-amber-600 hover:bg-amber-700 text-white flex items-center justify-center"
+                                  className="px-2 h-7 rounded bg-amber-600 hover:bg-amber-700 text-white font-bold text-[10px] inline-flex items-center gap-1 whitespace-nowrap"
                                 >
-                                  <ShieldOff className="w-3.5 h-3.5" />
+                                  <ShieldOff className="w-3 h-3" />
+                                  <span>Remove 2FA</span>
                                 </button>
                               )}
                               {isAdminRoot && u.role !== 'CLIENT' && (u.role !== 'SDM' || (isPrimarySdm && u.isMultiLogin)) && (
@@ -9633,66 +9762,193 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             </div>
 
             <div className="p-5 space-y-5 text-xs overflow-y-auto flex-1">
-              {/* Section 0: Google Authenticator (2FA) Reset / Remove Manager */}
+              {/* Section 0: Google Authenticator (2FA) Reset / Remove Manager (All Masters & Dashboards) */}
               {(() => {
                 const q2fa = sdm2faSearch.trim().toLowerCase();
-                const all2faAccounts = accounts.filter(
-                  (u) =>
-                    u.twoFactorEnabled &&
-                    (u.role !== 'SDM' || (isPrimarySdm && u.isMultiLogin)) &&
-                    (!q2fa ||
+                const allManageableAccounts = accounts.filter((u) => {
+                  const isMaster = u.role === 'SM' || u.role === 'M' || u.role === 'BR';
+                  const isDash = u.role === 'DASHBOARD';
+                  const isSdmMulti = isPrimarySdm && u.role === 'SDM' && Boolean(u.isMultiLogin);
+                  return isMaster || isDash || isSdmMulti;
+                });
+                const totalActive2fa = allManageableAccounts.filter((u) => u.twoFactorEnabled).length;
+                const activeMastersCount = allManageableAccounts.filter(
+                  (u) => (u.role === 'SM' || u.role === 'M' || u.role === 'BR') && u.twoFactorEnabled
+                ).length;
+                const activeDashCount = allManageableAccounts.filter(
+                  (u) => u.role === 'DASHBOARD' && u.twoFactorEnabled
+                ).length;
+
+                const filtered2faAccounts = allManageableAccounts
+                  .filter((u) => {
+                    if (sdm2faFilter === 'MASTERS') {
+                      if (u.role !== 'SM' && u.role !== 'M' && u.role !== 'BR') return false;
+                    } else if (sdm2faFilter === 'DASHBOARDS') {
+                      if (u.role !== 'DASHBOARD') return false;
+                    } else if (sdm2faFilter === 'ACTIVE_ONLY') {
+                      if (!u.twoFactorEnabled) return false;
+                    }
+                    if (!q2fa) return true;
+                    return (
                       u.username.toLowerCase().includes(q2fa) ||
                       u.displayName.toLowerCase().includes(q2fa) ||
-                      u.role.toLowerCase().includes(q2fa))
-                );
+                      u.branchName.toLowerCase().includes(q2fa) ||
+                      u.role.toLowerCase().includes(q2fa)
+                    );
+                  })
+                  .sort((a, b) => Number(Boolean(b.twoFactorEnabled)) - Number(Boolean(a.twoFactorEnabled)));
+
                 return (
-                  <div className="p-4 rounded-lg bg-rose-50/70 border border-rose-200 space-y-3">
-                    <div className="flex items-center justify-between gap-2">
+                  <div className="p-4 rounded-lg bg-rose-50/75 border border-rose-200 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="font-bold text-rose-950 text-sm flex items-center gap-1.5">
                         <ShieldOff className="w-4 h-4 text-rose-600" />
-                        <span>Remove Google Authenticator (2FA) — Master &amp; Dashboard</span>
+                        <span>Remove Google Authenticator (2FA) — All Masters &amp; Dashboards</span>
                       </div>
                       <span className="px-2 py-0.5 rounded bg-rose-100 text-rose-800 text-[10px] font-bold">
-                        {all2faAccounts.length} Active
+                        {totalActive2fa} Active / {allManageableAccounts.length} Total
                       </span>
                     </div>
                     <p className="text-[11px] text-rose-900 leading-relaxed">
-                      Agar kisi Master, Dashboard Desk ya Multi-Login staff ka 2FA Authenticator bhul gaya ya phone kho gaya ho, toh yahaan se 1 click mein uska 2FA remove kar sakte hain.
+                      Jitne bhi Master (SM/M/BR), Dashboard Desk (Primary &amp; Multi-Login Staff) bane hain sab yahaan dikhenge. Kisi ka bhi 2FA ek-ek karke ya sabka ek saath remove kar sakte hain.
                     </p>
+
+                    {/* Bulk Remove All 2FA Actions */}
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={sdmRemoveAllBusy || totalActive2fa === 0}
+                        onClick={() => setSdmRemoveAllConfirm('ALL_MASTERS_DASHBOARDS')}
+                        className="px-2.5 py-1.5 rounded bg-rose-600 hover:bg-rose-700 disabled:opacity-45 text-white font-bold text-[11px] inline-flex items-center gap-1"
+                      >
+                        <ShieldOff className="w-3.5 h-3.5" />
+                        <span>Remove All 2FA ({totalActive2fa})</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={sdmRemoveAllBusy || activeMastersCount === 0}
+                        onClick={() => setSdmRemoveAllConfirm('MASTERS')}
+                        className="px-2.5 py-1.5 rounded bg-amber-600 hover:bg-amber-700 disabled:opacity-45 text-white font-bold text-[11px]"
+                      >
+                        All Masters 2FA ({activeMastersCount})
+                      </button>
+                      <button
+                        type="button"
+                        disabled={sdmRemoveAllBusy || activeDashCount === 0}
+                        onClick={() => setSdmRemoveAllConfirm('DASHBOARDS')}
+                        className="px-2.5 py-1.5 rounded bg-indigo-600 hover:bg-indigo-700 disabled:opacity-45 text-white font-bold text-[11px]"
+                      >
+                        All Dashboards 2FA ({activeDashCount})
+                      </button>
+                    </div>
+
+                    {sdmRemoveAllConfirm && (
+                      <div className="p-2.5 rounded-lg bg-rose-100 border border-rose-300 flex flex-wrap items-center justify-between gap-2 text-[11px] text-rose-950">
+                        <span className="font-bold">
+                          Confirm: Remove 2FA for{' '}
+                          {sdmRemoveAllConfirm === 'MASTERS'
+                            ? 'ALL Masters'
+                            : sdmRemoveAllConfirm === 'DASHBOARDS'
+                            ? 'ALL Dashboards'
+                            : 'ALL Masters & Dashboards'}
+                          ?
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={sdmRemoveAllBusy}
+                            onClick={() => void handleSdmRemoveAll2fa(sdmRemoveAllConfirm)}
+                            className="px-2.5 py-1 rounded bg-rose-700 hover:bg-rose-800 text-white font-bold"
+                          >
+                            {sdmRemoveAllBusy ? 'Removing...' : 'Yes, Remove All'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={sdmRemoveAllBusy}
+                            onClick={() => setSdmRemoveAllConfirm(null)}
+                            className="px-2.5 py-1 rounded bg-white border border-rose-300 text-slate-700 font-bold"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Filter tabs + search */}
+                    <div className="flex flex-wrap gap-1">
+                      {(
+                        [
+                          { id: 'ALL', label: `All (${allManageableAccounts.length})` },
+                          { id: 'MASTERS', label: 'Masters' },
+                          { id: 'DASHBOARDS', label: 'Dashboards' },
+                          { id: 'ACTIVE_ONLY', label: `2FA Active (${totalActive2fa})` },
+                        ] as const
+                      ).map((tab) => (
+                        <button
+                          key={tab.id}
+                          type="button"
+                          onClick={() => setSdm2faFilter(tab.id)}
+                          className={`px-2.5 py-1 rounded text-[10px] font-bold border ${
+                            sdm2faFilter === tab.id
+                              ? 'bg-slate-900 text-white border-slate-900'
+                              : 'bg-white text-slate-700 border-rose-200 hover:bg-rose-100/50'
+                          }`}
+                        >
+                          {tab.label}
+                        </button>
+                      ))}
+                    </div>
+
                     <input
                       type="text"
                       value={sdm2faSearch}
                       onChange={(e) => setSdm2faSearch(e.target.value)}
-                      placeholder="Search Master / Dashboard username..."
+                      placeholder="Search Master / Dashboard username or branch..."
                       className="w-full px-3 py-1.5 rounded border border-rose-200 bg-white text-xs"
                     />
-                    {all2faAccounts.length === 0 ? (
+
+                    {filtered2faAccounts.length === 0 ? (
                       <div className="p-2.5 rounded bg-white border border-rose-100 text-center text-[11px] text-slate-500 font-semibold">
-                        No Master or Dashboard account currently has 2FA active.
+                        No matching Master or Dashboard accounts found.
                       </div>
                     ) : (
-                      <div className="max-h-44 overflow-y-auto divide-y divide-rose-100 rounded border border-rose-200 bg-white">
-                        {all2faAccounts.map((u) => (
+                      <div className="max-h-56 overflow-y-auto divide-y divide-rose-100 rounded border border-rose-200 bg-white">
+                        {filtered2faAccounts.map((u) => (
                           <div key={u.id} className="px-3 py-2 flex items-center justify-between gap-2">
                             <div className="min-w-0">
-                              <div className="font-bold text-slate-900 truncate">
-                                {u.username}{' '}
+                              <div className="font-bold text-slate-900 truncate flex items-center gap-1.5">
+                                <span>{u.username}</span>
                                 <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 text-[10px] font-bold">
                                   {u.isMultiLogin ? `${u.role} MULTI` : u.role}
+                                </span>
+                                <span
+                                  className={`px-1.5 py-0.5 rounded text-[9px] font-bold ${
+                                    u.twoFactorEnabled
+                                      ? 'bg-emerald-100 text-emerald-800'
+                                      : 'bg-slate-100 text-slate-500'
+                                  }`}
+                                >
+                                  {u.twoFactorEnabled ? '2FA ACTIVE' : '2FA OFF'}
                                 </span>
                               </div>
                               <div className="text-[10px] text-slate-500 truncate">
                                 {u.displayName} · {u.branchName}
                               </div>
                             </div>
-                            <button
-                              type="button"
-                              onClick={() => void handleSdmRemove2fa(u)}
-                              className="px-3 py-1.5 rounded bg-rose-600 hover:bg-rose-700 text-white font-bold text-[11px] inline-flex items-center gap-1 shrink-0"
-                            >
-                              <ShieldOff className="w-3.5 h-3.5" />
-                              <span>Remove 2FA</span>
-                            </button>
+                            {u.twoFactorEnabled ? (
+                              <button
+                                type="button"
+                                onClick={() => void handleSdmRemove2fa(u)}
+                                className="px-3 py-1.5 rounded bg-rose-600 hover:bg-rose-700 text-white font-bold text-[11px] inline-flex items-center gap-1 shrink-0"
+                              >
+                                <ShieldOff className="w-3.5 h-3.5" />
+                                <span>Remove 2FA</span>
+                              </button>
+                            ) : (
+                              <span className="px-2.5 py-1 rounded bg-slate-100 text-slate-400 font-bold text-[10px] shrink-0">
+                                2FA Off
+                              </span>
+                            )}
                           </div>
                         ))}
                       </div>

@@ -5481,6 +5481,57 @@ async function startServer(): Promise<void> {
     res.json({ ok: true, account: toPublicAccount(target) });
   });
 
+  // Super Duper Master ONLY: Bulk-remove Google Authenticator (2FA) across all Masters & Dashboards
+  app.post('/api/admin/remove-all-2fa', requireAuth, requireAdminRole, (req: AuthedRequest, res) => {
+    const caller = db.accounts.find((a) => a.id === req.auth?.sub);
+    if (!caller || caller.role !== 'SDM') {
+      res.status(403).json({ error: 'Only Super Duper Master (SDM) can remove Google Authenticator from accounts.' });
+      return;
+    }
+    const rawScope = String(req.body?.scope || 'ALL_MASTERS_DASHBOARDS').toUpperCase();
+    const scope: 'ALL_MASTERS_DASHBOARDS' | 'MASTERS' | 'DASHBOARDS' =
+      rawScope === 'MASTERS' || rawScope === 'DASHBOARDS' ? rawScope : 'ALL_MASTERS_DASHBOARDS';
+
+    const removedUsernames: string[] = [];
+    for (const acc of db.accounts) {
+      const isMaster = acc.role === 'SM' || acc.role === 'M' || acc.role === 'BR';
+      const isDash = acc.role === 'DASHBOARD';
+      const isSdmMulti = acc.role === 'SDM' && Boolean(acc.isMultiLogin) && !caller.isMultiLogin;
+      const matchesScope =
+        scope === 'MASTERS'
+          ? isMaster
+          : scope === 'DASHBOARDS'
+          ? isDash
+          : isMaster || isDash || isSdmMulti;
+      if (!matchesScope) continue;
+      if (acc.twoFactorSecret || acc.twoFactorPendingSecret || acc.twoFactorEnabledAt) {
+        delete acc.twoFactorSecret;
+        delete acc.twoFactorPendingSecret;
+        delete acc.twoFactorEnabledAt;
+        removedUsernames.push(`${acc.username} (${acc.role})`);
+      }
+    }
+
+    if (removedUsernames.length > 0) {
+      db.history.unshift({
+        id: `hist-${Date.now()}`,
+        accountId: caller.id,
+        username: caller.username,
+        action: 'SDM_REMOVED_ALL_2FA',
+        detail: `Super Duper Master ${caller.username} removed Google Authenticator (2FA) [${scope}] from ${removedUsernames.length} account(s): ${removedUsernames.slice(0, 10).join(', ')}`,
+        ip: req.ip || '127.0.0.1',
+        createdAt: new Date().toISOString(),
+      });
+      saveDatabase();
+    }
+
+    res.json({
+      ok: true,
+      removedCount: removedUsernames.length,
+      removedUsernames,
+    });
+  });
+
   // Super Duper Master ONLY: Configure Session Expiry or Force-Expire Session per Master/Dashboard
   app.post('/api/admin/accounts/:id/session-settings', requireAuth, requireAdminRole, (req: AuthedRequest, res) => {
     const caller = db.accounts.find((a) => a.id === req.auth?.sub);
