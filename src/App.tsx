@@ -31,6 +31,13 @@ const INITIAL_BOOTSTRAP: ClientExchangeBootstrap = {
 
 const FIXED_SITE_MODE = import.meta.env.VITE_SITE_MODE as 'client' | 'master' | undefined;
 
+function isDedicatedClientHost(): boolean {
+  if (FIXED_SITE_MODE === 'client') return true;
+  if (typeof window === 'undefined') return false;
+  const host = window.location.hostname.toLowerCase();
+  return host.startsWith('client.') || host.startsWith('play.');
+}
+
 function detectPortalFromLocation(): PortalRoute {
   if (FIXED_SITE_MODE === 'client') return 'client';
   if (typeof window === 'undefined') return FIXED_SITE_MODE === 'master' ? 'master' : 'admin';
@@ -71,11 +78,9 @@ function detectPortalFromLocation(): PortalRoute {
 
   if (
     host.startsWith('master.') ||
-    host.startsWith('admin.') ||
     path === '/m' ||
     path.startsWith('/m/') ||
     path.startsWith('/master') ||
-    path.startsWith('/admin') ||
     queryPortal === 'master'
   ) {
     return 'master';
@@ -85,7 +90,11 @@ function detectPortalFromLocation(): PortalRoute {
     return 'sdm';
   }
 
-  return FIXED_SITE_MODE === 'master' ? 'master' : 'admin';
+  if (host.startsWith('admin.') || path.startsWith('/admin') || queryPortal === 'admin') {
+    return 'admin';
+  }
+
+  return FIXED_SITE_MODE === 'master' ? 'admin' : 'client';
 }
 
 function detectInitialSignupFlag(): boolean {
@@ -222,11 +231,13 @@ export default function App() {
   };
 
   const switchPortal = useCallback((target: PortalRoute) => {
-    if (FIXED_SITE_MODE === 'client' && target !== 'client') return;
+    if (isDedicatedClientHost() && target !== 'client') return;
     if (FIXED_SITE_MODE === 'master' && target === 'client') return;
     setPortalRoute(target);
     if (typeof window !== 'undefined') {
-      window.history.pushState(null, '', target === 'admin' ? '/' : `/${target}`);
+      const nextPath =
+        target === 'client' ? (FIXED_SITE_MODE === 'master' ? '/client' : '/') : `/${target}`;
+      window.history.pushState(null, '', nextPath);
     }
   }, []);
 
@@ -235,7 +246,7 @@ export default function App() {
       setPortalRoute(detectPortalFromLocation());
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (FIXED_SITE_MODE) return;
+      if (FIXED_SITE_MODE || isDedicatedClientHost()) return;
       if (
         (e.altKey && e.shiftKey && e.key.toLowerCase() === 'a') ||
         ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'x')
