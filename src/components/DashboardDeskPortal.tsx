@@ -3909,11 +3909,16 @@ export const DashboardDeskPortal: React.FC<DashboardDeskPortalProps> = ({
       <ProfileSettingsModal
         open={profileSettingsOpen}
         account={caller}
+        token={token}
         sessionExpiresAt={sessionExpiresAt}
         supports2fa={true}
         onClose={() => setProfileSettingsOpen(false)}
         onOpenChangePassword={() => setChangePwOpen(true)}
         onOpenTwoFaModal={onOpenTwoFaModal}
+        onAccountUpdated={async (_acc, msg) => {
+          if (msg) onShowToast(msg);
+          await onRefresh();
+        }}
       />
 
       <ChangePasswordModal

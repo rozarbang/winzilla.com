@@ -260,10 +260,15 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
-      <div className="w-full max-w-[440px] rounded-2xl bg-[#f5f0e8] text-slate-900 shadow-2xl overflow-hidden border border-black/10">
+    <div
+      className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div className="w-full max-w-[440px] max-h-[90vh] flex flex-col rounded-2xl bg-[#f5f0e8] text-slate-900 shadow-2xl overflow-hidden border border-black/10">
         {/* Amber Header Bar */}
-        <div className="bg-[#f2ab3f] px-5 py-3.5 flex items-center justify-between text-[#1c160b]">
+        <div className="bg-[#f2ab3f] px-5 py-3.5 flex items-center justify-between text-[#1c160b] shrink-0">
           <h3 className="font-display font-bold text-base">Change Password</h3>
           <button
             type="button"
@@ -275,7 +280,7 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="p-5 sm:p-6 space-y-4 text-xs">
+        <form onSubmit={handleSubmit} className="p-5 sm:p-6 space-y-4 text-xs overflow-y-auto flex-1">
           <div>
             <label className="block font-bold text-slate-800 mb-1.5">Old Password</label>
             <div className="relative">
@@ -402,13 +407,22 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({
             </div>
           )}
 
-          <button
-            type="submit"
-            disabled={busy}
-            className="w-full py-2.5 rounded-lg bg-[#d59337] hover:bg-[#c38228] text-[#1c160b] font-bold text-sm shadow-sm transition-colors disabled:opacity-60"
-          >
-            {busy ? 'Saving...' : 'Save Password'}
-          </button>
+          <div className="flex items-center gap-2.5 pt-1">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-2.5 rounded-lg bg-slate-200 hover:bg-slate-300 text-slate-800 font-bold text-sm transition-colors"
+            >
+              Close
+            </button>
+            <button
+              type="submit"
+              disabled={busy}
+              className="flex-1 py-2.5 rounded-lg bg-[#d59337] hover:bg-[#c38228] text-[#1c160b] font-bold text-sm shadow-sm transition-colors disabled:opacity-60"
+            >
+              {busy ? 'Saving...' : 'Save Password'}
+            </button>
+          </div>
         </form>
       </div>
     </div>
@@ -665,41 +679,97 @@ export const ForcedPasswordChangeScreen: React.FC<ForcedPasswordChangeScreenProp
 interface ProfileSettingsModalProps {
   open: boolean;
   account: AccountPublic;
+  token?: string;
   sessionExpiresAt?: number | null;
   supports2fa?: boolean;
   onClose: () => void;
   onOpenChangePassword: () => void;
   onOpenTwoFaModal?: () => void;
   onOpenSdmPolicyModal?: () => void;
+  onAccountUpdated?: (updatedAccount: AccountPublic, msg?: string) => void;
 }
 
 /**
  * Profile Settings modal matching screenshot:
- * Top header "Profile Settings", pill tabs [ SECURITY | 2FA ], and Password / 2FA controls.
+ * Top header "Profile Settings" + X close, pill tabs [ SECURITY | 2FA ], Password / 2FA controls, and sticky Close footer.
  */
 export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
   open,
   account,
+  token = '',
   sessionExpiresAt,
   supports2fa = true,
   onClose,
   onOpenChangePassword,
   onOpenTwoFaModal,
   onOpenSdmPolicyModal,
+  onAccountUpdated,
 }) => {
   const [tab, setTab] = useState<'SECURITY' | '2FA'>('SECURITY');
+  const [disablePanelOpen, setDisablePanelOpen] = useState(false);
+  const [disablePassword, setDisablePassword] = useState('');
+  const [disableCode, setDisableCode] = useState('');
+  const [disableError, setDisableError] = useState('');
+  const [disableBusy, setDisableBusy] = useState(false);
 
   useEffect(() => {
-    if (open) setTab('SECURITY');
+    if (open) {
+      setTab('SECURITY');
+      setDisablePanelOpen(false);
+      setDisablePassword('');
+      setDisableCode('');
+      setDisableError('');
+    }
   }, [open]);
 
   if (!open) return null;
 
+  const handleSelfDisable2fa = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!token) return;
+    setDisableError('');
+    setDisableBusy(true);
+    try {
+      const res = await fetch('/api/admin/2fa/disable', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          callerPassword: disablePassword,
+          totpCode: disableCode.trim(),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setDisableError(data.error || 'Could not remove 2FA.');
+      } else {
+        setDisablePanelOpen(false);
+        setDisablePassword('');
+        setDisableCode('');
+        onAccountUpdated?.(
+          data.account as AccountPublic,
+          `Google Authenticator (2FA) removed for ${account.username}.`
+        );
+      }
+    } catch {
+      setDisableError('Network error while disabling 2FA.');
+    } finally {
+      setDisableBusy(false);
+    }
+  };
+
   return (
-    <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
-      <div className="w-full max-w-xl rounded-2xl bg-[#f7f7f7] text-slate-900 shadow-2xl overflow-hidden border border-slate-200">
+    <div
+      className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div className="w-full max-w-xl max-h-[90vh] flex flex-col rounded-2xl bg-[#f7f7f7] text-slate-900 shadow-2xl overflow-hidden border border-slate-200">
         {/* Dark Profile Settings Top Band */}
-        <div className="bg-[#111214] text-white px-6 py-4 flex items-center justify-between">
+        <div className="bg-[#111214] text-white px-6 py-4 flex items-center justify-between shrink-0">
           <div>
             <h2 className="font-display font-bold text-xl tracking-tight">Profile Settings</h2>
             <div className="text-[11px] text-neutral-400 mt-0.5">
@@ -710,14 +780,15 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Close Profile Settings"
-            className="p-1.5 rounded-lg hover:bg-white/10 text-neutral-300 hover:text-white"
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-bold"
           >
-            <X className="w-5 h-5" />
+            <X className="w-4 h-4" />
+            <span>Close</span>
           </button>
         </div>
 
         {/* Body */}
-        <div className="p-6 space-y-5 text-xs">
+        <div className="p-6 space-y-5 text-xs overflow-y-auto flex-1">
           {/* Segmented Pill Toggle [ SECURITY | 2FA ] */}
           <div className="inline-flex rounded-full bg-[#0f2e64] p-0.5 shadow-inner">
             <button
@@ -783,9 +854,9 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
               {account.role === 'SDM' && onOpenSdmPolicyModal && (
                 <div className="rounded-lg bg-amber-50 border border-amber-200 px-4 py-3 flex items-center justify-between gap-3">
                   <div>
-                    <div className="font-bold text-amber-950">SDM Session Expiry &amp; Recovery Key</div>
+                    <div className="font-bold text-amber-950">SDM Security, 2FA Removal &amp; Recovery Key</div>
                     <div className="text-[11px] text-amber-800">
-                      Configure session timeout, force logout, and SDM recovery key.
+                      Remove lost 2FA from any Master or Dashboard, manage session expiry, and backup server data.
                     </div>
                   </div>
                   <button
@@ -803,8 +874,8 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
             </div>
           ) : (
             <div className="space-y-3">
-              <div className="rounded-lg bg-white border border-slate-200 p-4 flex items-center justify-between gap-3 shadow-sm">
-                <div className="space-y-1">
+              <div className="rounded-lg bg-white border border-slate-200 p-4 flex flex-wrap items-center justify-between gap-3 shadow-sm">
+                <div className="space-y-1 flex-1 min-w-[200px]">
                   <div className="flex items-center gap-2">
                     <ShieldCheck className="w-4 h-4 text-emerald-600" />
                     <span className="text-sm font-bold text-slate-900">Google Authenticator (2FA)</span>
@@ -824,24 +895,100 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
                       : 'Scan a QR code with Google Authenticator app to protect logins with 6-digit OTP.'}
                   </p>
                 </div>
-                {onOpenTwoFaModal && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onClose();
-                      onOpenTwoFaModal();
-                    }}
-                    className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs shrink-0"
-                  >
-                    {account.twoFactorEnabled ? 'Reconfigure 2FA' : 'Enable 2FA'}
-                  </button>
-                )}
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {onOpenTwoFaModal && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onOpenTwoFaModal();
+                      }}
+                      className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs"
+                    >
+                      {account.twoFactorEnabled ? 'Reconfigure 2FA' : 'Enable 2FA'}
+                    </button>
+                  )}
+                  {account.twoFactorEnabled && token && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDisablePanelOpen((v) => !v);
+                        setDisableError('');
+                      }}
+                      className="px-3.5 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs"
+                    >
+                      Remove 2FA
+                    </button>
+                  )}
+                </div>
               </div>
+
+              {disablePanelOpen && account.twoFactorEnabled && (
+                <form
+                  onSubmit={handleSelfDisable2fa}
+                  className="rounded-lg bg-rose-50 border border-rose-200 p-4 space-y-3"
+                >
+                  <div className="font-bold text-rose-900">
+                    Confirm Removing Google Authenticator (2FA) from {account.username}
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <input
+                      type="password"
+                      required
+                      value={disablePassword}
+                      onChange={(e) => setDisablePassword(e.target.value)}
+                      placeholder="Current login password"
+                      className="px-3 py-2 rounded border border-rose-300 bg-white text-slate-900"
+                    />
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={6}
+                      required
+                      value={disableCode}
+                      onChange={(e) => setDisableCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                      placeholder="6-digit 2FA code"
+                      className="px-3 py-2 rounded border border-rose-300 bg-white font-mono text-slate-900"
+                    />
+                  </div>
+                  {disableError && (
+                    <div className="text-[11px] font-bold text-rose-700">{disableError}</div>
+                  )}
+                  <div className="flex justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setDisablePanelOpen(false)}
+                      className="px-3 py-1.5 rounded bg-white border border-slate-300 text-slate-700 font-bold"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={disableBusy}
+                      className="px-4 py-1.5 rounded bg-rose-600 hover:bg-rose-700 text-white font-bold"
+                    >
+                      {disableBusy ? 'Removing...' : 'Confirm Remove 2FA'}
+                    </button>
+                  </div>
+                </form>
+              )}
+
               <div className="p-3 rounded-lg bg-slate-100 border border-slate-200 text-[11px] text-slate-600">
-                Note: Only Super Duper Master (SDM) can remove Google Authenticator if a device is lost.
+                Note: If your authenticator phone is lost, Super Duper Master (SDM) can remove 2FA from your Master or Dashboard ID directly in the SDM Security Panel.
               </div>
             </div>
           )}
+        </div>
+
+        {/* Sticky Footer Close Bar */}
+        <div className="px-6 py-3 bg-white border-t border-slate-200 flex justify-end shrink-0">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-5 py-2 rounded-lg bg-slate-900 hover:bg-black text-white font-bold text-xs"
+          >
+            Close
+          </button>
         </div>
       </div>
     </div>

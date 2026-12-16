@@ -243,7 +243,7 @@ function sanitizeSafeLink(raw: unknown, allowRelativePath = false): { ok: true; 
 }
 
 function sanitizeWhatsappOrPhoneLink(raw: unknown, fallbackPhone?: string): { ok: true; value: string } | { ok: false; error: string } {
-  const trimmed = String(raw ?? '').trim();
+  let trimmed = String(raw ?? '').trim();
   if (!trimmed) {
     const digits = sanitizePhoneValue(fallbackPhone).replace(/\D/g, '');
     return { ok: true, value: digits.length >= 8 ? `https://wa.me/${digits}` : '' };
@@ -254,6 +254,9 @@ function sanitizeWhatsappOrPhoneLink(raw: unknown, fallbackPhone?: string): { ok
       return { ok: false, error: 'Enter a valid WhatsApp link (https://...) or 8-15 digit phone number.' };
     }
     return { ok: true, value: `https://wa.me/${digits}` };
+  }
+  if (/^(wa\.me|api\.whatsapp\.com|chat\.whatsapp\.com|whatsapp\.com)\//i.test(trimmed)) {
+    trimmed = `https://${trimmed}`;
   }
   return sanitizeSafeLink(trimmed, false);
 }
@@ -2374,13 +2377,75 @@ function requireAdminRole(req: AuthedRequest, res: Response, next: NextFunction)
   next();
 }
 
+function stripUnsafeObjectKeys(val: unknown, depth = 0): void {
+  if (!val || typeof val !== 'object' || depth > 12) return;
+  if (Array.isArray(val)) {
+    for (const item of val) stripUnsafeObjectKeys(item, depth + 1);
+    return;
+  }
+  const obj = val as Record<string, unknown>;
+  for (const key of Object.keys(obj)) {
+    if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
+      delete obj[key];
+    } else {
+      stripUnsafeObjectKeys(obj[key], depth + 1);
+    }
+  }
+}
+
+const rateLimitBuckets = new Map<string, { count: number; resetAt: number }>();
+
+function consumeRateLimit(key: string, maxRequests: number, windowMs: number): { allowed: boolean; retryAfterSec: number } {
+  const now = Date.now();
+  if (rateLimitBuckets.size > 5000) {
+    for (const [k, v] of rateLimitBuckets.entries()) {
+      if (v.resetAt <= now) rateLimitBuckets.delete(k);
+    }
+  }
+  const existing = rateLimitBuckets.get(key);
+  if (!existing || existing.resetAt <= now) {
+    rateLimitBuckets.set(key, { count: 1, resetAt: now + windowMs });
+    return { allowed: true, retryAfterSec: 0 };
+  }
+  if (existing.count >= maxRequests) {
+    return { allowed: false, retryAfterSec: Math.max(1, Math.ceil((existing.resetAt - now) / 1000)) };
+  }
+  existing.count += 1;
+  return { allowed: true, retryAfterSec: 0 };
+}
+
+function getClientIpKey(req: Request): string {
+  const xff = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+  return xff || req.ip || 'unknown';
+}
+
 async function startServer(): Promise<void> {
   const app = express();
   const httpServer = http.createServer(app);
+  app.disable('x-powered-by');
   app.set('trust proxy', 1);
+  app.use((req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    res.setHeader('X-XSS-Protection', '0');
+    if (req.secure || req.headers['x-forwarded-proto'] === 'https') {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
+    next();
+  });
   app.use(express.json({ limit: '15mb' }));
+  app.use((err: unknown, _req: Request, res: Response, next: NextFunction) => {
+    if (err instanceof SyntaxError) {
+      res.status(400).json({ error: 'Malformed JSON request body.' });
+      return;
+    }
+    next(err);
+  });
   app.use(express.urlencoded({ extended: true }));
   app.use((req, _res, next) => {
+    stripUnsafeObjectKeys(req.body);
+    stripUnsafeObjectKeys(req.query);
     if (req.url.startsWith('/api/apilx//') || req.url.startsWith('/api/betnex//')) {
       req.url = req.url.replace(/\/{2,}/g, '/');
     }
@@ -2389,6 +2454,7 @@ async function startServer(): Promise<void> {
 
   // Public bootstrap for Client Exchange page (no admin info exposed)
   app.get('/api/client/bootstrap', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
     const enabledSports = new Set(db.gameApis.filter((g) => g.enabled).map((g) => g.sport));
     res.json({
       siteName: db.siteName,
@@ -2463,10 +2529,19 @@ async function startServer(): Promise<void> {
 
   // Login for Client, Admin, Master, or Dashboard Desk (supports Google Authenticator 2FA)
   app.post('/api/auth/login', (req, res) => {
+    const ipKey = getClientIpKey(req);
     const username = String(req.body?.username || '').trim().toLowerCase();
     const password = String(req.body?.password || '');
     const portal = String(req.body?.portal || 'any');
     const totpCode = String(req.body?.totpCode || '').trim();
+
+    const rl = consumeRateLimit(`login:${ipKey}:${username}`, 12, 10 * 60 * 1000);
+    if (!rl.allowed) {
+      res.status(429).json({
+        error: `Too many login attempts. Please wait ${rl.retryAfterSec}s before trying again.`,
+      });
+      return;
+    }
 
     if (!username || !password) {
       res.status(400).json({ error: 'Username and password are required.' });
@@ -2573,6 +2648,14 @@ async function startServer(): Promise<void> {
 
   // Step 2: Verify Google Authenticator OTP during login
   app.post('/api/auth/verify-2fa-login', (req, res) => {
+    const ipKey = getClientIpKey(req);
+    const rl = consumeRateLimit(`2fa-login:${ipKey}`, 10, 10 * 60 * 1000);
+    if (!rl.allowed) {
+      res.status(429).json({
+        error: `Too many 2FA attempts. Please wait ${rl.retryAfterSec}s and try again.`,
+      });
+      return;
+    }
     const challengeToken = String(req.body?.challengeToken || '').trim();
     const totpCode = String(req.body?.totpCode || '').trim();
     const challenge = verifyChallengeToken(challengeToken);
@@ -2643,6 +2726,14 @@ async function startServer(): Promise<void> {
 
   // Forgot SDM Password Recovery (via hashed SDM Recovery Key or server SDM_RECOVERY_KEY / ADMIN_PASSCODE)
   app.post('/api/auth/sdm-forgot-reset', (req, res) => {
+    const ipKey = getClientIpKey(req);
+    const rl = consumeRateLimit(`sdm-recover:${ipKey}`, 6, 15 * 60 * 1000);
+    if (!rl.allowed) {
+      res.status(429).json({
+        error: `Too many recovery attempts. Wait ${rl.retryAfterSec}s before retrying.`,
+      });
+      return;
+    }
     const username = String(req.body?.username || '').trim().toLowerCase();
     const recoveryKey = String(req.body?.recoveryKey || '').trim();
     const newPassword = String(req.body?.newPassword || '');
@@ -2684,12 +2775,15 @@ async function startServer(): Promise<void> {
     sdm.passwordHash = hashPassword(newPassword);
     sdm.sessionVersion = (sdm.sessionVersion ?? 1) + 1;
     sdm.userLocked = false;
+    delete sdm.twoFactorSecret;
+    delete sdm.twoFactorPendingSecret;
+    delete sdm.twoFactorEnabledAt;
     db.history.unshift({
       id: `hist-${Date.now()}`,
       accountId: sdm.id,
       username: sdm.username,
       action: 'SDM_FORGOT_PASSWORD_RESET',
-      detail: `SDM password recovered & reset via Recovery Key (active sessions invalidated)`,
+      detail: `SDM password & 2FA reset via Recovery Key (active sessions invalidated)`,
       ip: req.ip || '127.0.0.1',
       createdAt: new Date().toISOString(),
     });
@@ -2827,6 +2921,12 @@ async function startServer(): Promise<void> {
 
   // Client self-signup with Open Bucket / Closed Bucket automatic branch routing
   app.post('/api/client/auth/signup', (req, res) => {
+    const ipKey = getClientIpKey(req);
+    const rl = consumeRateLimit(`signup:${ipKey}`, 10, 15 * 60 * 1000);
+    if (!rl.allowed) {
+      res.status(429).json({ error: `Too many signup attempts. Please wait ${rl.retryAfterSec}s.` });
+      return;
+    }
     const username = String(req.body?.username || '').trim().toLowerCase();
     const displayName = String(req.body?.displayName || username).trim();
     const password = String(req.body?.password || '');
@@ -5312,6 +5412,43 @@ async function startServer(): Promise<void> {
     res.json({ ok: true, account: toPublicAccount(caller) });
   });
 
+  // Google Authenticator (2FA TOTP) Self-Disable (requires current password & current 6-digit OTP)
+  app.post('/api/admin/2fa/disable', requireAuth, requireAdminRole, (req: AuthedRequest, res) => {
+    const caller = db.accounts.find((a) => a.id === req.auth?.sub);
+    if (!caller) {
+      res.status(404).json({ error: 'Caller account not found.' });
+      return;
+    }
+    if (!caller.twoFactorSecret) {
+      res.status(400).json({ error: 'Google Authenticator (2FA) is not enabled on this account.' });
+      return;
+    }
+    const callerPassword = String(req.body?.callerPassword || '');
+    if (!callerPassword || !verifyPassword(callerPassword, caller.passwordHash)) {
+      res.status(400).json({ error: 'Current password is incorrect.' });
+      return;
+    }
+    const totpCode = String(req.body?.totpCode || '').trim();
+    if (!verifyTotpCode(caller.twoFactorSecret, totpCode)) {
+      res.status(400).json({ error: 'Invalid 6-digit Google Authenticator code.' });
+      return;
+    }
+    delete caller.twoFactorSecret;
+    delete caller.twoFactorPendingSecret;
+    delete caller.twoFactorEnabledAt;
+    db.history.unshift({
+      id: `hist-${Date.now()}`,
+      accountId: caller.id,
+      username: caller.username,
+      action: '2FA_DISABLED_SELF',
+      detail: `${caller.username} (${caller.role}) disabled Google Authenticator (2FA)`,
+      ip: req.ip || '127.0.0.1',
+      createdAt: new Date().toISOString(),
+    });
+    saveDatabase();
+    res.json({ ok: true, account: toPublicAccount(caller) });
+  });
+
   // Super Duper Master ONLY: Remove Google Authenticator (2FA) from any Master / Dashboard / Multi-Login
   app.post('/api/admin/accounts/:id/remove-2fa', requireAuth, requireAdminRole, (req: AuthedRequest, res) => {
     const caller = db.accounts.find((a) => a.id === req.auth?.sub);
@@ -5322,6 +5459,10 @@ async function startServer(): Promise<void> {
     const target = db.accounts.find((a) => a.id === req.params.id);
     if (!target) {
       res.status(404).json({ error: 'Target account not found.' });
+      return;
+    }
+    if (target.role === 'SDM' && !target.isMultiLogin && caller.isMultiLogin) {
+      res.status(403).json({ error: 'Multi-Login SDM cannot modify Primary Main Admin 2FA.' });
       return;
     }
     delete target.twoFactorSecret;

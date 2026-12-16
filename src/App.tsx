@@ -160,6 +160,32 @@ export default function App() {
 
   useEffect(() => {
     fetchBootstrap();
+    if (typeof window === 'undefined') return;
+    let bc: BroadcastChannel | null = null;
+    try {
+      if ('BroadcastChannel' in window) {
+        bc = new BroadcastChannel('winzilla-bootstrap');
+        bc.onmessage = (ev) => {
+          if (ev.data === 'refresh') {
+            void fetchBootstrap();
+          }
+        };
+      }
+    } catch {
+      bc = null;
+    }
+    const handleFocusRefresh = () => {
+      if (document.visibilityState === 'visible') {
+        void fetchBootstrap();
+      }
+    };
+    window.addEventListener('focus', handleFocusRefresh);
+    document.addEventListener('visibilitychange', handleFocusRefresh);
+    return () => {
+      if (bc) bc.close();
+      window.removeEventListener('focus', handleFocusRefresh);
+      document.removeEventListener('visibilitychange', handleFocusRefresh);
+    };
   }, [fetchBootstrap]);
 
   useEffect(() => {

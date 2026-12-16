@@ -449,6 +449,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const [sdmGeneratedRecoveryKey, setSdmGeneratedRecoveryKey] = useState('');
   const [sdmPolicyBusy, setSdmPolicyBusy] = useState(false);
   const [sdmPolicyError, setSdmPolicyError] = useState('');
+  const [sdm2faSearch, setSdm2faSearch] = useState('');
 
   const isAdminRoot = account?.role === 'SDM';
   const isDashboardDesk = account?.role === 'DASHBOARD';
@@ -666,15 +667,31 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         setSupportError(data.error || 'Unable to save support settings.');
       } else {
         setSupportDirty(false);
+        if (data.siteSupport) {
+          setSupportPhoneDraft(data.siteSupport.supportPhone || '');
+          setSupportWhatsappDraft(data.siteSupport.supportWhatsapp || '');
+          if (isAdminRoot) {
+            setApkDownloadUrlDraft(data.siteSupport.apkDownloadUrl || '');
+          }
+        }
         if (data.account) {
           onAuthSuccess(token, data.account);
         }
         await loadOverview(token);
         await onBootstrapRefresh();
+        try {
+          if (typeof BroadcastChannel !== 'undefined') {
+            const ch = new BroadcastChannel('winzilla-bootstrap');
+            ch.postMessage('refresh');
+            ch.close();
+          }
+        } catch {
+          // Ignore BroadcastChannel unavailability
+        }
         cloudSync?.syncNow();
         setAdminToast(
           isAdminRoot
-            ? 'Site Support Number, WhatsApp Link & APK Download settings applied directly to Client site.'
+            ? 'Site Support Number, WhatsApp Link & APK Download settings are LIVE now on the Client page!'
             : 'Branch Customer Support Number & WhatsApp Link updated for your clients.'
         );
       }
@@ -3353,19 +3370,20 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               onLogout={onLogout}
               variant="dark"
               extraItems={
-                isPrimarySdm ? (
+                isAdminRoot ? (
                   <button
                     type="button"
                     onClick={() => {
                       setSdmGlobalExpiryDraft(defaultSessionExpiryMinutes);
                       setSdmGeneratedRecoveryKey('');
                       setSdmPolicyError('');
+                      setSdm2faSearch('');
                       setSdmPolicyOpen(true);
                     }}
                     className="w-full text-left px-4 py-2.5 text-sm font-medium text-slate-800 hover:bg-slate-100 flex items-center gap-2.5"
                   >
-                    <Clock className="w-4 h-4 text-sky-600" />
-                    <span>Session, Recovery &amp; Backup</span>
+                    <ShieldOff className="w-4 h-4 text-amber-600" />
+                    <span>SDM Security, 2FA Reset &amp; Backup</span>
                   </button>
                 ) : undefined
               }
@@ -4361,21 +4379,42 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-                    <label className="inline-flex items-center gap-2 font-semibold text-slate-700 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={applySupportToAll}
-                        onChange={(e) => setApplySupportToAll(e.target.checked)}
-                        className="rounded border-slate-300 text-amber-600 focus:ring-amber-500"
-                      />
-                      <span>Apply Support Mobile &amp; WhatsApp directly to all Masters &amp; all Client IDs on site</span>
-                    </label>
+                    <div className="flex flex-wrap items-center gap-3">
+                      <label className="inline-flex items-center gap-2 font-semibold text-slate-700 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={applySupportToAll}
+                          onChange={(e) => setApplySupportToAll(e.target.checked)}
+                          className="rounded border-slate-300 text-amber-600 focus:ring-amber-500"
+                        />
+                        <span>Apply Support Mobile &amp; WhatsApp directly to all Masters &amp; all Client IDs on site</span>
+                      </label>
+                      {supportWhatsappDraft.trim() && (
+                        <a
+                          href={
+                            /^(https?:\/\/)/i.test(supportWhatsappDraft.trim())
+                              ? supportWhatsappDraft.trim()
+                              : /^(wa\.me|api\.whatsapp\.com|chat\.whatsapp\.com|whatsapp\.com)\//i.test(
+                                  supportWhatsappDraft.trim()
+                                )
+                              ? `https://${supportWhatsappDraft.trim()}`
+                              : `https://wa.me/${supportWhatsappDraft.replace(/\D/g, '')}`
+                          }
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-100 text-emerald-800 font-bold hover:bg-emerald-200"
+                        >
+                          <MessageCircle className="w-3.5 h-3.5" />
+                          <span>Test WhatsApp Link</span>
+                        </a>
+                      )}
+                    </div>
                     <button
                       type="submit"
                       disabled={supportBusy}
                       className="px-5 py-2.5 rounded-md bg-[#f5cc2e] hover:bg-[#eab308] text-[#14120a] font-extrabold text-xs shadow-sm disabled:opacity-60"
                     >
-                      {supportBusy ? 'Updating Site...' : 'Save & Update All Clients Live'}
+                      {supportBusy ? 'Updating Site...' : 'Save & Activate Live Now'}
                     </button>
                   </div>
                   {supportError && (
@@ -5056,6 +5095,17 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                                 >
                                   CS
                                 </button>
+                                {isAdminRoot && ml.twoFactorEnabled && (
+                                  <button
+                                    type="button"
+                                    title="Remove Google Authenticator (2FA)"
+                                    onClick={() => handleSdmRemove2fa(ml)}
+                                    className="px-2 h-7 rounded bg-amber-600 hover:bg-amber-700 text-white font-bold text-[10px] inline-flex items-center gap-1"
+                                  >
+                                    <ShieldOff className="w-3 h-3" />
+                                    <span>Remove 2FA</span>
+                                  </button>
+                                )}
                                 <button
                                   type="button"
                                   title="Session Expiry & Force Logout"
@@ -9120,17 +9170,26 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       <ProfileSettingsModal
         open={profileSettingsOpen}
         account={liveCaller || account}
+        token={token || ''}
         sessionExpiresAt={sessionExpiresAt}
         supports2fa={true}
         onClose={() => setProfileSettingsOpen(false)}
         onOpenChangePassword={() => setSelfResetOpen(true)}
         onOpenTwoFaModal={openTwoFaSetupModal}
+        onAccountUpdated={async (updatedAcc, msg) => {
+          if (msg) setAdminToast(msg);
+          if (token) {
+            onAuthSuccess(token, updatedAcc);
+            await loadOverview(token);
+          }
+        }}
         onOpenSdmPolicyModal={
           isAdminRoot
             ? () => {
                 setSdmGlobalExpiryDraft(defaultSessionExpiryMinutes);
                 setSdmGeneratedRecoveryKey('');
                 setSdmPolicyError('');
+                setSdm2faSearch('');
                 setSdmPolicyOpen(true);
               }
             : undefined
@@ -9329,9 +9388,14 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
 
       {/* GOOGLE AUTHENTICATOR (2FA) SETUP MODAL */}
       {twoFaModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
-          <div className="w-full max-w-md rounded-xl bg-white text-slate-900 shadow-2xl border border-slate-200 overflow-hidden">
-            <div className="bg-[#0b0b0b] text-white px-5 py-3.5 flex items-center justify-between">
+        <div
+          className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setTwoFaModalOpen(false);
+          }}
+        >
+          <div className="w-full max-w-md max-h-[90vh] flex flex-col rounded-xl bg-white text-slate-900 shadow-2xl border border-slate-200 overflow-hidden">
+            <div className="bg-[#0b0b0b] text-white px-5 py-3.5 flex items-center justify-between shrink-0">
               <div className="flex items-center gap-2">
                 <ShieldCheck className="w-5 h-5 text-emerald-400" />
                 <h3 className="font-display font-bold text-base">
@@ -9341,12 +9405,14 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               <button
                 type="button"
                 onClick={() => setTwoFaModalOpen(false)}
-                className="p-1 rounded hover:bg-white/15"
+                aria-label="Close 2FA Modal"
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-white/10 hover:bg-white/20 text-xs font-bold"
               >
                 <X className="w-4 h-4" />
+                <span>Close</span>
               </button>
             </div>
-            <form onSubmit={handleEnableTwoFa} className="p-5 space-y-4 text-xs">
+            <form onSubmit={handleEnableTwoFa} className="p-5 space-y-4 text-xs overflow-y-auto flex-1">
               {(liveCaller?.twoFactorEnabled ?? account.twoFactorEnabled) && (
                 <div className="p-2.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-900 font-semibold">
                   Google Authenticator is currently ACTIVE on this account. Scanning a new QR will replace your previous authenticator key.
@@ -9539,27 +9605,101 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         </div>
       )}
 
-      {/* SDM GLOBAL SESSION EXPIRY & RECOVERY KEY MODAL */}
+      {/* SDM GLOBAL SESSION EXPIRY, 2FA REMOVAL & RECOVERY KEY MODAL */}
       {sdmPolicyOpen && isAdminRoot && (
-        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4 overflow-y-auto">
-          <div className="w-full max-w-lg rounded-xl bg-white text-slate-900 shadow-2xl border border-slate-200 overflow-hidden my-8">
-            <div className="bg-[#0b0b0b] text-white px-5 py-3.5 flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <Clock className="w-5 h-5 text-[#f5cc2e]" />
-                <h3 className="font-display font-bold text-base">
-                  SDM Session Expiry Policy &amp; Forgot-Password Recovery Key
+        <div
+          className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setSdmPolicyOpen(false);
+          }}
+        >
+          <div className="w-full max-w-lg max-h-[90vh] rounded-xl bg-white text-slate-900 shadow-2xl border border-slate-200 overflow-hidden flex flex-col">
+            <div className="bg-[#0b0b0b] text-white px-5 py-3.5 flex items-center justify-between shrink-0">
+              <div className="flex items-center gap-2 min-w-0">
+                <Clock className="w-5 h-5 text-[#f5cc2e] shrink-0" />
+                <h3 className="font-display font-bold text-sm sm:text-base truncate">
+                  SDM Security, 2FA Reset &amp; Recovery Panel
                 </h3>
               </div>
               <button
                 type="button"
                 onClick={() => setSdmPolicyOpen(false)}
-                className="p-1 rounded hover:bg-white/15"
+                aria-label="Close SDM Security Panel"
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-white/10 hover:bg-white/20 text-white text-xs font-bold shrink-0"
               >
                 <X className="w-4 h-4" />
+                <span>Close</span>
               </button>
             </div>
 
-            <div className="p-5 space-y-5 text-xs">
+            <div className="p-5 space-y-5 text-xs overflow-y-auto flex-1">
+              {/* Section 0: Google Authenticator (2FA) Reset / Remove Manager */}
+              {(() => {
+                const q2fa = sdm2faSearch.trim().toLowerCase();
+                const all2faAccounts = accounts.filter(
+                  (u) =>
+                    u.twoFactorEnabled &&
+                    (u.role !== 'SDM' || (isPrimarySdm && u.isMultiLogin)) &&
+                    (!q2fa ||
+                      u.username.toLowerCase().includes(q2fa) ||
+                      u.displayName.toLowerCase().includes(q2fa) ||
+                      u.role.toLowerCase().includes(q2fa))
+                );
+                return (
+                  <div className="p-4 rounded-lg bg-rose-50/70 border border-rose-200 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="font-bold text-rose-950 text-sm flex items-center gap-1.5">
+                        <ShieldOff className="w-4 h-4 text-rose-600" />
+                        <span>Remove Google Authenticator (2FA) — Master &amp; Dashboard</span>
+                      </div>
+                      <span className="px-2 py-0.5 rounded bg-rose-100 text-rose-800 text-[10px] font-bold">
+                        {all2faAccounts.length} Active
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-rose-900 leading-relaxed">
+                      Agar kisi Master, Dashboard Desk ya Multi-Login staff ka 2FA Authenticator bhul gaya ya phone kho gaya ho, toh yahaan se 1 click mein uska 2FA remove kar sakte hain.
+                    </p>
+                    <input
+                      type="text"
+                      value={sdm2faSearch}
+                      onChange={(e) => setSdm2faSearch(e.target.value)}
+                      placeholder="Search Master / Dashboard username..."
+                      className="w-full px-3 py-1.5 rounded border border-rose-200 bg-white text-xs"
+                    />
+                    {all2faAccounts.length === 0 ? (
+                      <div className="p-2.5 rounded bg-white border border-rose-100 text-center text-[11px] text-slate-500 font-semibold">
+                        No Master or Dashboard account currently has 2FA active.
+                      </div>
+                    ) : (
+                      <div className="max-h-44 overflow-y-auto divide-y divide-rose-100 rounded border border-rose-200 bg-white">
+                        {all2faAccounts.map((u) => (
+                          <div key={u.id} className="px-3 py-2 flex items-center justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="font-bold text-slate-900 truncate">
+                                {u.username}{' '}
+                                <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 text-[10px] font-bold">
+                                  {u.isMultiLogin ? `${u.role} MULTI` : u.role}
+                                </span>
+                              </div>
+                              <div className="text-[10px] text-slate-500 truncate">
+                                {u.displayName} · {u.branchName}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => void handleSdmRemove2fa(u)}
+                              className="px-3 py-1.5 rounded bg-rose-600 hover:bg-rose-700 text-white font-bold text-[11px] inline-flex items-center gap-1 shrink-0"
+                            >
+                              <ShieldOff className="w-3.5 h-3.5" />
+                              <span>Remove 2FA</span>
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
               {/* Section 1: Global Session Timeout */}
               <div className="p-4 rounded-lg bg-slate-50 border border-slate-200 space-y-3">
                 <div className="font-bold text-slate-900 text-sm">
@@ -9807,6 +9947,16 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                   {sdmPolicyError}
                 </div>
               )}
+            </div>
+
+            <div className="px-5 py-3 bg-slate-50 border-t border-slate-200 flex justify-end shrink-0">
+              <button
+                type="button"
+                onClick={() => setSdmPolicyOpen(false)}
+                className="px-5 py-2 rounded-lg bg-slate-900 hover:bg-black text-white font-bold text-xs"
+              >
+                Close Panel
+              </button>
             </div>
           </div>
         </div>

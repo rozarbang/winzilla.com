@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowDown,
   ArrowDownLeft,
+  ArrowLeft,
   ArrowUpRight,
   BookOpen,
   CheckCircle2,
@@ -36,6 +38,7 @@ import {
   Radio,
   RefreshCw,
   Search,
+  Share2,
   ShieldCheck,
   SlidersHorizontal,
   Smartphone,
@@ -168,6 +171,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
   const [authDisplayName, setAuthDisplayName] = useState('');
   const [authPassword, setAuthPassword] = useState('');
   const [authShowPassword, setAuthShowPassword] = useState(false);
+  const [loginForgotOpen, setLoginForgotOpen] = useState(false);
   const [authBranchCode, setAuthBranchCode] = useState(() => {
     if (typeof window === 'undefined') return '';
     const params = new URLSearchParams(window.location.search);
@@ -1610,19 +1614,12 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
               <>
                 <button
                   type="button"
-                  disabled={demoLoginLoading}
-                  onClick={handleDemoLogin}
-                  className="px-2.5 sm:px-4 py-1 sm:py-1.5 rounded-full bg-[#16a34a] hover:bg-[#15803d] text-white text-[11px] sm:text-sm font-bold transition-colors whitespace-nowrap shrink-0"
-                >
-                  {demoLoginLoading ? '...' : 'Demo'}
-                </button>
-                <button
-                  type="button"
                   onClick={() => {
                     setAuthModalMode('login');
                     setAuthError('');
+                    setLoginForgotOpen(false);
                   }}
-                  className="px-2.5 sm:px-5 py-1 sm:py-1.5 rounded-full bg-[#f5cc2e] text-[#14120a] text-[11px] sm:text-sm font-bold hover:bg-[#ffd94a] transition-colors whitespace-nowrap shrink-0"
+                  className="px-3 sm:px-5 py-1.5 rounded-full bg-[#f5cc2e] text-[#14120a] text-xs sm:text-sm font-bold hover:bg-[#ffd94a] transition-colors whitespace-nowrap shrink-0"
                 >
                   Login
                 </button>
@@ -1632,7 +1629,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                     setAuthModalMode('signup');
                     setAuthError('');
                   }}
-                  className="px-2.5 sm:px-5 py-1 sm:py-1.5 rounded-full bg-[#6d5f24] border border-[#f5cc2e]/40 text-white text-[11px] sm:text-sm font-semibold hover:bg-[#7d6d2b] transition-colors whitespace-nowrap shrink-0"
+                  className="px-3 sm:px-5 py-1.5 rounded-full bg-[#6d5f24] border border-[#f5cc2e]/40 text-white text-xs sm:text-sm font-semibold hover:bg-[#7d6d2b] transition-colors whitespace-nowrap shrink-0"
                 >
                   Signup
                 </button>
@@ -4349,91 +4346,240 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
         </div>
       )}
 
-      {authModalMode === 'login' && (
-        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
-          <div className="w-full max-w-md rounded-xl bg-[#1c190d] border border-[#f5cc2e]/35 p-6 space-y-4">
-            <div className="flex items-center justify-between">
-              <div>
-                <h3 className="font-display font-bold text-xl text-white">Client Login</h3>
-                <p className="text-xs text-[#c7bfa2]">WINZILLA BOOK Exchange</p>
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setAuthModalMode(null);
-                  setPendingBetnexGame(null);
-                }}
-                className="p-1.5 rounded-lg bg-white/10 text-white"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
+      {authModalMode === 'login' && (() => {
+        const shareApkUrl = safeApkHref
+          ? safeApkHref.startsWith('/')
+            ? `${activeShareOrigin}${safeApkHref}`
+            : safeApkHref
+          : activeShareOrigin;
+        const shareText = `Play & Win on ${bootstrap.siteName || 'WINZILLA BOOK'}! Download our App / Join Live: ${shareApkUrl}`;
+        const whatsappShareHref = `https://wa.me/?text=${encodeURIComponent(shareText)}`;
 
-            <form onSubmit={handleAuthSubmit} className="space-y-3">
-              <div>
-                <label className="block text-xs text-[#d6cfb4] mb-1">Username</label>
-                <input
-                  type="text"
-                  required
-                  value={authUsername}
-                  onChange={(e) => setAuthUsername(e.target.value)}
-                  placeholder="Enter username"
-                  className="w-full px-3 py-2 rounded-lg bg-[#121008] border border-white/15 text-white text-sm focus:border-[#f5cc2e] focus:outline-none"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs text-[#d6cfb4] mb-1">Password</label>
-                <input
-                  type="password"
-                  required
-                  value={authPassword}
-                  onChange={(e) => setAuthPassword(e.target.value)}
-                  placeholder="••••••••"
-                  className="w-full px-3 py-2 rounded-lg bg-[#121008] border border-white/15 text-white text-sm focus:border-[#f5cc2e] focus:outline-none"
-                />
-              </div>
-
-              {authError && (
-                <div className="p-2.5 rounded-lg bg-rose-500/20 border border-rose-500/40 text-xs text-rose-200">
-                  {authError}
+        return (
+          <div className="fixed inset-0 z-50 bg-gradient-to-b from-[#1a0d2e] via-[#1f1136] to-[#120922] flex flex-col items-center justify-center p-4 overflow-y-auto">
+            <div className="w-full max-w-[400px] my-auto space-y-3.5 py-3">
+              {/* Top Centered Brand Logo */}
+              <div className="flex justify-center">
+                <div className="scale-125">
+                  <WinzillLogo />
                 </div>
-              )}
-
-              <button
-                type="submit"
-                disabled={authLoading}
-                className="w-full py-2.5 rounded-lg bg-[#f5cc2e] text-[#14120a] font-bold text-sm hover:bg-[#ffd94a] transition-colors"
-              >
-                {authLoading ? 'Please wait...' : 'Sign In'}
-              </button>
-
-              <button
-                type="button"
-                disabled={demoLoginLoading}
-                onClick={handleDemoLogin}
-                className="w-full py-2.5 rounded-lg bg-[#16a34a] hover:bg-[#15803d] text-white font-bold text-sm transition-colors"
-              >
-                {demoLoginLoading ? 'Signing into Demo...' : 'Login as Demo User'}
-              </button>
-
-              <div className="text-center text-xs text-[#d6cfb4] pt-1">
-                New player?{' '}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAuthModalMode('signup');
-                    setAuthError('');
-                  }}
-                  className="underline font-bold text-[#f5cc2e]"
-                >
-                  Sign Up
-                </button>
               </div>
-            </form>
+
+              {/* Olive-Gold Sign In Card with Cyan-Accent Frame */}
+              <div className="rounded-2xl bg-[#292107]/95 border-2 border-[#0ea5e9]/80 shadow-2xl text-white overflow-hidden">
+                <div className="p-5 sm:p-6 space-y-4">
+                  {/* Top Bar: Back + Demo Login inside Login Screen Only */}
+                  <div className="flex items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAuthModalMode(null);
+                        setPendingBetnexGame(null);
+                        setLoginForgotOpen(false);
+                      }}
+                      className="inline-flex items-center gap-1.5 text-sm font-bold text-white hover:text-[#f5cc2e] transition-colors"
+                    >
+                      <ArrowLeft className="w-4 h-4" />
+                      <span>Back</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={demoLoginLoading}
+                      onClick={handleDemoLogin}
+                      className="px-4 py-1.5 rounded-full bg-[#7f702d] hover:bg-[#938236] border border-[#b59436]/50 text-[#14120a] font-bold text-xs transition-colors"
+                    >
+                      {demoLoginLoading ? 'Opening Demo...' : 'Demo login'}
+                    </button>
+                  </div>
+
+                  {/* Header */}
+                  <div className="text-center space-y-1">
+                    <h3 className="font-display font-bold text-2xl sm:text-[26px] text-white tracking-tight">
+                      Sign in
+                    </h3>
+                    <p className="text-xs text-neutral-200">
+                      Please enter your login details here.
+                    </p>
+                  </div>
+
+                  {/* Sign In Form */}
+                  <form onSubmit={handleAuthSubmit} className="space-y-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-white mb-1">
+                        Username <span className="text-rose-500">*</span>
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        autoComplete="username"
+                        value={authUsername}
+                        onChange={(e) => setAuthUsername(e.target.value)}
+                        placeholder="Username"
+                        className="w-full px-3.5 py-2.5 rounded-lg bg-white text-slate-900 placeholder:text-slate-400 text-sm focus:outline-none focus:ring-2 focus:ring-[#f5cc2e]"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-white mb-1">
+                        Password <span className="text-rose-500">*</span>
+                      </label>
+                      <div className="relative">
+                        <input
+                          type={authShowPassword ? 'text' : 'password'}
+                          required
+                          autoComplete="current-password"
+                          value={authPassword}
+                          onChange={(e) => setAuthPassword(e.target.value)}
+                          placeholder="Password"
+                          className="w-full px-3.5 py-2.5 pr-10 rounded-lg bg-white text-slate-900 placeholder:text-slate-400 text-sm focus:outline-none focus:ring-2 focus:ring-[#f5cc2e]"
+                        />
+                        <button
+                          type="button"
+                          aria-label={authShowPassword ? 'Hide password' : 'Show password'}
+                          onClick={() => setAuthShowPassword((v) => !v)}
+                          className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-800"
+                        >
+                          {authShowPassword ? <Eye className="w-4 h-4" /> : <EyeOff className="w-4 h-4" />}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        onClick={() => setLoginForgotOpen((v) => !v)}
+                        className="text-xs text-white underline hover:text-[#f5cc2e] transition-colors"
+                      >
+                        Forgot Username/Password?
+                      </button>
+                    </div>
+
+                    {loginForgotOpen && (
+                      <div className="p-2.5 rounded-lg bg-black/35 border border-[#f5cc2e]/40 text-[11px] text-[#efe8ce] space-y-1.5">
+                        <p>
+                          Need ID or password reset? Message our official support desk on WhatsApp for instant verification.
+                        </p>
+                        <a
+                          href={effectiveSupportWhatsappHref}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 font-bold text-[#22c55e] hover:underline"
+                        >
+                          <MessageCircle className="w-3.5 h-3.5" />
+                          <span>Reset via WhatsApp Support</span>
+                        </a>
+                      </div>
+                    )}
+
+                    {authError && (
+                      <div className="p-2.5 rounded-lg bg-rose-500/20 border border-rose-500/40 text-xs text-rose-200 text-center">
+                        {authError}
+                      </div>
+                    )}
+
+                    <button
+                      type="submit"
+                      disabled={authLoading}
+                      className="w-full py-2.5 rounded-full bg-[#927d32] hover:bg-[#a8903a] text-white font-extrabold text-sm tracking-wider uppercase shadow transition-colors"
+                    >
+                      {authLoading ? 'SIGNING IN...' : 'LOGIN'}
+                    </button>
+                  </form>
+                </div>
+
+                <div className="border-t border-white/25 px-5 py-3 text-center text-xs text-neutral-200">
+                  Don&apos;t have account?{' '}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAuthModalMode('signup');
+                      setAuthError('');
+                      setLoginForgotOpen(false);
+                    }}
+                    className="underline font-bold text-white hover:text-[#f5cc2e]"
+                  >
+                    Sign Up
+                  </button>
+                </div>
+              </div>
+
+              {/* Action Buttons Below Card: Download .apk, Contact On WhatsApp, Share APK With Friends */}
+              <div className="space-y-2.5 pt-0.5">
+                {safeApkHref ? (
+                  <a
+                    href={safeApkHref}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    download
+                    className="w-full py-2.5 px-4 rounded-md bg-[#56b85c] hover:bg-[#49a74f] text-white font-bold text-sm flex items-center justify-center gap-2 shadow transition-colors"
+                  >
+                    <Smartphone className="w-4 h-4" />
+                    <span>Download .apk</span>
+                    <ArrowDown className="w-4 h-4 stroke-[2.5]" />
+                  </a>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleTriggerApkDownload}
+                    className="w-full py-2.5 px-4 rounded-md bg-[#56b85c] hover:bg-[#49a74f] text-white font-bold text-sm flex items-center justify-center gap-2 shadow transition-colors"
+                  >
+                    <Smartphone className="w-4 h-4" />
+                    <span>Download .apk</span>
+                    <ArrowDown className="w-4 h-4 stroke-[2.5]" />
+                  </button>
+                )}
+
+                <a
+                  href={effectiveSupportWhatsappHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="w-full py-2.5 px-4 rounded-md bg-[#a68b2d] hover:bg-[#b89b34] text-white font-bold text-sm flex items-center justify-center gap-2 shadow transition-colors"
+                >
+                  <MessageCircle className="w-4 h-4" />
+                  <span>Contact On WhatsApp</span>
+                </a>
+
+                <a
+                  href={whatsappShareHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="w-full py-2.5 px-4 rounded-md bg-transparent border border-[#a68b2d] hover:bg-[#a68b2d]/15 text-[#c7aa45] font-bold text-sm flex items-center justify-center gap-2 transition-colors"
+                >
+                  <Share2 className="w-4 h-4" />
+                  <span>Share This APK With Friends</span>
+                </a>
+              </div>
+
+              {/* Footer WhatsApp Follow */}
+              <div className="text-center space-y-2 pt-1">
+                <div className="flex flex-wrap items-center justify-center gap-4">
+                  <a
+                    href={effectiveSupportWhatsappHref}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-white hover:text-[#22c55e] transition-colors"
+                  >
+                    <span className="w-6 h-6 rounded-full bg-white text-[#140a24] flex items-center justify-center">
+                      <MessageCircle className="w-3.5 h-3.5 fill-current" />
+                    </span>
+                    <span>FOLLOW ON WHATSAPP</span>
+                  </a>
+                  {effectiveSupportTelHref && (
+                    <a
+                      href={effectiveSupportTelHref}
+                      className="inline-flex items-center gap-1.5 text-xs font-bold text-[#f5cc2e] hover:underline"
+                    >
+                      <Phone className="w-3.5 h-3.5" />
+                      <span>{effectiveSupportPhone}</span>
+                    </a>
+                  )}
+                </div>
+              </div>
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Dedicated Deposit-Only or Withdraw-Only Request Modal */}
       {dwModalOpen && clientAccount && (
