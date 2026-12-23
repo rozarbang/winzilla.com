@@ -410,6 +410,11 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   // History Modal for Settlement row
   const [historyModalUser, setHistoryModalUser] = useState<AccountPublic | null>(null);
 
+  // Settlement Report Filters (Date Range & Auto/Manual Type)
+  const [settlementDateFrom, setSettlementDateFrom] = useState('');
+  const [settlementDateTo, setSettlementDateTo] = useState('');
+  const [settlementTypeFilter, setSettlementTypeFilter] = useState<'ALL' | 'AUTO' | 'MANUAL'>('ALL');
+
   // Edit News Modal
   const [editNewsOpen, setEditNewsOpen] = useState(false);
   const [newsDraft, setNewsDraft] = useState('');
@@ -7685,94 +7690,271 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         )}
 
         {/* 7. SETTLEMENT REPORT */}
-        {activeView === 'settlement_report' && (
-          <section className="rounded-lg bg-white border border-slate-200 p-5 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h2 className="font-display font-bold text-lg text-slate-900">Settlement Report</h2>
-                <p className="text-xs text-slate-500">
-                  Admin &amp; Monday Auto Settlements appear here for both SDM and the settled Master. Settling a{' '}
-                  <strong className="text-[#008000]">Book (+)</strong> balance adds points &amp; logs{' '}
-                  <strong className="text-rose-600">-amount</strong>; settling a{' '}
-                  <strong className="text-[#cc0000]">Book (-)</strong> balance cuts points &amp; logs{' '}
-                  <strong className="text-emerald-700">+amount</strong>.
-                </p>
+        {activeView === 'settlement_report' && (() => {
+          const isAutoRecord = (s: SettlementRecord) =>
+            s.transactionType === 'AUTO' ||
+            s.method === 'AUTO' ||
+            String(s.settledBy || '').toUpperCase().includes('AUTO') ||
+            String(s.remark || '').toLowerCase().includes('auto settlement') ||
+            String(s.remark || '').toLowerCase().includes('auto-generated');
+
+          const toLocalDateKey = (iso: string) => {
+            const d = new Date(iso);
+            if (Number.isNaN(d.getTime())) return '';
+            const yyyy = d.getFullYear();
+            const mm = String(d.getMonth() + 1).padStart(2, '0');
+            const dd = String(d.getDate()).padStart(2, '0');
+            return `${yyyy}-${mm}-${dd}`;
+          };
+
+          const setPresetDateRange = (preset: 'ALL' | 'TODAY' | '7D' | 'MONTH') => {
+            if (preset === 'ALL') {
+              setSettlementDateFrom('');
+              setSettlementDateTo('');
+              return;
+            }
+            const now = new Date();
+            const endKey = toLocalDateKey(now.toISOString());
+            if (preset === 'TODAY') {
+              setSettlementDateFrom(endKey);
+              setSettlementDateTo(endKey);
+            } else if (preset === '7D') {
+              const start = new Date(now);
+              start.setDate(start.getDate() - 6);
+              setSettlementDateFrom(toLocalDateKey(start.toISOString()));
+              setSettlementDateTo(endKey);
+            } else {
+              const start = new Date(now.getFullYear(), now.getMonth(), 1);
+              setSettlementDateFrom(toLocalDateKey(start.toISOString()));
+              setSettlementDateTo(endKey);
+            }
+          };
+
+          const filteredSettlements = settlements.filter((s) => {
+            const isAuto = isAutoRecord(s);
+            if (settlementTypeFilter === 'AUTO' && !isAuto) return false;
+            if (settlementTypeFilter === 'MANUAL' && isAuto) return false;
+            const dKey = toLocalDateKey(s.createdAt);
+            if (settlementDateFrom && dKey && dKey < settlementDateFrom) return false;
+            if (settlementDateTo && dKey && dKey > settlementDateTo) return false;
+            return true;
+          });
+
+          let totalPlus = 0;
+          let totalMinus = 0;
+          for (const s of filteredSettlements) {
+            const isMinus = s.reportSign ? s.reportSign === 'MINUS' : s.direction === 'RECEIVABLE_CLEARED';
+            if (isMinus) totalMinus += s.amount;
+            else totalPlus += s.amount;
+          }
+          totalPlus = Math.round(totalPlus * 100) / 100;
+          totalMinus = Math.round(totalMinus * 100) / 100;
+          const netReport = Math.round((totalPlus - totalMinus) * 100) / 100;
+          const hasFilter = Boolean(settlementDateFrom || settlementDateTo || settlementTypeFilter !== 'ALL');
+
+          return (
+            <section className="rounded-lg bg-white border border-slate-200 p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="font-display font-bold text-lg text-slate-900">Settlement Report</h2>
+                  <p className="text-xs text-slate-500">
+                    Admin &amp; Monday Auto Settlements appear here for both SDM and each settled Master separately.{' '}
+                    Auto-generated entries are marked <strong className="text-indigo-700">AUTO</strong> in both Type / Transaction and Method.{' '}
+                    <strong className="text-[#008000]">Book (+)</strong> adds points &amp; logs{' '}
+                    <strong className="text-rose-600">-amount</strong>;{' '}
+                    <strong className="text-[#cc0000]">Book (-)</strong> cuts points &amp; logs{' '}
+                    <strong className="text-emerald-700">+amount</strong>.
+                  </p>
+                </div>
+                {!isAdminRoot && (
+                  <div className="flex items-center gap-2 rounded-lg bg-slate-50 border border-slate-200 px-3 py-2 text-xs">
+                    <span className="font-semibold text-slate-700">Pending Settlement Balance:</span>
+                    <span
+                      className={`px-2 py-0.5 rounded font-mono font-bold ${
+                        (liveCaller?.settlementBalance ?? account.settlementBalance) >= 0
+                          ? 'bg-emerald-100 text-[#008000]'
+                          : 'bg-rose-100 text-[#cc0000]'
+                      }`}
+                    >
+                      {(liveCaller?.settlementBalance ?? account.settlementBalance) > 0 ? '+' : ''}
+                      {(liveCaller?.settlementBalance ?? account.settlementBalance).toLocaleString('en-IN')}
+                    </span>
+                  </div>
+                )}
               </div>
-              {!isAdminRoot && (
-                <div className="flex items-center gap-2 rounded-lg bg-slate-50 border border-slate-200 px-3 py-2 text-xs">
-                  <span className="font-semibold text-slate-700">Pending Settlement Balance:</span>
+
+              {/* Date Range & Transaction Type Filter Bar */}
+              <div className="rounded-lg bg-slate-50 border border-slate-200 p-3 flex flex-wrap items-end gap-3 text-xs">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 mb-1">From Date</label>
+                  <input
+                    type="date"
+                    value={settlementDateFrom}
+                    onChange={(e) => setSettlementDateFrom(e.target.value)}
+                    className="px-2.5 py-1.5 rounded border border-slate-300 bg-white text-slate-900 font-medium focus:outline-none focus:ring-2 focus:ring-[#4d82e3]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 mb-1">To Date</label>
+                  <input
+                    type="date"
+                    value={settlementDateTo}
+                    onChange={(e) => setSettlementDateTo(e.target.value)}
+                    className="px-2.5 py-1.5 rounded border border-slate-300 bg-white text-slate-900 font-medium focus:outline-none focus:ring-2 focus:ring-[#4d82e3]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 mb-1">Transaction / Method</label>
+                  <select
+                    value={settlementTypeFilter}
+                    onChange={(e) => setSettlementTypeFilter(e.target.value as 'ALL' | 'AUTO' | 'MANUAL')}
+                    className="px-2.5 py-1.5 rounded border border-slate-300 bg-white text-slate-900 font-medium focus:outline-none focus:ring-2 focus:ring-[#4d82e3]"
+                  >
+                    <option value="ALL">All (Auto + Manual)</option>
+                    <option value="AUTO">AUTO (Auto-Generated)</option>
+                    <option value="MANUAL">Manual (Admin)</option>
+                  </select>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5 pb-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setPresetDateRange('TODAY')}
+                    className="px-2.5 py-1.5 rounded border border-slate-300 bg-white hover:bg-slate-100 text-slate-800 font-semibold"
+                  >
+                    Today
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPresetDateRange('7D')}
+                    className="px-2.5 py-1.5 rounded border border-slate-300 bg-white hover:bg-slate-100 text-slate-800 font-semibold"
+                  >
+                    Last 7 Days
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPresetDateRange('MONTH')}
+                    className="px-2.5 py-1.5 rounded border border-slate-300 bg-white hover:bg-slate-100 text-slate-800 font-semibold"
+                  >
+                    This Month
+                  </button>
+                  {hasFilter && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSettlementDateFrom('');
+                        setSettlementDateTo('');
+                        setSettlementTypeFilter('ALL');
+                      }}
+                      className="px-2.5 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-white font-semibold"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+                <div className="ml-auto flex flex-wrap items-center gap-2 tabular-nums">
+                  <span className="px-2 py-1 rounded bg-white border border-slate-200 font-semibold text-slate-700">
+                    Entries: {filteredSettlements.length}
+                  </span>
+                  <span className="px-2 py-1 rounded bg-emerald-50 border border-emerald-200 font-mono font-bold text-emerald-700">
+                    +: +{totalPlus.toLocaleString('en-IN')}
+                  </span>
+                  <span className="px-2 py-1 rounded bg-rose-50 border border-rose-200 font-mono font-bold text-rose-700">
+                    -: -{totalMinus.toLocaleString('en-IN')}
+                  </span>
                   <span
-                    className={`px-2 py-0.5 rounded font-mono font-bold ${
-                      (liveCaller?.settlementBalance ?? account.settlementBalance) >= 0
-                        ? 'bg-emerald-100 text-[#008000]'
-                        : 'bg-rose-100 text-[#cc0000]'
+                    className={`px-2 py-1 rounded border font-mono font-bold ${
+                      netReport >= 0
+                        ? 'bg-emerald-100 border-emerald-300 text-emerald-800'
+                        : 'bg-rose-100 border-rose-300 text-rose-800'
                     }`}
                   >
-                    {(liveCaller?.settlementBalance ?? account.settlementBalance) > 0 ? '+' : ''}
-                    {(liveCaller?.settlementBalance ?? account.settlementBalance).toLocaleString('en-IN')}
+                    Net: {netReport >= 0 ? `+${netReport.toLocaleString('en-IN')}` : netReport.toLocaleString('en-IN')}
                   </span>
                 </div>
-              )}
-            </div>
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs border-collapse">
-                <thead>
-                  <tr className="bg-slate-900 text-white">
-                    <th className="px-3 py-2.5">Date</th>
-                    <th className="px-3 py-2.5">UT</th>
-                    <th className="px-3 py-2.5">Username</th>
-                    <th className="px-3 py-2.5">Type / Direction</th>
-                    <th className="px-3 py-2.5">Method</th>
-                    <th className="px-3 py-2.5 text-right">Amount</th>
-                    <th className="px-3 py-2.5">Remark</th>
-                    <th className="px-3 py-2.5">Settled By</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-200 tabular-nums">
-                  {settlements.length === 0 ? (
-                    <tr>
-                      <td colSpan={8} className="py-6 text-center text-slate-500">
-                        No settlements recorded yet.
-                      </td>
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs border-collapse">
+                  <thead>
+                    <tr className="bg-slate-900 text-white">
+                      <th className="px-3 py-2.5">Date</th>
+                      <th className="px-3 py-2.5">UT</th>
+                      <th className="px-3 py-2.5">Username</th>
+                      <th className="px-3 py-2.5">Type / Transaction</th>
+                      <th className="px-3 py-2.5">Method</th>
+                      <th className="px-3 py-2.5 text-right">Amount</th>
+                      <th className="px-3 py-2.5">Remark</th>
+                      <th className="px-3 py-2.5">Settled By</th>
                     </tr>
-                  ) : (
-                    settlements.map((s) => {
-                      const isMinus = s.reportSign ? s.reportSign === 'MINUS' : s.direction === 'RECEIVABLE_CLEARED';
-                      return (
-                        <tr key={s.id} className="hover:bg-slate-50">
-                          <td className="px-3 py-2.5 text-slate-500">{new Date(s.createdAt).toLocaleString()}</td>
-                          <td className="px-3 py-2.5 font-bold">{s.role}</td>
-                          <td className="px-3 py-2.5 font-semibold text-slate-900">{s.username}</td>
-                          <td className="px-3 py-2.5">
-                            <span
-                              className={`px-2 py-0.5 rounded font-bold text-[11px] ${
-                                isMinus
-                                  ? 'bg-rose-100 text-rose-800'
-                                  : 'bg-emerald-100 text-emerald-800'
+                  </thead>
+                  <tbody className="divide-y divide-slate-200 tabular-nums">
+                    {filteredSettlements.length === 0 ? (
+                      <tr>
+                        <td colSpan={8} className="py-6 text-center text-slate-500">
+                          {hasFilter
+                            ? 'No settlements found for the selected date range / filter.'
+                            : 'No settlements recorded yet.'}
+                        </td>
+                      </tr>
+                    ) : (
+                      filteredSettlements.map((s) => {
+                        const isMinus = s.reportSign ? s.reportSign === 'MINUS' : s.direction === 'RECEIVABLE_CLEARED';
+                        const isAuto = isAutoRecord(s);
+                        return (
+                          <tr key={s.id} className="hover:bg-slate-50">
+                            <td className="px-3 py-2.5 text-slate-500 whitespace-nowrap">
+                              {new Date(s.createdAt).toLocaleString()}
+                            </td>
+                            <td className="px-3 py-2.5 font-bold">{s.role}</td>
+                            <td className="px-3 py-2.5 font-semibold text-slate-900">{s.username}</td>
+                            <td className="px-3 py-2.5">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                {isAuto && (
+                                  <span className="px-2 py-0.5 rounded bg-indigo-100 text-indigo-800 border border-indigo-200 font-bold text-[10px] whitespace-nowrap">
+                                    AUTO · Auto-Generated
+                                  </span>
+                                )}
+                                <span
+                                  className={`px-2 py-0.5 rounded font-bold text-[11px] whitespace-nowrap ${
+                                    isMinus
+                                      ? 'bg-rose-100 text-rose-800'
+                                      : 'bg-emerald-100 text-emerald-800'
+                                  }`}
+                                >
+                                  {isMinus ? 'Green Settled (Minus Red)' : 'Red Settled (Plus Green)'}
+                                </span>
+                              </div>
+                            </td>
+                            <td className="px-3 py-2.5 whitespace-nowrap">
+                              {isAuto ? (
+                                <span className="px-2 py-0.5 rounded bg-indigo-600 text-white font-bold text-[10px] tracking-wide">
+                                  AUTO
+                                </span>
+                              ) : (
+                                <span className="font-semibold text-slate-700">{s.method}</span>
+                              )}
+                            </td>
+                            <td
+                              className={`px-3 py-2.5 text-right font-mono font-bold whitespace-nowrap ${
+                                isMinus ? 'text-rose-600' : 'text-emerald-700'
                               }`}
                             >
-                              {isMinus ? 'Green Settled (Minus Red)' : 'Red Settled (Plus Green)'}
-                            </span>
-                          </td>
-                          <td className="px-3 py-2.5">{s.method}</td>
-                          <td
-                            className={`px-3 py-2.5 text-right font-mono font-bold ${
-                              isMinus ? 'text-rose-600' : 'text-emerald-700'
-                            }`}
-                          >
-                            {isMinus ? `-${s.amount.toLocaleString()}` : `+${s.amount.toLocaleString()}`}
-                          </td>
-                          <td className="px-3 py-2.5">{s.remark}</td>
-                          <td className="px-3 py-2.5 font-semibold text-slate-700">{s.settledBy}</td>
-                        </tr>
-                      );
-                    })
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </section>
-        )}
+                              {isMinus ? `-${s.amount.toLocaleString()}` : `+${s.amount.toLocaleString()}`}
+                            </td>
+                            <td className="px-3 py-2.5">{s.remark}</td>
+                            <td className="px-3 py-2.5 font-semibold text-slate-700 whitespace-nowrap">
+                              {s.settledBy}
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          );
+        })()}
 
         {/* 8. STATEMENTS */}
         {(activeView === 'my_statement' ||
@@ -7813,7 +7995,21 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                           {new Date(l.createdAt).toLocaleString()}
                         </td>
                         <td className="px-3 py-2.5 font-semibold">{l.username}</td>
-                        <td className="px-3 py-2.5">{l.type}</td>
+                        <td className="px-3 py-2.5 whitespace-nowrap">
+                          {l.type === 'SETTLEMENT' &&
+                          (l.remark.toUpperCase().includes('AUTO (AUTO-GENERATED') ||
+                            l.remark.toLowerCase().includes('auto settlement') ||
+                            String(l.counterparty || '').toUpperCase().includes('AUTO')) ? (
+                            <span className="inline-flex items-center gap-1">
+                              <span className="px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 border border-indigo-200 font-bold text-[10px]">
+                                AUTO
+                              </span>
+                              <span className="font-semibold text-slate-800">SETTLEMENT</span>
+                            </span>
+                          ) : (
+                            l.type
+                          )}
+                        </td>
                         <td className="px-3 py-2.5 text-right font-mono text-emerald-700">
                           {l.credit > 0 ? `+${l.credit.toLocaleString()}` : '-'}
                         </td>

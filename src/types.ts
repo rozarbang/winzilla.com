@@ -193,7 +193,8 @@ export interface SettlementRecord {
   amount: number;
   direction: 'RECEIVABLE_CLEARED' | 'PAYABLE_CLEARED';
   reportSign?: 'PLUS' | 'MINUS';
-  method: 'CASH' | 'BANK' | 'CHIP_ADJUSTMENT';
+  transactionType?: 'AUTO' | 'MANUAL';
+  method: 'CASH' | 'BANK' | 'CHIP_ADJUSTMENT' | 'AUTO';
   remark: string;
   settledBy: string;
   createdAt: string;

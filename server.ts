@@ -1611,12 +1611,21 @@ function getIstClockParts(now = new Date()): {
 function executeAccountSettlement(params: {
   target: StoredAccount;
   amount: number;
-  method: 'CASH' | 'BANK' | 'CHIP_ADJUSTMENT';
+  method: 'CASH' | 'BANK' | 'CHIP_ADJUSTMENT' | 'AUTO';
+  transactionType?: 'AUTO' | 'MANUAL';
   remark: string;
   settledByUsername: string;
   syncIntermediateAncestors?: boolean;
 }): { ok: true; record: SettlementRecord; isBookPlus: boolean } | { ok: false; error: string } {
-  const { target, amount, method, remark, settledByUsername, syncIntermediateAncestors = true } = params;
+  const {
+    target,
+    amount,
+    method,
+    transactionType = method === 'AUTO' ? 'AUTO' : 'MANUAL',
+    remark,
+    settledByUsername,
+    syncIntermediateAncestors = true,
+  } = params;
   const curBal = Math.round(target.settlementBalance * 100) / 100;
   if (Math.abs(curBal) < 0.01) {
     return {
@@ -1671,6 +1680,7 @@ function executeAccountSettlement(params: {
     amount,
     direction: isBookPlus ? 'RECEIVABLE_CLEARED' : 'PAYABLE_CLEARED',
     reportSign: isBookPlus ? 'MINUS' : 'PLUS',
+    transactionType,
     method,
     remark,
     settledBy: settledByUsername,
@@ -1685,7 +1695,9 @@ function executeAccountSettlement(params: {
     credit: isBookPlus ? amount : 0,
     debit: isBookPlus ? 0 : amount,
     balanceAfter: target.chips,
-    remark: `${method} Settlement (${isBookPlus ? 'Book + -> Points Added, Report: -' : 'Book - -> Points Cut, Report: +'}${amount.toLocaleString()}): ${remark}`,
+    remark: `${
+      transactionType === 'AUTO' ? 'AUTO (Auto-Generated Transaction)' : method
+    } Settlement (${isBookPlus ? 'Book + -> Points Added, Report: -' : 'Book - -> Points Cut, Report: +'}${amount.toLocaleString()}): ${remark}`,
     counterparty: settledByUsername,
     createdAt: now,
   });
@@ -1727,11 +1739,12 @@ function runWeeklyAutoSettlement(
     const outcome = executeAccountSettlement({
       target: acc,
       amount,
-      method: 'CHIP_ADJUSTMENT',
+      method: 'AUTO',
+      transactionType: 'AUTO',
       remark:
         curBal >= 0
-          ? `Monday Auto Settlement (${effectiveDate}): Book + points added`
-          : `Monday Auto Settlement (${effectiveDate}): Book - points cut`,
+          ? `Auto-Generated Settlement (${effectiveDate}): Book + points added`
+          : `Auto-Generated Settlement (${effectiveDate}): Book - points cut`,
       settledByUsername: triggeredBy,
       syncIntermediateAncestors: true,
     });
@@ -6024,7 +6037,7 @@ async function startServer(): Promise<void> {
       res.status(403).json({ error: 'Only Main Admin (SDM) can run weekly auto-settlement.' });
       return;
     }
-    const summary = runWeeklyAutoSettlement(caller.username);
+    const summary = runWeeklyAutoSettlement(`AUTO (${caller.username})`);
     res.json({ ok: true, summary });
   });
 
