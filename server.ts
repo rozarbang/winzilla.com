@@ -7958,7 +7958,7 @@ async function startServer(): Promise<void> {
         });
       }
 
-      if (netDelta !== 0) {
+      if (netDelta !== 0 || betAmount > 0 || winAmount > 0) {
         db.ledger.unshift({
           id: `led-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
           accountId: acc.id,
@@ -7967,7 +7967,7 @@ async function startServer(): Promise<void> {
           credit: netDelta > 0 ? netDelta : 0,
           debit: netDelta < 0 ? Math.abs(netDelta) : 0,
           balanceAfter: nextChips,
-          remark: `${displayProvider} · ${displayGameName} · Round ${gameRound.slice(0, 12)} (${serialNumber})`,
+          remark: `${displayProvider} · ${displayGameName} · Bet ${Math.max(0, Math.round(betAmount * 100) / 100)} / Win ${Math.max(0, Math.round(winAmount * 100) / 100)} · Round ${gameRound.slice(0, 12)} (${serialNumber})`,
           counterparty: displayProvider,
           createdAt: nowIso,
         });
@@ -8745,7 +8745,7 @@ async function startServer(): Promise<void> {
         });
       }
 
-      if (netDelta !== 0) {
+      if (netDelta !== 0 || roundRec.betAmount > 0 || roundRec.winAmount > 0) {
         db.ledger.unshift({
           id: `led-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
           accountId: acc.id,
@@ -8754,7 +8754,7 @@ async function startServer(): Promise<void> {
           credit: netDelta > 0 ? netDelta : 0,
           debit: netDelta < 0 ? Math.abs(netDelta) : 0,
           balanceAfter: acc.chips,
-          remark: `${roundRec.provider || 'BETNEX'} · ${roundRec.game_name || gameUid} · Round ${gameRound.slice(0, 10)} (${serialNumber})`,
+          remark: `${roundRec.provider || 'BETNEX'} · ${roundRec.game_name || gameUid} · Bet ${Math.max(0, Math.round(roundRec.betAmount * 100) / 100)} / Win ${Math.max(0, Math.round(roundRec.winAmount * 100) / 100)} · Round ${gameRound.slice(0, 10)} (${serialNumber})`,
           counterparty: 'BETNEX',
           createdAt: nowIso,
         });

@@ -675,6 +675,50 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
   >(null);
   const [statementFilter, setStatementFilter] = useState<'ALL' | 'DEPOSIT' | 'WITHDRAW' | 'BET'>('ALL');
   const [betHistoryFilter, setBetHistoryFilter] = useState<'ALL' | 'MATCHED' | 'SETTLED_WON' | 'SETTLED_LOST' | 'VOID'>('ALL');
+
+  const classifyStatementEntry = (entry: LedgerEntry): 'DEPOSIT' | 'WITHDRAW' | 'BET' | 'OTHER' => {
+    const t = String(entry.type || '').toUpperCase();
+    if (t.includes('DEPOSIT')) return 'DEPOSIT';
+    if (t.includes('WITHDRAW')) return 'WITHDRAW';
+    if (t.includes('BET') || t.includes('CASINO') || t.includes('COMMISSION') || t.includes('GAME')) return 'BET';
+    return 'OTHER';
+  };
+
+  const statementCounts = useMemo(() => {
+    let deposit = 0;
+    let withdraw = 0;
+    let bet = 0;
+    for (const entry of clientLedger) {
+      const cat = classifyStatementEntry(entry);
+      if (cat === 'DEPOSIT') deposit += 1;
+      else if (cat === 'WITHDRAW') withdraw += 1;
+      else if (cat === 'BET') bet += 1;
+    }
+    return { ALL: clientLedger.length, DEPOSIT: deposit, WITHDRAW: withdraw, BET: bet };
+  }, [clientLedger]);
+
+  const filteredStatementEntries = useMemo(() => {
+    if (statementFilter === 'ALL') return clientLedger;
+    return clientLedger.filter((entry) => classifyStatementEntry(entry) === statementFilter);
+  }, [clientLedger, statementFilter]);
+
+  const statementTotals = useMemo(() => {
+    let deposit = 0;
+    let withdraw = 0;
+    let betNet = 0;
+    for (const entry of clientLedger) {
+      const cat = classifyStatementEntry(entry);
+      const net = (entry.credit || 0) - (entry.debit || 0);
+      if (cat === 'DEPOSIT') deposit += entry.credit || 0;
+      else if (cat === 'WITHDRAW') withdraw += entry.debit || 0;
+      else if (cat === 'BET') betNet += net;
+    }
+    return {
+      deposit: Math.round(deposit * 100) / 100,
+      withdraw: Math.round(withdraw * 100) / 100,
+      betNet: Math.round(betNet * 100) / 100,
+    };
+  }, [clientLedger]);
   const [buttonValuesDraft, setButtonValuesDraft] = useState<number[]>(DEFAULT_BUTTON_VALUES);
   const [buttonValuesSaving, setButtonValuesSaving] = useState(false);
   const [buttonValuesMsg, setButtonValuesMsg] = useState<{ ok: boolean; text: string } | null>(null);
@@ -1638,6 +1682,9 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                         onClick={() => {
                           setProfileMenuOpen(false);
                           setClientToolModal('statement');
+                          if (clientAccount) {
+                            void onRefreshClientData();
+                          }
                         }}
                         className="w-full px-4 py-2 text-left hover:bg-slate-100 flex items-center gap-2.5"
                       >
@@ -2422,15 +2469,34 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                   </div>
 
                   {/* Account Statement */}
-                  <div>
-                    <h3 className="text-sm font-bold text-[#f5cc2e] uppercase tracking-wider mb-2">
-                      Account Statement
-                    </h3>
+                  <div className="space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h3 className="text-sm font-bold text-[#f5cc2e] uppercase tracking-wider">
+                        Account Statement
+                      </h3>
+                      <div className="flex flex-wrap gap-1.5 text-[11px]">
+                        {(['ALL', 'DEPOSIT', 'WITHDRAW', 'BET'] as const).map((f) => (
+                          <button
+                            key={f}
+                            type="button"
+                            onClick={() => setStatementFilter(f)}
+                            className={`px-2.5 py-1 rounded font-bold ${
+                              statementFilter === f
+                                ? 'bg-[#f5cc2e] text-[#14120a]'
+                                : 'bg-white/10 text-white hover:bg-white/15'
+                            }`}
+                          >
+                            {f} ({statementCounts[f]})
+                          </button>
+                        ))}
+                      </div>
+                    </div>
                     <div className="overflow-x-auto rounded-lg border border-white/10">
                       <table className="w-full text-left text-xs">
                         <thead className="bg-[#161309] text-[#d6cfb4]">
                           <tr>
                             <th className="px-3 py-2.5">Date</th>
+                            <th className="px-3 py-2.5">Type</th>
                             <th className="px-3 py-2.5">Remark</th>
                             <th className="px-3 py-2.5 text-right">Credit</th>
                             <th className="px-3 py-2.5 text-right">Debit</th>
@@ -2438,23 +2504,52 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-white/10 tabular-nums">
-                          {clientLedger.map((row) => (
-                            <tr key={row.id} className="hover:bg-white/5">
-                              <td className="px-3 py-2 text-[#b9b092]">
-                                {new Date(row.createdAt).toLocaleString()}
-                              </td>
-                              <td className="px-3 py-2 text-white">{row.remark}</td>
-                              <td className="px-3 py-2 text-right font-mono text-emerald-400">
-                                {row.credit > 0 ? `+${row.credit.toLocaleString()}` : '-'}
-                              </td>
-                              <td className="px-3 py-2 text-right font-mono text-rose-400">
-                                {row.debit > 0 ? `-${row.debit.toLocaleString()}` : '-'}
-                              </td>
-                              <td className="px-3 py-2 text-right font-mono font-bold text-[#f5cc2e]">
-                                {row.balanceAfter.toLocaleString()}
+                          {filteredStatementEntries.map((row) => {
+                            const cat = classifyStatementEntry(row);
+                            const badgeCls =
+                              cat === 'DEPOSIT'
+                                ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30'
+                                : cat === 'WITHDRAW'
+                                ? 'bg-rose-500/20 text-rose-300 border-rose-500/30'
+                                : cat === 'BET'
+                                ? 'bg-amber-500/20 text-[#f5cc2e] border-amber-500/30'
+                                : 'bg-sky-500/20 text-sky-300 border-sky-500/30';
+                            return (
+                              <tr key={row.id} className="hover:bg-white/5">
+                                <td className="px-3 py-2 text-[#b9b092] whitespace-nowrap">
+                                  {new Date(row.createdAt).toLocaleString()}
+                                </td>
+                                <td className="px-3 py-2 whitespace-nowrap">
+                                  <span className={`px-2 py-0.5 rounded border text-[10px] font-bold ${badgeCls}`}>
+                                    {row.type}
+                                  </span>
+                                </td>
+                                <td className="px-3 py-2 text-white">{row.remark}</td>
+                                <td className="px-3 py-2 text-right font-mono text-emerald-400">
+                                  {row.credit > 0 ? `+${row.credit.toLocaleString()}` : '-'}
+                                </td>
+                                <td className="px-3 py-2 text-right font-mono text-rose-400">
+                                  {row.debit > 0 ? `-${row.debit.toLocaleString()}` : '-'}
+                                </td>
+                                <td className="px-3 py-2 text-right font-mono font-bold text-[#f5cc2e]">
+                                  {row.balanceAfter.toLocaleString()}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                          {filteredStatementEntries.length === 0 && (
+                            <tr>
+                              <td colSpan={6} className="px-3 py-6 text-center text-[#b9b092]">
+                                {statementFilter === 'DEPOSIT'
+                                  ? 'No deposit (points added) entries recorded yet.'
+                                  : statementFilter === 'WITHDRAW'
+                                  ? 'No withdraw entries recorded yet.'
+                                  : statementFilter === 'BET'
+                                  ? 'No game or bet report entries recorded yet.'
+                                  : 'No statement entries recorded yet.'}
                               </td>
                             </tr>
-                          ))}
+                          )}
                         </tbody>
                       </table>
                     </div>
@@ -5925,13 +6020,30 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                               : 'bg-white/10 text-white hover:bg-white/15'
                           }`}
                         >
-                          {f}
+                          {f} ({statementCounts[f]})
                         </button>
                       ))}
                     </div>
-                    <span className="text-[#c7bfa2] tabular-nums">
-                      Balance: <strong className="text-white">{clientAccount ? clientAccount.chips.toLocaleString() : '0'}</strong>
-                    </span>
+                    <div className="flex flex-wrap items-center gap-3 tabular-nums">
+                      {statementFilter === 'DEPOSIT' && (
+                        <span className="text-emerald-300 font-bold">
+                          Total Deposit: +{statementTotals.deposit.toLocaleString()}
+                        </span>
+                      )}
+                      {statementFilter === 'WITHDRAW' && (
+                        <span className="text-rose-300 font-bold">
+                          Total Withdraw: -{statementTotals.withdraw.toLocaleString()}
+                        </span>
+                      )}
+                      {statementFilter === 'BET' && (
+                        <span className={`font-bold ${statementTotals.betNet >= 0 ? 'text-emerald-300' : 'text-rose-300'}`}>
+                          Game P/L: {statementTotals.betNet >= 0 ? `+${statementTotals.betNet.toLocaleString()}` : statementTotals.betNet.toLocaleString()}
+                        </span>
+                      )}
+                      <span className="text-[#c7bfa2]">
+                        Balance: <strong className="text-white">{clientAccount ? clientAccount.chips.toLocaleString() : '0'}</strong>
+                      </span>
+                    </div>
                   </div>
                   <div className="overflow-x-auto rounded-lg border border-white/10">
                     <table className="w-full text-left">
@@ -5945,35 +6057,53 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-white/10 tabular-nums">
-                        {clientLedger
-                          .filter((entry) => {
-                            if (statementFilter === 'ALL') return true;
-                            if (statementFilter === 'DEPOSIT') return entry.type.includes('DEPOSIT') || entry.credit > 0;
-                            if (statementFilter === 'WITHDRAW') return entry.type.includes('WITHDRAW') || entry.debit > 0;
-                            return entry.type.includes('BET') || entry.type.includes('COMMISSION');
-                          })
-                          .map((entry) => {
-                            const netAmount = (entry.credit || 0) - (entry.debit || 0);
-                            return (
-                              <tr key={entry.id} className="hover:bg-white/5">
-                                <td className="px-3 py-2 text-[#b9b092] whitespace-nowrap">
-                                  {new Date(entry.createdAt).toLocaleString()}
-                                </td>
-                                <td className="px-3 py-2 font-bold text-[#f5cc2e] whitespace-nowrap">{entry.type}</td>
-                                <td className="px-3 py-2 text-white">{entry.remark}</td>
-                                <td className={`px-3 py-2 text-right font-mono font-bold ${netAmount >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
-                                  {netAmount >= 0 ? `+${netAmount.toLocaleString()}` : netAmount.toLocaleString()}
-                                </td>
-                                <td className="px-3 py-2 text-right font-mono text-white">
-                                  {entry.balanceAfter.toLocaleString()}
-                                </td>
-                              </tr>
-                            );
-                          })}
-                        {clientLedger.length === 0 && (
+                        {filteredStatementEntries.map((entry) => {
+                          const cat = classifyStatementEntry(entry);
+                          const netAmount = (entry.credit || 0) - (entry.debit || 0);
+                          const badgeCls =
+                            cat === 'DEPOSIT'
+                              ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30'
+                              : cat === 'WITHDRAW'
+                              ? 'bg-rose-500/20 text-rose-300 border-rose-500/30'
+                              : cat === 'BET'
+                              ? 'bg-amber-500/20 text-[#f5cc2e] border-amber-500/30'
+                              : 'bg-sky-500/20 text-sky-300 border-sky-500/30';
+                          const amountCls =
+                            netAmount > 0
+                              ? 'text-emerald-400'
+                              : netAmount < 0
+                              ? 'text-rose-400'
+                              : 'text-[#d6cfb4]';
+                          return (
+                            <tr key={entry.id} className="hover:bg-white/5">
+                              <td className="px-3 py-2 text-[#b9b092] whitespace-nowrap">
+                                {new Date(entry.createdAt).toLocaleString()}
+                              </td>
+                              <td className="px-3 py-2 whitespace-nowrap">
+                                <span className={`px-2 py-0.5 rounded border text-[10px] font-bold ${badgeCls}`}>
+                                  {entry.type}
+                                </span>
+                              </td>
+                              <td className="px-3 py-2 text-white">{entry.remark}</td>
+                              <td className={`px-3 py-2 text-right font-mono font-bold ${amountCls}`}>
+                                {netAmount > 0 ? `+${netAmount.toLocaleString()}` : netAmount.toLocaleString()}
+                              </td>
+                              <td className="px-3 py-2 text-right font-mono text-white">
+                                {entry.balanceAfter.toLocaleString()}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                        {filteredStatementEntries.length === 0 && (
                           <tr>
                             <td colSpan={5} className="px-3 py-6 text-center text-[#b9b092]">
-                              No statement entries recorded yet.
+                              {statementFilter === 'DEPOSIT'
+                                ? 'No deposit (points added) entries recorded yet.'
+                                : statementFilter === 'WITHDRAW'
+                                ? 'No withdraw entries recorded yet.'
+                                : statementFilter === 'BET'
+                                ? 'No game or bet report entries recorded yet.'
+                                : 'No statement entries recorded yet.'}
                             </td>
                           </tr>
                         )}
