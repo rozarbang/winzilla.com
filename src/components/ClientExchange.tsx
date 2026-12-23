@@ -358,11 +358,15 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
           data: {
             configured?: boolean;
             providers?: BetnexProviderItem[];
+            error?: string;
           } | null
         ) => {
           if (!active || !data) return;
           setBetnexConfigured(Boolean(data.configured));
           setBetnexProviders(Array.isArray(data.providers) ? data.providers : []);
+          if (data.error && (!Array.isArray(data.providers) || data.providers.length === 0)) {
+            setBetnexLaunchError(data.error);
+          }
         }
       )
       .catch(() => {});
@@ -3400,7 +3404,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
 
                   {!betnexConfigured ? (
                     <div className="rounded-xl bg-[#14120a] border border-white/10 p-6 text-center text-xs text-[#c7bfa2]">
-                      Live games are not connected yet. Set <span className="font-mono text-[#f5cc2e]">NEXX_TOKEN</span> and <span className="font-mono text-[#f5cc2e]">NEXX_SECRET</span> in server variables to load all providers and games.
+                      Live casino games are currently being connected. Please check back shortly.
                     </div>
                   ) : betnexGamesLoading ? (
                     <div className="rounded-xl bg-[#14120a] border border-white/10 p-8 text-center text-xs text-[#c7bfa2]">

@@ -7134,17 +7134,35 @@ async function startServer(): Promise<void> {
     { name: string; provider: string; brandId: number; category: string; logo: string }
   >();
 
+  const stripEnvQuotes = (v: unknown): string => {
+    const s = String(v ?? '').trim();
+    if (s.length >= 2 && ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'")))) {
+      return s.slice(1, -1).trim();
+    }
+    return s;
+  };
+
   const getNexxConfig = () => {
-    const rawBaseEnv = String(process.env.NEXX_BASE_URL || '').trim();
-    const rawFallbackBase = String(process.env.GAME_API_BASE_URL || '').trim();
-    const rawBase = (rawBaseEnv || rawFallbackBase || DEFAULT_NEXX_BASE_URL).replace(/\/+$/, '');
+    const rawBaseEnv = stripEnvQuotes(process.env.NEXX_BASE_URL);
+    const rawFallbackBase =
+      stripEnvQuotes(process.env.GAME_API_BASE_URL) || stripEnvQuotes(process.env.APILX_BASE_URL);
+    // Avoid using legacy APILX base URLs unless explicitly Nexx or GAME_API_BASE_URL
+    const candidateBase = (
+      rawBaseEnv ||
+      stripEnvQuotes(process.env.GAME_API_BASE_URL) ||
+      DEFAULT_NEXX_BASE_URL
+    ).replace(/\/+$/, '');
     let baseUrl = '';
     let baseUrlHost = '';
-    if (rawBase) {
+    if (candidateBase) {
       try {
-        const parsed = new URL(rawBase);
+        const parsed = new URL(candidateBase);
         if (parsed.protocol === 'https:') {
-          baseUrl = parsed.toString().replace(/\/+$/, '');
+          let normalized = parsed.toString().replace(/\/+$/, '');
+          if (parsed.hostname.toLowerCase().includes('nexx.games') && !normalized.endsWith('/api/v1')) {
+            normalized = `${normalized}/api/v1`;
+          }
+          baseUrl = normalized;
           baseUrlHost = parsed.hostname;
         }
       } catch {
@@ -7153,37 +7171,36 @@ async function startServer(): Promise<void> {
       }
     }
 
-    const rawTokenEnv = String(process.env.NEXX_TOKEN || '').trim();
-    const rawFallbackToken = String(process.env.GAME_API_TOKEN || '').trim();
+    const rawTokenEnv = stripEnvQuotes(process.env.NEXX_TOKEN);
+    const rawFallbackToken =
+      stripEnvQuotes(process.env.GAME_API_TOKEN) || stripEnvQuotes(process.env.APILX_API_TOKEN);
     const token = rawTokenEnv || rawFallbackToken;
 
-    const rawSecretEnv = String(process.env.NEXX_SECRET || '').trim();
-    const rawFallbackSecret = String(process.env.GAME_API_SECRET_KEY || '').trim();
+    const rawSecretEnv = stripEnvQuotes(process.env.NEXX_SECRET);
+    const rawFallbackSecret =
+      stripEnvQuotes(process.env.GAME_API_SECRET_KEY) || stripEnvQuotes(process.env.APILX_SECRET_KEY);
     const secret = rawSecretEnv || rawFallbackSecret;
 
     const secretLengthValid = Boolean(secret && Buffer.from(secret, 'utf8').length === 32);
     const currency =
-      String(process.env.NEXX_CURRENCY || 'INR')
-        .trim()
+      stripEnvQuotes(process.env.NEXX_CURRENCY || 'INR')
         .toUpperCase()
         .replace(/[^A-Z]/g, '')
         .slice(0, 6) || 'INR';
     const language =
-      String(process.env.NEXX_LANGUAGE || 'en')
-        .trim()
+      stripEnvQuotes(process.env.NEXX_LANGUAGE || 'en')
         .toLowerCase()
         .replace(/[^a-z-]/g, '')
         .slice(0, 8) || 'en';
-    const userPrefix = String(process.env.NEXX_USER_PREFIX ?? 'wz')
-      .trim()
+    const userPrefix = stripEnvQuotes(process.env.NEXX_USER_PREFIX ?? 'wz')
       .toLowerCase()
       .replace(/[^a-z0-9]/g, '')
       .slice(0, 8);
     const callbackEncryptedOnly =
-      String(process.env.NEXX_CALLBACK_ENCRYPTED || '').trim().toLowerCase() === 'true';
+      stripEnvQuotes(process.env.NEXX_CALLBACK_ENCRYPTED).toLowerCase() === 'true';
 
     let callbackUrlOverride = '';
-    const rawCb = String(process.env.NEXX_CALLBACK_URL || '').trim();
+    const rawCb = stripEnvQuotes(process.env.NEXX_CALLBACK_URL);
     if (rawCb) {
       try {
         const parsed = new URL(rawCb);
@@ -7194,7 +7211,7 @@ async function startServer(): Promise<void> {
     }
 
     let returnUrlOverride = '';
-    const rawRet = String(process.env.NEXX_RETURN_URL || '').trim();
+    const rawRet = stripEnvQuotes(process.env.NEXX_RETURN_URL);
     if (rawRet) {
       try {
         const parsed = new URL(rawRet);
@@ -7221,6 +7238,8 @@ async function startServer(): Promise<void> {
       hasBaseUrl: Boolean(baseUrl),
       hasToken: Boolean(token),
       hasSecret: Boolean(secret),
+      // Catalog endpoints (/providers, /games, /whoami, /ggr-balance) require only token + baseUrl
+      catalogConfigured: Boolean(baseUrl && token),
       configured: Boolean(baseUrl && token && secret && secretLengthValid),
       usedFallback: {
         baseUrl: !rawBaseEnv && Boolean(rawFallbackBase),
@@ -8029,7 +8048,7 @@ async function startServer(): Promise<void> {
   // Explicit Client Nexx Catalog & Launch Routes
   app.get('/api/client/nexx/providers', async (_req, res) => {
     const cfg = getNexxConfig();
-    if (!cfg.configured) {
+    if (!cfg.catalogConfigured) {
       res.json({ configured: false, source: 'nexx', providers: [] });
       return;
     }
@@ -8045,6 +8064,7 @@ async function startServer(): Promise<void> {
     }));
     res.json({
       configured: true,
+      launchReady: cfg.configured,
       source: 'nexx',
       providers,
       ...(result.error ? { error: result.error } : {}),
@@ -8053,7 +8073,7 @@ async function startServer(): Promise<void> {
 
   app.get('/api/client/nexx/games', async (req, res) => {
     const cfg = getNexxConfig();
-    if (!cfg.configured) {
+    if (!cfg.catalogConfigured) {
       res.json({ configured: false, source: 'nexx', total: 0, categories: [], games: [] });
       return;
     }
@@ -8130,10 +8150,10 @@ async function startServer(): Promise<void> {
     });
   });
 
-  // Public/Client Live Casino Lobby Catalog (serves Ashtrinox/Nexx when configured, else BETNEX)
+  // Public/Client Live Casino Lobby Catalog (serves Ashtrinox/Nexx when token is configured, else BETNEX)
   app.get('/api/client/betnex/providers', async (_req, res) => {
     const nexxCfg = getNexxConfig();
-    if (nexxCfg.configured) {
+    if (nexxCfg.catalogConfigured) {
       const result = await fetchNexxProviders(false);
       const providers: BetnexProviderItem[] = result.providers.map((p) => ({
         code: String(p.brand_id),
@@ -8146,6 +8166,7 @@ async function startServer(): Promise<void> {
       }));
       res.json({
         configured: true,
+        launchReady: nexxCfg.configured,
         source: 'nexx',
         mode: 'production',
         providers,
@@ -8170,7 +8191,7 @@ async function startServer(): Promise<void> {
 
   app.get('/api/client/betnex/games', async (req, res) => {
     const nexxCfg = getNexxConfig();
-    if (nexxCfg.configured) {
+    if (nexxCfg.catalogConfigured) {
       const providerRaw = String(req.query.provider || 'ALL').trim();
       const categoryFilter = String(req.query.category || 'ALL').trim();
       const search = String(req.query.search || '').trim().toLowerCase();
