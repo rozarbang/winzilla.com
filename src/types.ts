@@ -194,6 +194,7 @@ export interface SettlementRecord {
   direction: 'RECEIVABLE_CLEARED' | 'PAYABLE_CLEARED';
   reportSign?: 'PLUS' | 'MINUS';
   transactionType?: 'AUTO' | 'MANUAL';
+  serialNumber?: string;
   method: 'CASH' | 'BANK' | 'CHIP_ADJUSTMENT' | 'AUTO';
   remark: string;
   settledBy: string;

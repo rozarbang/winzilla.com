@@ -1672,6 +1672,13 @@ function executeAccountSettlement(params: {
   }
 
   const now = new Date().toISOString();
+  const serialChars = 'abcdefghijklmnopqrstuvwxyz0123456789';
+  const rawBytes = crypto.randomBytes(14);
+  let serialBody = '';
+  for (let i = 0; i < rawBytes.length; i += 1) {
+    serialBody += serialChars[rawBytes[i] % serialChars.length];
+  }
+  const serialNumber = `${transactionType === 'AUTO' ? 'auto' : 'txn'}/${serialBody}`;
   const record: SettlementRecord = {
     id: `set-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
     accountId: target.id,
@@ -1681,6 +1688,7 @@ function executeAccountSettlement(params: {
     direction: isBookPlus ? 'RECEIVABLE_CLEARED' : 'PAYABLE_CLEARED',
     reportSign: isBookPlus ? 'MINUS' : 'PLUS',
     transactionType,
+    serialNumber,
     method,
     remark,
     settledBy: settledByUsername,
@@ -1696,7 +1704,7 @@ function executeAccountSettlement(params: {
     debit: isBookPlus ? 0 : amount,
     balanceAfter: target.chips,
     remark: `${
-      transactionType === 'AUTO' ? 'AUTO (Auto-Generated Transaction)' : method
+      transactionType === 'AUTO' ? `auto monday settling (${serialNumber})` : `${method} (${serialNumber})`
     } Settlement (${isBookPlus ? 'Book + -> Points Added, Report: -' : 'Book - -> Points Cut, Report: +'}${amount.toLocaleString()}): ${remark}`,
     counterparty: settledByUsername,
     createdAt: now,

@@ -410,10 +410,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   // History Modal for Settlement row
   const [historyModalUser, setHistoryModalUser] = useState<AccountPublic | null>(null);
 
-  // Settlement Report Filters (Date Range & Auto/Manual Type)
+  // Settlement Report Date Range Filter
   const [settlementDateFrom, setSettlementDateFrom] = useState('');
   const [settlementDateTo, setSettlementDateTo] = useState('');
-  const [settlementTypeFilter, setSettlementTypeFilter] = useState<'ALL' | 'AUTO' | 'MANUAL'>('ALL');
 
   // Edit News Modal
   const [editNewsOpen, setEditNewsOpen] = useState(false);
@@ -7696,7 +7695,28 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             s.method === 'AUTO' ||
             String(s.settledBy || '').toUpperCase().includes('AUTO') ||
             String(s.remark || '').toLowerCase().includes('auto settlement') ||
-            String(s.remark || '').toLowerCase().includes('auto-generated');
+            String(s.remark || '').toLowerCase().includes('auto-generated') ||
+            String(s.remark || '').toLowerCase().includes('auto monday');
+
+          const getDeterministicSerial = (s: SettlementRecord, isAuto: boolean) => {
+            if (s.serialNumber) return s.serialNumber;
+            const chars = 'abcdefghijklmnopqrstuvwxyz0123456789';
+            const seed = `${s.id}|${s.username}|${s.createdAt}`;
+            let h1 = 2166136261;
+            let h2 = 3735928559;
+            for (let i = 0; i < seed.length; i += 1) {
+              const ch = seed.charCodeAt(i);
+              h1 = Math.imul(h1 ^ ch, 16777619) >>> 0;
+              h2 = Math.imul(h2 ^ (ch + i), 2246822507) >>> 0;
+            }
+            let out = '';
+            for (let i = 0; i < 14; i += 1) {
+              h1 = Math.imul(h1 ^ (h1 >>> 13), 1274126177) >>> 0;
+              h2 = Math.imul(h2 ^ (h2 >>> 11), 2654435761) >>> 0;
+              out += chars[((h1 ^ h2) + i) % chars.length];
+            }
+            return `${isAuto ? 'auto' : 'txn'}/${out}`;
+          };
 
           const toLocalDateKey = (iso: string) => {
             const d = new Date(iso);
@@ -7707,50 +7727,14 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             return `${yyyy}-${mm}-${dd}`;
           };
 
-          const setPresetDateRange = (preset: 'ALL' | 'TODAY' | '7D' | 'MONTH') => {
-            if (preset === 'ALL') {
-              setSettlementDateFrom('');
-              setSettlementDateTo('');
-              return;
-            }
-            const now = new Date();
-            const endKey = toLocalDateKey(now.toISOString());
-            if (preset === 'TODAY') {
-              setSettlementDateFrom(endKey);
-              setSettlementDateTo(endKey);
-            } else if (preset === '7D') {
-              const start = new Date(now);
-              start.setDate(start.getDate() - 6);
-              setSettlementDateFrom(toLocalDateKey(start.toISOString()));
-              setSettlementDateTo(endKey);
-            } else {
-              const start = new Date(now.getFullYear(), now.getMonth(), 1);
-              setSettlementDateFrom(toLocalDateKey(start.toISOString()));
-              setSettlementDateTo(endKey);
-            }
-          };
-
           const filteredSettlements = settlements.filter((s) => {
-            const isAuto = isAutoRecord(s);
-            if (settlementTypeFilter === 'AUTO' && !isAuto) return false;
-            if (settlementTypeFilter === 'MANUAL' && isAuto) return false;
             const dKey = toLocalDateKey(s.createdAt);
             if (settlementDateFrom && dKey && dKey < settlementDateFrom) return false;
             if (settlementDateTo && dKey && dKey > settlementDateTo) return false;
             return true;
           });
 
-          let totalPlus = 0;
-          let totalMinus = 0;
-          for (const s of filteredSettlements) {
-            const isMinus = s.reportSign ? s.reportSign === 'MINUS' : s.direction === 'RECEIVABLE_CLEARED';
-            if (isMinus) totalMinus += s.amount;
-            else totalPlus += s.amount;
-          }
-          totalPlus = Math.round(totalPlus * 100) / 100;
-          totalMinus = Math.round(totalMinus * 100) / 100;
-          const netReport = Math.round((totalPlus - totalMinus) * 100) / 100;
-          const hasFilter = Boolean(settlementDateFrom || settlementDateTo || settlementTypeFilter !== 'ALL');
+          const hasDateFilter = Boolean(settlementDateFrom || settlementDateTo);
 
           return (
             <section className="rounded-lg bg-white border border-slate-200 p-5 space-y-4">
@@ -7758,12 +7742,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                 <div>
                   <h2 className="font-display font-bold text-lg text-slate-900">Settlement Report</h2>
                   <p className="text-xs text-slate-500">
-                    Admin &amp; Monday Auto Settlements appear here for both SDM and each settled Master separately.{' '}
-                    Auto-generated entries are marked <strong className="text-indigo-700">AUTO</strong> in both Type / Transaction and Method.{' '}
-                    <strong className="text-[#008000]">Book (+)</strong> adds points &amp; logs{' '}
-                    <strong className="text-rose-600">-amount</strong>;{' '}
-                    <strong className="text-[#cc0000]">Book (-)</strong> cuts points &amp; logs{' '}
-                    <strong className="text-emerald-700">+amount</strong>.
+                    Select a date range to view settlement transactions. Each user receives a unique auto-generated transaction serial number.
                   </p>
                 </div>
                 {!isAdminRoot && (
@@ -7783,7 +7762,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                 )}
               </div>
 
-              {/* Date Range & Transaction Type Filter Bar */}
+              {/* Date Range Selector Only */}
               <div className="rounded-lg bg-slate-50 border border-slate-200 p-3 flex flex-wrap items-end gap-3 text-xs">
                 <div>
                   <label className="block text-[11px] font-bold text-slate-600 mb-1">From Date</label>
@@ -7803,74 +7782,18 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                     className="px-2.5 py-1.5 rounded border border-slate-300 bg-white text-slate-900 font-medium focus:outline-none focus:ring-2 focus:ring-[#4d82e3]"
                   />
                 </div>
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-600 mb-1">Transaction / Method</label>
-                  <select
-                    value={settlementTypeFilter}
-                    onChange={(e) => setSettlementTypeFilter(e.target.value as 'ALL' | 'AUTO' | 'MANUAL')}
-                    className="px-2.5 py-1.5 rounded border border-slate-300 bg-white text-slate-900 font-medium focus:outline-none focus:ring-2 focus:ring-[#4d82e3]"
-                  >
-                    <option value="ALL">All (Auto + Manual)</option>
-                    <option value="AUTO">AUTO (Auto-Generated)</option>
-                    <option value="MANUAL">Manual (Admin)</option>
-                  </select>
-                </div>
-                <div className="flex flex-wrap items-center gap-1.5 pb-0.5">
+                {hasDateFilter && (
                   <button
                     type="button"
-                    onClick={() => setPresetDateRange('TODAY')}
-                    className="px-2.5 py-1.5 rounded border border-slate-300 bg-white hover:bg-slate-100 text-slate-800 font-semibold"
+                    onClick={() => {
+                      setSettlementDateFrom('');
+                      setSettlementDateTo('');
+                    }}
+                    className="px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-white font-semibold"
                   >
-                    Today
+                    Clear
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => setPresetDateRange('7D')}
-                    className="px-2.5 py-1.5 rounded border border-slate-300 bg-white hover:bg-slate-100 text-slate-800 font-semibold"
-                  >
-                    Last 7 Days
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setPresetDateRange('MONTH')}
-                    className="px-2.5 py-1.5 rounded border border-slate-300 bg-white hover:bg-slate-100 text-slate-800 font-semibold"
-                  >
-                    This Month
-                  </button>
-                  {hasFilter && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSettlementDateFrom('');
-                        setSettlementDateTo('');
-                        setSettlementTypeFilter('ALL');
-                      }}
-                      className="px-2.5 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-white font-semibold"
-                    >
-                      Clear
-                    </button>
-                  )}
-                </div>
-                <div className="ml-auto flex flex-wrap items-center gap-2 tabular-nums">
-                  <span className="px-2 py-1 rounded bg-white border border-slate-200 font-semibold text-slate-700">
-                    Entries: {filteredSettlements.length}
-                  </span>
-                  <span className="px-2 py-1 rounded bg-emerald-50 border border-emerald-200 font-mono font-bold text-emerald-700">
-                    +: +{totalPlus.toLocaleString('en-IN')}
-                  </span>
-                  <span className="px-2 py-1 rounded bg-rose-50 border border-rose-200 font-mono font-bold text-rose-700">
-                    -: -{totalMinus.toLocaleString('en-IN')}
-                  </span>
-                  <span
-                    className={`px-2 py-1 rounded border font-mono font-bold ${
-                      netReport >= 0
-                        ? 'bg-emerald-100 border-emerald-300 text-emerald-800'
-                        : 'bg-rose-100 border-rose-300 text-rose-800'
-                    }`}
-                  >
-                    Net: {netReport >= 0 ? `+${netReport.toLocaleString('en-IN')}` : netReport.toLocaleString('en-IN')}
-                  </span>
-                </div>
+                )}
               </div>
 
               <div className="overflow-x-auto">
@@ -7891,8 +7814,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                     {filteredSettlements.length === 0 ? (
                       <tr>
                         <td colSpan={8} className="py-6 text-center text-slate-500">
-                          {hasFilter
-                            ? 'No settlements found for the selected date range / filter.'
+                          {hasDateFilter
+                            ? 'No settlements found for the selected date.'
                             : 'No settlements recorded yet.'}
                         </td>
                       </tr>
@@ -7900,6 +7823,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                       filteredSettlements.map((s) => {
                         const isMinus = s.reportSign ? s.reportSign === 'MINUS' : s.direction === 'RECEIVABLE_CLEARED';
                         const isAuto = isAutoRecord(s);
+                        const serialLabel = getDeterministicSerial(s, isAuto);
                         return (
                           <tr key={s.id} className="hover:bg-slate-50">
                             <td className="px-3 py-2.5 text-slate-500 whitespace-nowrap">
@@ -7907,32 +7831,25 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                             </td>
                             <td className="px-3 py-2.5 font-bold">{s.role}</td>
                             <td className="px-3 py-2.5 font-semibold text-slate-900">{s.username}</td>
-                            <td className="px-3 py-2.5">
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                {isAuto && (
-                                  <span className="px-2 py-0.5 rounded bg-indigo-100 text-indigo-800 border border-indigo-200 font-bold text-[10px] whitespace-nowrap">
-                                    AUTO · Auto-Generated
-                                  </span>
-                                )}
-                                <span
-                                  className={`px-2 py-0.5 rounded font-bold text-[11px] whitespace-nowrap ${
-                                    isMinus
-                                      ? 'bg-rose-100 text-rose-800'
-                                      : 'bg-emerald-100 text-emerald-800'
-                                  }`}
-                                >
-                                  {isMinus ? 'Green Settled (Minus Red)' : 'Red Settled (Plus Green)'}
-                                </span>
-                              </div>
+                            <td className="px-3 py-2.5 whitespace-nowrap">
+                              <span
+                                className={`px-2 py-0.5 rounded font-mono font-semibold text-[11px] border ${
+                                  isAuto
+                                    ? 'bg-indigo-50 text-indigo-800 border-indigo-200'
+                                    : 'bg-slate-100 text-slate-800 border-slate-200'
+                                }`}
+                              >
+                                {serialLabel}
+                              </span>
                             </td>
                             <td className="px-3 py-2.5 whitespace-nowrap">
-                              {isAuto ? (
-                                <span className="px-2 py-0.5 rounded bg-indigo-600 text-white font-bold text-[10px] tracking-wide">
-                                  AUTO
-                                </span>
-                              ) : (
-                                <span className="font-semibold text-slate-700">{s.method}</span>
-                              )}
+                              <span
+                                className={`font-semibold ${
+                                  isAuto ? 'text-indigo-700' : 'text-slate-700'
+                                }`}
+                              >
+                                {isAuto ? 'auto monday settling' : s.method}
+                              </span>
                             </td>
                             <td
                               className={`px-3 py-2.5 text-right font-mono font-bold whitespace-nowrap ${
