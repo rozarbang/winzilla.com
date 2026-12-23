@@ -33,6 +33,8 @@ import type {
   GameApiConfigPublic,
   LedgerEntry,
   MatchMarket,
+  NexxIntegrationStatus,
+  NexxProviderSummary,
   OddsRunner,
   PaymentAccountDetails,
   PLTrends30d,
@@ -162,6 +164,9 @@ interface WinzillDatabase {
   apilxTransactions?: ApilxTransactionRecord[];
   betnexRounds?: BetnexRoundRecord[];
   betnexCallbackLogs?: BetnexCallbackLogEntry[];
+  nexxRounds?: NexxRoundRecord[];
+  nexxCallbackLogs?: NexxCallbackLogEntry[];
+  nexxProcessedSerials?: string[];
 }
 
 interface BetnexRoundRecord {
@@ -189,6 +194,36 @@ interface BetnexCallbackLogEntry {
   serial_number?: string;
   bet_amount?: number;
   win_amount?: number;
+}
+
+interface NexxRoundRecord {
+  serial_number: string;
+  member_account: string;
+  accountId: string;
+  game_id?: number;
+  game_uid: string;
+  game_round: string;
+  game_name?: string;
+  provider?: string;
+  bet_amount: number;
+  win_amount: number;
+  credit_amount: number;
+  net_delta: number;
+  timestamp: number;
+  createdAt: string;
+}
+
+interface NexxCallbackLogEntry {
+  receivedAt: string;
+  outcome: 'processed' | 'duplicate' | 'ignored' | 'error';
+  msg: string;
+  member_account?: string;
+  game_uid?: string;
+  game_round?: string;
+  serial_number?: string;
+  bet_amount?: number;
+  win_amount?: number;
+  credit_amount?: number;
 }
 
 const DEFAULT_SDM_PASSWORD = process.env.ADMIN_DEFAULT_PASSWORD || 'Winzilla@2026';
@@ -814,81 +849,25 @@ const ALL_SPORTS: SportKey[] = [
   'fantasy',
 ];
 
+const LEGACY_DEMO_CASINO_IDS = new Set([
+  'cas-teen-patti',
+  'cas-dragon-tiger',
+  'cas-lucky-7',
+  'cas-andar-bahar',
+  'cas-rooster',
+]);
+
+const LEGACY_DEMO_MATCH_IDS = new Set([
+  'match-nz-ind-test',
+  'match-wbbl-bris',
+  'match-epl-ars-liv',
+  'match-atp-sin-alc',
+  'match-ascot-r4',
+  'match-bin-nifty',
+]);
+
 function createDefaultCasinoGames(): CasinoGameItem[] {
-  return [
-    {
-      id: 'cas-teen-patti',
-      slug: 'teen_patti',
-      title: 'Teen Patti 20-20',
-      subtitle: 'Free Watch & Instant Bet · Player A vs Player B',
-      enabled: true,
-      freePlayEnabled: true,
-      minBet: 100,
-      maxBet: 100000,
-      options: [
-        { label: 'Player A', odds: 1.96 },
-        { label: 'Player B', odds: 1.96 },
-      ],
-    },
-    {
-      id: 'cas-dragon-tiger',
-      slug: 'dragon_tiger',
-      title: 'Dragon Tiger Live',
-      subtitle: 'High Card Showdown · Fast 1-Card Deal',
-      enabled: true,
-      freePlayEnabled: true,
-      minBet: 100,
-      maxBet: 100000,
-      options: [
-        { label: 'Dragon', odds: 1.98 },
-        { label: 'Tiger', odds: 1.98 },
-        { label: 'Tie', odds: 8.5 },
-      ],
-    },
-    {
-      id: 'cas-lucky-7',
-      slug: 'lucky_7',
-      title: 'Lucky 7 (7 Up / Down)',
-      subtitle: 'Watch Card Reveal & Bet Low / 7 / High',
-      enabled: true,
-      freePlayEnabled: true,
-      minBet: 100,
-      maxBet: 50000,
-      options: [
-        { label: '7 Down (A-6)', odds: 1.98 },
-        { label: 'Lucky 7', odds: 11.0 },
-        { label: '7 Up (8-K)', odds: 1.98 },
-      ],
-    },
-    {
-      id: 'cas-andar-bahar',
-      slug: 'andar_bahar',
-      title: 'Andar Bahar Express',
-      subtitle: 'Classic Indian Card Exchange Table',
-      enabled: true,
-      freePlayEnabled: true,
-      minBet: 100,
-      maxBet: 100000,
-      options: [
-        { label: 'Andar', odds: 1.95 },
-        { label: 'Bahar', odds: 1.98 },
-      ],
-    },
-    {
-      id: 'cas-rooster',
-      slug: 'rooster_knockout',
-      title: 'Rooster Knockout',
-      subtitle: 'Instant Arcade Clash · Red vs Gold',
-      enabled: true,
-      freePlayEnabled: true,
-      minBet: 100,
-      maxBet: 50000,
-      options: [
-        { label: 'Red Corner', odds: 1.95 },
-        { label: 'Gold Corner', odds: 1.95 },
-      ],
-    },
-  ];
+  return [];
 }
 
 function createDefaultBonusConfig(): BonusConfig {
@@ -961,116 +940,7 @@ function createSeedDatabase(): WinzillDatabase {
       { sport: 'fantasy', label: 'Fantasy Sports', enabled: true, endpointUrl: '', authType: 'bearer', authHeaderName: 'Authorization', apiKey: '', pollIntervalSec: 15, dataPath: 'contests', lastSyncAt: null, lastStatus: 'unconfigured', lastMessage: 'Ready for your Fantasy Sports API endpoint' },
     ],
     casinoGames: createDefaultCasinoGames(),
-    matches: [
-      {
-        id: 'match-nz-ind-test',
-        sport: 'cricket',
-        league: 'Test Matches',
-        title: 'New Zealand V India',
-        startTime: 'Today 02:00 AM',
-        isLive: true,
-        hasMO: true,
-        hasBM: true,
-        hasFancy: true,
-        betLocked: false,
-        source: 'managed',
-        runners: [
-          { name: 'New Zealand', backPrice: 1.87, backSize: '22K', layPrice: 1.88, laySize: '22K' },
-          { name: 'India', backPrice: 2.42, backSize: '44K', layPrice: 2.46, laySize: '220K' },
-          { name: 'The Draw', backPrice: 17.0, backSize: '243K', layPrice: 17.5, laySize: '831K' },
-        ],
-        fancyLines: [
-          { id: 'f-1', title: '1st Session NZ Runs', noRun: 82, noPrice: 100, yesRun: 84, yesPrice: 100 },
-          { id: 'f-2', title: 'IND 20 Over Runs', noRun: 74, noPrice: 95, yesRun: 76, yesPrice: 105 },
-        ],
-      },
-      {
-        id: 'match-wbbl-bris',
-        sport: 'cricket',
-        league: 'WBBL',
-        title: 'Brisbane Heat W V Sydney Sixers W',
-        startTime: 'Today 05:00 AM',
-        isLive: false,
-        hasMO: true,
-        hasBM: true,
-        hasFancy: false,
-        betLocked: false,
-        source: 'managed',
-        runners: [
-          { name: 'Brisbane Heat W', backPrice: 1.94, backSize: '18K', layPrice: 1.97, laySize: '15K' },
-          { name: 'Sydney Sixers W', backPrice: 2.02, backSize: '14K', layPrice: 2.06, laySize: '19K' },
-        ],
-      },
-      {
-        id: 'match-epl-ars-liv',
-        sport: 'football',
-        league: 'Premier League',
-        title: 'Arsenal V Liverpool',
-        startTime: 'Today 09:30 PM',
-        isLive: true,
-        hasMO: true,
-        hasBM: false,
-        hasFancy: false,
-        betLocked: false,
-        source: 'managed',
-        runners: [
-          { name: 'Arsenal', backPrice: 2.34, backSize: '95K', layPrice: 2.38, laySize: '88K' },
-          { name: 'Liverpool', backPrice: 3.15, backSize: '74K', layPrice: 3.22, laySize: '61K' },
-          { name: 'The Draw', backPrice: 3.45, backSize: '52K', layPrice: 3.55, laySize: '49K' },
-        ],
-      },
-      {
-        id: 'match-atp-sin-alc',
-        sport: 'tennis',
-        league: 'ATP Tour Finals',
-        title: 'Jannik Sinner V Carlos Alcaraz',
-        startTime: 'Today 07:15 PM',
-        isLive: true,
-        hasMO: true,
-        hasBM: false,
-        hasFancy: false,
-        betLocked: false,
-        source: 'managed',
-        runners: [
-          { name: 'Jannik Sinner', backPrice: 1.72, backSize: '64K', layPrice: 1.75, laySize: '58K' },
-          { name: 'Carlos Alcaraz', backPrice: 2.28, backSize: '51K', layPrice: 2.32, laySize: '47K' },
-        ],
-      },
-      {
-        id: 'match-ascot-r4',
-        sport: 'horserace',
-        league: 'Royal Ascot R4',
-        title: 'Gold Cup 2m4f Sprint',
-        startTime: 'Today 06:40 PM',
-        isLive: false,
-        hasMO: true,
-        hasBM: false,
-        hasFancy: false,
-        betLocked: false,
-        source: 'managed',
-        runners: [
-          { name: 'Royal Sovereign', backPrice: 3.2, backSize: '12K', layPrice: 3.35, laySize: '10K' },
-          { name: 'Thunderbolt', backPrice: 4.5, backSize: '9K', layPrice: 4.8, laySize: '8K' },
-        ],
-      },
-      {
-        id: 'match-bin-nifty',
-        sport: 'binary',
-        league: 'Index Binary',
-        title: 'NIFTY 50 · Hourly Over/Under',
-        startTime: 'Live Session',
-        isLive: true,
-        hasMO: true,
-        hasBM: false,
-        hasFancy: true,
-        betLocked: false,
-        source: 'managed',
-        runners: [
-          { name: 'Bullish Above 24,500', backPrice: 1.92, backSize: '40K', layPrice: 1.96, laySize: '38K' },
-          { name: 'Bearish Below 24,500', backPrice: 1.98, backSize: '35K', layPrice: 2.04, laySize: '33K' },
-        ],
-      },
-    ],
+    matches: [],
     bets: [],
     ledger: [],
     settlements: [],
@@ -1157,12 +1027,13 @@ function normalizeLoadedDb(parsed: Partial<WinzillDatabase>): {
     ...seed.gameApis.filter((g) => !seenSports.has(g.sport)),
   ];
 
-  const existingCasino = Array.isArray(parsed.casinoGames) ? parsed.casinoGames : seed.casinoGames;
-  const seenCasinoIds = new Set(existingCasino.map((g) => g.id));
-  const mergedCasinoGames = [
-    ...existingCasino,
-    ...seed.casinoGames.filter((g) => !seenCasinoIds.has(g.id)),
-  ];
+  const existingCasino = Array.isArray(parsed.casinoGames) ? parsed.casinoGames : [];
+  const mergedCasinoGames = existingCasino.filter((g) => g && !LEGACY_DEMO_CASINO_IDS.has(g.id));
+  const purgedDemoCasino = mergedCasinoGames.length !== existingCasino.length;
+
+  const existingMatches = Array.isArray(parsed.matches) ? parsed.matches : [];
+  const cleanedMatches = existingMatches.filter((m) => m && !LEGACY_DEMO_MATCH_IDS.has(m.id));
+  const purgedDemoMatches = cleanedMatches.length !== existingMatches.length;
 
   const settlementsList = Array.isArray(parsed.settlements) ? parsed.settlements : seed.settlements;
   let fixedLegacySettlement = false;
@@ -1250,7 +1121,7 @@ function normalizeLoadedDb(parsed: Partial<WinzillDatabase>): {
     accounts,
     gameApis: mergedGameApis,
     casinoGames: mergedCasinoGames,
-    matches: Array.isArray(parsed.matches) ? parsed.matches : seed.matches,
+    matches: cleanedMatches,
     bets: Array.isArray(parsed.bets) ? parsed.bets : seed.bets,
     ledger: Array.isArray(parsed.ledger) ? parsed.ledger : seed.ledger,
     settlements: settlementsList,
@@ -1269,7 +1140,10 @@ function normalizeLoadedDb(parsed: Partial<WinzillDatabase>): {
         ? parsed.lastAutoSettlementSummary
         : undefined,
   };
-  return { merged, migratedSdm: migratedSdm || fixedLegacySettlement };
+  return {
+    merged,
+    migratedSdm: migratedSdm || fixedLegacySettlement || purgedDemoCasino || purgedDemoMatches,
+  };
 }
 
 function tryReadDatabaseFile(filePath: string): WinzillDatabase | null {
@@ -6407,6 +6281,36 @@ async function startServer(): Promise<void> {
     res.json({ match });
   });
 
+  // Delete a Match/Market (SDM only, only when no open bets exist)
+  app.delete('/api/admin/matches/:id', requireAuth, requireAdminRole, (req: AuthedRequest, res) => {
+    if (req.auth?.role !== 'SDM') {
+      res.status(403).json({ error: 'Only Admin (Super Duper Master) can delete matches.' });
+      return;
+    }
+    const idx = db.matches.findIndex((m) => m.id === req.params.id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Match not found.' });
+      return;
+    }
+    const hasOpenBets = db.bets.some((b) => b.matchId === req.params.id && b.status === 'MATCHED');
+    if (hasOpenBets) {
+      res.status(400).json({ error: 'Cannot delete match while open matched bets exist. Settle or void bets first.' });
+      return;
+    }
+    const [removed] = db.matches.splice(idx, 1);
+    db.history.unshift({
+      id: `hist-${Date.now()}`,
+      accountId: req.auth.sub,
+      username: req.auth.username,
+      action: 'MATCH_REMOVED',
+      detail: `Removed match "${removed.title}" (${removed.sport})`,
+      ip: req.ip || '127.0.0.1',
+      createdAt: new Date().toISOString(),
+    });
+    saveDatabase();
+    res.json({ ok: true, removedId: removed.id });
+  });
+
   // Settle or Void a Bet (Profit -> Client ID; House outcome -> Upline)
   app.post('/api/admin/bets/:id/settle', requireAuth, requireAdminRole, (req: AuthedRequest, res) => {
     if (req.auth?.role !== 'SDM' && req.auth?.role !== 'SM') {
@@ -7167,6 +7071,1048 @@ async function startServer(): Promise<void> {
     res.json(status);
   });
 
+  // Read-only server-side Live Game API env config (supports GAME_API_* with APILX_* fallback; never exposes secret values)
+  const getLiveGameApiEnvConfig = () => {
+    const baseUrl = String(process.env.GAME_API_BASE_URL || process.env.APILX_BASE_URL || '').trim();
+    const agentId = String(process.env.GAME_API_AGENT_ID || process.env.APILX_AGENT_ID || '').trim();
+    const token = String(process.env.GAME_API_TOKEN || process.env.APILX_API_TOKEN || '').trim();
+    const secretKey = String(process.env.GAME_API_SECRET_KEY || process.env.APILX_SECRET_KEY || '').trim();
+    let baseUrlHost = '';
+    if (baseUrl) {
+      try {
+        const parsed = new URL(baseUrl);
+        if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+          baseUrlHost = parsed.hostname;
+        }
+      } catch {
+        baseUrlHost = '';
+      }
+    }
+    const usedFallback = {
+      baseUrl: !process.env.GAME_API_BASE_URL?.trim() && Boolean(process.env.APILX_BASE_URL?.trim()),
+      agentId: !process.env.GAME_API_AGENT_ID?.trim() && Boolean(process.env.APILX_AGENT_ID?.trim()),
+      token: !process.env.GAME_API_TOKEN?.trim() && Boolean(process.env.APILX_API_TOKEN?.trim()),
+      secretKey: !process.env.GAME_API_SECRET_KEY?.trim() && Boolean(process.env.APILX_SECRET_KEY?.trim()),
+    };
+    return {
+      hasBaseUrl: Boolean(baseUrlHost),
+      baseUrlHost,
+      hasAgentId: Boolean(agentId),
+      hasToken: Boolean(token),
+      hasSecretKey: Boolean(secretKey),
+      configured: Boolean(token && secretKey),
+      fullyConfigured: Boolean(baseUrlHost && agentId && token && secretKey),
+      usedFallback,
+      variableNames: [
+        'GAME_API_BASE_URL',
+        'GAME_API_AGENT_ID',
+        'GAME_API_TOKEN',
+        'GAME_API_SECRET_KEY',
+      ],
+    };
+  };
+
+  app.get('/api/admin/game-api-env/status', requireAuth, requireAdminRole, (req: AuthedRequest, res) => {
+    if (req.auth?.role !== 'SDM') {
+      res.status(403).json({ error: 'Only Admin (Super Duper Master) can view Live Game API variable status.' });
+      return;
+    }
+    res.json(getLiveGameApiEnvConfig());
+  });
+
+  // ============================================================
+  // Ashtrinox / Nexx Games API v1 Integration (AES-256-ECB)
+  // ============================================================
+  const DEFAULT_NEXX_BASE_URL = 'https://intapi.nexx.games/api/v1';
+  const NEXX_CATALOG_CACHE_TTL_MS = 10 * 60 * 1000;
+  let nexxProvidersCache: { fetchedAt: number; providers: NexxProviderSummary[] } | null = null;
+  const nexxBrandGamesCache = new Map<string, { fetchedAt: number; games: BetnexCatalogGame[]; total: number }>();
+  let nexxAllGamesCache: { fetchedAt: number; games: BetnexCatalogGame[] } | null = null;
+  let nexxLastSyncedAt: string | null = null;
+  const nexxGameMetaByUid = new Map<
+    string,
+    { name: string; provider: string; brandId: number; category: string; logo: string }
+  >();
+
+  const getNexxConfig = () => {
+    const rawBaseEnv = String(process.env.NEXX_BASE_URL || '').trim();
+    const rawFallbackBase = String(process.env.GAME_API_BASE_URL || '').trim();
+    const rawBase = (rawBaseEnv || rawFallbackBase || DEFAULT_NEXX_BASE_URL).replace(/\/+$/, '');
+    let baseUrl = '';
+    let baseUrlHost = '';
+    if (rawBase) {
+      try {
+        const parsed = new URL(rawBase);
+        if (parsed.protocol === 'https:') {
+          baseUrl = parsed.toString().replace(/\/+$/, '');
+          baseUrlHost = parsed.hostname;
+        }
+      } catch {
+        baseUrl = '';
+        baseUrlHost = '';
+      }
+    }
+
+    const rawTokenEnv = String(process.env.NEXX_TOKEN || '').trim();
+    const rawFallbackToken = String(process.env.GAME_API_TOKEN || '').trim();
+    const token = rawTokenEnv || rawFallbackToken;
+
+    const rawSecretEnv = String(process.env.NEXX_SECRET || '').trim();
+    const rawFallbackSecret = String(process.env.GAME_API_SECRET_KEY || '').trim();
+    const secret = rawSecretEnv || rawFallbackSecret;
+
+    const secretLengthValid = Boolean(secret && Buffer.from(secret, 'utf8').length === 32);
+    const currency =
+      String(process.env.NEXX_CURRENCY || 'INR')
+        .trim()
+        .toUpperCase()
+        .replace(/[^A-Z]/g, '')
+        .slice(0, 6) || 'INR';
+    const language =
+      String(process.env.NEXX_LANGUAGE || 'en')
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z-]/g, '')
+        .slice(0, 8) || 'en';
+    const userPrefix = String(process.env.NEXX_USER_PREFIX ?? 'wz')
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9]/g, '')
+      .slice(0, 8);
+    const callbackEncryptedOnly =
+      String(process.env.NEXX_CALLBACK_ENCRYPTED || '').trim().toLowerCase() === 'true';
+
+    let callbackUrlOverride = '';
+    const rawCb = String(process.env.NEXX_CALLBACK_URL || '').trim();
+    if (rawCb) {
+      try {
+        const parsed = new URL(rawCb);
+        if (parsed.protocol === 'https:') callbackUrlOverride = parsed.toString();
+      } catch {
+        callbackUrlOverride = '';
+      }
+    }
+
+    let returnUrlOverride = '';
+    const rawRet = String(process.env.NEXX_RETURN_URL || '').trim();
+    if (rawRet) {
+      try {
+        const parsed = new URL(rawRet);
+        if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+          returnUrlOverride = parsed.toString();
+        }
+      } catch {
+        returnUrlOverride = '';
+      }
+    }
+
+    return {
+      baseUrl,
+      baseUrlHost,
+      token,
+      secret,
+      secretLengthValid,
+      currency,
+      language,
+      userPrefix,
+      callbackEncryptedOnly,
+      callbackUrlOverride,
+      returnUrlOverride,
+      hasBaseUrl: Boolean(baseUrl),
+      hasToken: Boolean(token),
+      hasSecret: Boolean(secret),
+      configured: Boolean(baseUrl && token && secret && secretLengthValid),
+      usedFallback: {
+        baseUrl: !rawBaseEnv && Boolean(rawFallbackBase),
+        token: !rawTokenEnv && Boolean(rawFallbackToken),
+        secret: !rawSecretEnv && Boolean(rawFallbackSecret),
+      },
+    };
+  };
+
+  const encryptNexxPayload = (obj: Record<string, unknown>, secret: string): string => {
+    const key = Buffer.from(secret, 'utf8');
+    if (key.length !== 32) {
+      throw new Error('NEXX_SECRET must be exactly 32 characters (UTF-8 bytes) for AES-256-ECB encryption.');
+    }
+    const cipher = crypto.createCipheriv('aes-256-ecb', key, null);
+    cipher.setAutoPadding(true);
+    return Buffer.concat([cipher.update(JSON.stringify(obj), 'utf8'), cipher.final()]).toString('base64');
+  };
+
+  const decryptNexxPayload = (b64: string, secret: string): Record<string, unknown> | null => {
+    try {
+      const key = Buffer.from(secret, 'utf8');
+      if (key.length !== 32) return null;
+      const decipher = crypto.createDecipheriv('aes-256-ecb', key, null);
+      decipher.setAutoPadding(true);
+      const raw = Buffer.concat([decipher.update(Buffer.from(b64, 'base64')), decipher.final()]).toString('utf8');
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null;
+    } catch {
+      return null;
+    }
+  };
+
+  const ensureNexxRounds = (): NexxRoundRecord[] => {
+    if (!Array.isArray(db.nexxRounds)) db.nexxRounds = [];
+    return db.nexxRounds;
+  };
+
+  const ensureNexxProcessedSerials = (): string[] => {
+    if (!Array.isArray(db.nexxProcessedSerials)) db.nexxProcessedSerials = [];
+    return db.nexxProcessedSerials;
+  };
+
+  const appendNexxLog = (entry: NexxCallbackLogEntry) => {
+    if (!Array.isArray(db.nexxCallbackLogs)) db.nexxCallbackLogs = [];
+    db.nexxCallbackLogs.unshift(entry);
+    if (db.nexxCallbackLogs.length > 500) {
+      db.nexxCallbackLogs.length = 500;
+    }
+  };
+
+  const toNexxUserId = (acc: StoredAccount, prefix: string): string => {
+    const cleanUser = acc.username.toLowerCase().replace(/[^a-z0-9_]/g, '');
+    return prefix ? `${prefix}_${cleanUser}` : cleanUser || acc.id;
+  };
+
+  const findNexxClientAccount = (memberAccount: string, prefix: string): StoredAccount | undefined => {
+    const norm = memberAccount.trim().toLowerCase();
+    if (!norm) return undefined;
+    return db.accounts.find((a) => {
+      if (a.role !== 'CLIENT') return false;
+      if (toNexxUserId(a, prefix).toLowerCase() === norm) return true;
+      if (a.id.toLowerCase() === norm) return true;
+      if (a.username.toLowerCase() === norm) return true;
+      if (prefix && `${prefix}${a.username.toLowerCase().replace(/[^a-z0-9]/g, '')}` === norm) return true;
+      return false;
+    });
+  };
+
+  const normalizeNexxCategory = (rawCat: string, providerName: string, gameName: string): string => {
+    const c = (rawCat || '').trim().toLowerCase();
+    const n = (gameName || '').trim().toLowerCase();
+    const p = (providerName || '').trim().toLowerCase();
+    if (c.includes('crash') || c.includes('instant') || c.includes('turbo') || c.includes('mine') || n.includes('aviator') || n.includes('jetx') || n.includes('air jet') || n.includes('plinko') || n.includes('mines')) {
+      return 'Crash & Instant';
+    }
+    if (c.includes('live') || p.includes('evolution') || p.includes('ezugi') || p.includes('sexy') || p.includes('pragmatic live') || n.includes('live ') || n.includes('roulette') || n.includes('baccarat') || n.includes('blackjack') || n.includes('teen patti') || n.includes('andar bahar') || n.includes('dragon tiger')) {
+      if (c.includes('table') && !c.includes('live')) return 'Table & Cards';
+      return 'Live Casino';
+    }
+    if (c.includes('table') || c.includes('card') || c.includes('poker') || c.includes('rummy') || n.includes('poker') || n.includes('ludo')) {
+      return 'Table & Cards';
+    }
+    if (c.includes('fish') || c.includes('arcade') || c.includes('shoot') || n.includes('fishing')) {
+      return 'Fishing & Arcade';
+    }
+    if (c.includes('bingo') || c.includes('keno') || c.includes('lottery') || c.includes('lotto')) {
+      return 'Bingo & Lottery';
+    }
+    if (c.includes('sport') || c.includes('virtual') || c.includes('cock') || c.includes('cricket')) {
+      return 'Sports & Virtual';
+    }
+    if (c.includes('slot') || c.includes('video')) {
+      return 'Slots';
+    }
+    return normalizeBetnexCategory(rawCat, providerName, gameName);
+  };
+
+  const nexxFetchJson = async <T,>(
+    pathAndQuery: string,
+    init?: RequestInit
+  ): Promise<{ ok: boolean; status: number; data: T | null; error?: string }> => {
+    const cfg = getNexxConfig();
+    if (!cfg.baseUrl || !cfg.token) {
+      return { ok: false, status: 503, data: null, error: 'NEXX_TOKEN / NEXX_BASE_URL is not configured.' };
+    }
+    try {
+      const targetStr = `${cfg.baseUrl}${pathAndQuery}`;
+      const parsed = await assertSafePublicUrl(targetStr);
+      if (parsed.protocol !== 'https:') {
+        return { ok: false, status: 400, data: null, error: 'NEXX_BASE_URL must use https://.' };
+      }
+      const resp = await fetch(parsed.toString(), {
+        ...init,
+        signal: AbortSignal.timeout(15000),
+      });
+      const text = await resp.text();
+      let json: T | null = null;
+      try {
+        json = JSON.parse(text) as T;
+      } catch {
+        json = null;
+      }
+      if (!resp.ok && !json) {
+        return { ok: false, status: resp.status, data: null, error: `HTTP ${resp.status} from Nexx API.` };
+      }
+      return { ok: resp.ok, status: resp.status, data: json };
+    } catch (err) {
+      return {
+        ok: false,
+        status: 502,
+        data: null,
+        error: err instanceof Error ? err.message : 'Unable to reach Nexx Games API.',
+      };
+    }
+  };
+
+  const fetchNexxProviders = async (
+    forceRefresh = false
+  ): Promise<{ providers: NexxProviderSummary[]; error?: string }> => {
+    const cfg = getNexxConfig();
+    if (!cfg.token || !cfg.baseUrl) {
+      return { providers: [], error: 'NEXX_TOKEN is not configured on server.' };
+    }
+    const now = Date.now();
+    if (!forceRefresh && nexxProvidersCache && now - nexxProvidersCache.fetchedAt < NEXX_CATALOG_CACHE_TTL_MS) {
+      return { providers: nexxProvidersCache.providers };
+    }
+    const res = await nexxFetchJson<{
+      code?: number;
+      msg?: string;
+      data?: { count?: number; providers?: Array<{ brand_id?: number; name?: string; logo?: string; game_count?: number }> };
+    }>(`/providers?token=${encodeURIComponent(cfg.token)}`);
+    if (!res.data || res.data.code !== 0) {
+      return {
+        providers: nexxProvidersCache?.providers || [],
+        error: res.data?.msg || res.error || 'Failed to load Nexx providers.',
+      };
+    }
+    const list: NexxProviderSummary[] = (res.data.data?.providers || [])
+      .filter((p) => Number.isFinite(Number(p.brand_id)) && String(p.name || '').trim())
+      .map((p) => ({
+        brand_id: Number(p.brand_id),
+        name: String(p.name || '').trim(),
+        logo: typeof p.logo === 'string' && /^https?:\/\//i.test(p.logo.trim()) ? p.logo.trim() : '',
+        game_count: Number(p.game_count) || 0,
+      }))
+      .sort((a, b) => b.game_count - a.game_count || a.name.localeCompare(b.name));
+    nexxProvidersCache = { fetchedAt: now, providers: list };
+    nexxLastSyncedAt = new Date(now).toISOString();
+    return { providers: list };
+  };
+
+  const fetchNexxGamesByBrand = async (
+    brandId: number,
+    brandMeta?: { name?: string; logo?: string },
+    forceRefresh = false,
+    searchQuery = ''
+  ): Promise<{ games: BetnexCatalogGame[]; error?: string }> => {
+    const cfg = getNexxConfig();
+    if (!cfg.token || !cfg.baseUrl) {
+      return { games: [], error: 'NEXX_TOKEN is not configured on server.' };
+    }
+    const qClean = searchQuery.trim();
+    const cacheKey = `${brandId}`;
+    const now = Date.now();
+    if (!qClean && !forceRefresh) {
+      const cached = nexxBrandGamesCache.get(cacheKey);
+      if (cached && now - cached.fetchedAt < NEXX_CATALOG_CACHE_TTL_MS) {
+        return { games: cached.games };
+      }
+    }
+
+    const limit = 500;
+    const maxPages = 10;
+    const collected: BetnexCatalogGame[] = [];
+    const seenUid = new Set<string>();
+    let offset = 0;
+    let total = 0;
+    let lastError: string | undefined;
+
+    for (let page = 0; page < maxPages; page++) {
+      const qParam = qClean ? `&q=${encodeURIComponent(qClean)}` : '';
+      const res = await nexxFetchJson<{
+        code?: number;
+        msg?: string;
+        data?: {
+          brand_id?: number;
+          brand_name?: string;
+          total?: number;
+          games?: Array<{
+            game_id?: number | string;
+            game_uid?: string | number;
+            name?: string;
+            provider?: string;
+            category?: string;
+            logo?: string;
+          }>;
+        };
+      }>(`/games?token=${encodeURIComponent(cfg.token)}&brand_id=${brandId}&limit=${limit}&offset=${offset}${qParam}`);
+
+      if (!res.data || res.data.code !== 0) {
+        lastError = res.data?.msg || res.error || `Failed to load games for brand ${brandId}.`;
+        break;
+      }
+
+      const rawBrandName = String(res.data.data?.brand_name || brandMeta?.name || `Brand ${brandId}`).trim();
+      const rawGames = Array.isArray(res.data.data?.games) ? res.data.data!.games! : [];
+      total = Number(res.data.data?.total) || rawGames.length;
+
+      for (const g of rawGames) {
+        const uid = String(g.game_uid ?? g.game_id ?? '').trim();
+        const name = String(g.name || '').trim();
+        if (!uid || !name || seenUid.has(uid)) continue;
+        seenUid.add(uid);
+        const provName = String(g.provider || rawBrandName).trim();
+        const rawCat = String(g.category || '').trim();
+        const category = normalizeNexxCategory(rawCat, provName, name);
+        const img = typeof g.logo === 'string' && /^https?:\/\//i.test(g.logo.trim()) ? g.logo.trim() : '';
+        nexxGameMetaByUid.set(uid, {
+          name,
+          provider: provName,
+          brandId,
+          category,
+          logo: img,
+        });
+        collected.push({
+          id: uid,
+          gameUid: uid,
+          name,
+          img,
+          type: rawCat || category,
+          category,
+          provider: String(brandId),
+          providerName: provName,
+          providerLogo: brandMeta?.logo || '',
+          brandId,
+          status: 1,
+          source: 'nexx',
+        });
+      }
+
+      offset += rawGames.length;
+      if (rawGames.length < limit || offset >= total || rawGames.length === 0) {
+        break;
+      }
+    }
+
+    collected.sort((a, b) => a.name.localeCompare(b.name));
+    if (!qClean && collected.length > 0) {
+      nexxBrandGamesCache.set(cacheKey, { fetchedAt: now, games: collected, total: Math.max(total, collected.length) });
+    }
+    if (collected.length === 0 && lastError) {
+      return { games: nexxBrandGamesCache.get(cacheKey)?.games || [], error: lastError };
+    }
+    return { games: collected };
+  };
+
+  const fetchAllNexxGames = async (
+    forceRefresh = false
+  ): Promise<{ providers: NexxProviderSummary[]; games: BetnexCatalogGame[]; error?: string }> => {
+    const now = Date.now();
+    const provRes = await fetchNexxProviders(forceRefresh);
+    if (!forceRefresh && nexxAllGamesCache && now - nexxAllGamesCache.fetchedAt < NEXX_CATALOG_CACHE_TTL_MS) {
+      return { providers: provRes.providers, games: nexxAllGamesCache.games, error: provRes.error };
+    }
+    if (provRes.providers.length === 0) {
+      return { providers: [], games: [], error: provRes.error };
+    }
+
+    const allGames: BetnexCatalogGame[] = [];
+    const seen = new Set<string>();
+    let firstError: string | undefined = provRes.error;
+    const batchSize = 4;
+
+    for (let i = 0; i < provRes.providers.length; i += batchSize) {
+      const batch = provRes.providers.slice(i, i + batchSize);
+      const results = await Promise.all(
+        batch.map((p) =>
+          fetchNexxGamesByBrand(p.brand_id, { name: p.name, logo: p.logo }, forceRefresh).catch(() => ({
+            games: [] as BetnexCatalogGame[],
+            error: undefined,
+          }))
+        )
+      );
+      for (const r of results) {
+        if (!firstError && r.error) firstError = r.error;
+        for (const g of r.games) {
+          if (!seen.has(g.id)) {
+            seen.add(g.id);
+            allGames.push(g);
+          }
+        }
+      }
+    }
+
+    if (allGames.length > 0) {
+      nexxAllGamesCache = { fetchedAt: now, games: allGames };
+      nexxLastSyncedAt = new Date(now).toISOString();
+    }
+    return { providers: provRes.providers, games: allGames, error: firstError };
+  };
+
+  const buildNexxGameListResponse = (
+    baseGames: BetnexCatalogGame[],
+    providerFilter: string,
+    categoryFilter: string,
+    search: string,
+    fetchError?: string
+  ) => {
+    const searchedGames = search
+      ? baseGames.filter(
+          (g) =>
+            g.name.toLowerCase().includes(search) ||
+            g.type.toLowerCase().includes(search) ||
+            (g.category || '').toLowerCase().includes(search) ||
+            (g.providerName || g.provider).toLowerCase().includes(search) ||
+            g.id.toLowerCase().includes(search)
+        )
+      : baseGames;
+
+    const categoryCounts = new Map<string, number>();
+    for (const g of searchedGames) {
+      const cat = g.category || normalizeNexxCategory(g.type, g.providerName || g.provider, g.name);
+      categoryCounts.set(cat, (categoryCounts.get(cat) || 0) + 1);
+    }
+
+    const extraCats = Array.from(categoryCounts.keys()).filter((k) => !BETNEX_CATEGORY_ORDER.includes(k));
+    const categories = [...BETNEX_CATEGORY_ORDER, ...extraCats]
+      .filter((k) => (categoryCounts.get(k) || 0) > 0)
+      .map((key) => ({
+        key,
+        label: key,
+        count: categoryCounts.get(key) || 0,
+      }));
+
+    const finalGames =
+      categoryFilter && categoryFilter.toUpperCase() !== 'ALL'
+        ? searchedGames.filter(
+            (g) =>
+              (g.category || normalizeNexxCategory(g.type, g.providerName || g.provider, g.name)).toLowerCase() ===
+              categoryFilter.toLowerCase()
+          )
+        : searchedGames;
+
+    return {
+      configured: true,
+      source: 'nexx' as const,
+      provider: providerFilter,
+      category: categoryFilter || 'ALL',
+      total: finalGames.length,
+      categories,
+      games: finalGames,
+      ...(fetchError ? { error: fetchError } : {}),
+    };
+  };
+
+  const launchNexxGameForClient = async (req: AuthedRequest, res: Response, acc: StoredAccount) => {
+    const cfg = getNexxConfig();
+    if (!cfg.configured) {
+      const msg = !cfg.hasToken
+        ? 'NEXX_TOKEN is not configured on server yet.'
+        : !cfg.hasSecret
+          ? 'NEXX_SECRET is not configured on server yet.'
+          : !cfg.secretLengthValid
+            ? 'NEXX_SECRET must be exactly 32 characters for AES-256-ECB encryption.'
+            : 'Nexx Games API is not configured on server yet.';
+      res.status(503).json({ error: msg });
+      return;
+    }
+
+    const gameUid = String(req.body?.game_uid ?? req.body?.gameUid ?? req.body?.gameId ?? '').trim();
+    if (!gameUid || !/^[a-zA-Z0-9_-]{1,80}$/.test(gameUid)) {
+      res.status(400).json({ error: 'Valid game_uid is required.' });
+      return;
+    }
+
+    const originHeader = String(req.headers.origin || '').trim();
+    const hostHeader = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+      .split(',')[0]
+      .trim();
+    const configuredClientBase = db.domainConfig?.primaryClientUrl?.replace(/\/+$/, '');
+    const inferredOrigin =
+      (originHeader && /^https?:\/\//i.test(originHeader) ? originHeader : '') ||
+      configuredClientBase ||
+      (hostHeader ? `https://${hostHeader}` : 'https://www.winzilla247.com');
+
+    const rawRequestedHome = String(req.body?.homeUrl || req.body?.returnUrl || '').trim();
+    let safeReturnUrl = cfg.returnUrlOverride || `${inferredOrigin.replace(/\/+$/, '')}/`;
+    if (!cfg.returnUrlOverride && rawRequestedHome) {
+      try {
+        const parsedRet = new URL(rawRequestedHome);
+        if (parsedRet.protocol === 'https:' || parsedRet.protocol === 'http:') {
+          safeReturnUrl = parsedRet.toString();
+        }
+      } catch {
+        // Keep safe fallback return URL
+      }
+    }
+
+    const safeCallbackUrl =
+      cfg.callbackUrlOverride ||
+      `https://${(configuredClientBase ? new URL(configuredClientBase).host : hostHeader || 'www.winzilla247.com')}/api/nexx/callback`;
+
+    const lang =
+      String(req.body?.lang || cfg.language)
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z-]/g, '')
+        .slice(0, 8) || cfg.language;
+
+    const plaintextPayload: Record<string, unknown> = {
+      user_id: toNexxUserId(acc, cfg.userPrefix),
+      balance: Number(acc.chips.toFixed(2)),
+      game_uid: gameUid,
+      token: cfg.token,
+      timestamp: Date.now(),
+      return: safeReturnUrl,
+      callback: safeCallbackUrl,
+      currency_code: cfg.currency,
+      language: lang,
+    };
+
+    let encryptedPayload = '';
+    try {
+      encryptedPayload = encryptNexxPayload(plaintextPayload, cfg.secret);
+    } catch (err) {
+      res.status(503).json({ error: err instanceof Error ? err.message : 'Failed to encrypt game launch payload.' });
+      return;
+    }
+
+    const launchRes = await nexxFetchJson<{
+      code?: number;
+      msg?: string;
+      data?: { url?: string } | null;
+    }>('', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        token: cfg.token,
+        payload: encryptedPayload,
+      }),
+    });
+
+    const code = launchRes.data?.code;
+    const launchUrl = launchRes.data?.data?.url;
+    // Always verify code === 0 strictly; non-zero codes may still carry an error page URL.
+    if (code !== 0 || typeof launchUrl !== 'string' || !launchUrl.trim()) {
+      res.status(502).json({
+        error: launchRes.data?.msg || launchRes.error || `Game launch failed (code ${code ?? launchRes.status}).`,
+        code: code ?? launchRes.status,
+      });
+      return;
+    }
+
+    try {
+      const parsedLaunch = new URL(launchUrl.trim());
+      if (parsedLaunch.protocol !== 'https:' && parsedLaunch.protocol !== 'http:') {
+        res.status(502).json({ error: 'Invalid launch URL protocol returned by provider.' });
+        return;
+      }
+      const meta = nexxGameMetaByUid.get(gameUid);
+      res.json({
+        ok: true,
+        source: 'nexx',
+        url: parsedLaunch.toString(),
+        gameName: meta?.name || String(req.body?.gameName || 'Live Game'),
+        provider: meta?.provider || String(req.body?.provider || 'Live Casino'),
+      });
+    } catch {
+      res.status(502).json({ error: 'Malformed launch URL returned by provider.' });
+    }
+  };
+
+  const processNexxSettlementCallback = (rawBody: unknown) => {
+    const nowIso = new Date().toISOString();
+    try {
+      const cfg = getNexxConfig();
+      if (!rawBody || typeof rawBody !== 'object') {
+        appendNexxLog({ receivedAt: nowIso, outcome: 'ignored', msg: 'Empty or non-object callback body' });
+        return;
+      }
+
+      const bodyObj = rawBody as Record<string, unknown>;
+      let cb: Record<string, unknown> | null = bodyObj;
+
+      if (typeof bodyObj.payload === 'string') {
+        if (!cfg.secretLengthValid) {
+          appendNexxLog({ receivedAt: nowIso, outcome: 'error', msg: 'Encrypted callback received without valid 32-char NEXX_SECRET' });
+          return;
+        }
+        cb = decryptNexxPayload(bodyObj.payload, cfg.secret);
+        if (!cb) {
+          appendNexxLog({ receivedAt: nowIso, outcome: 'error', msg: 'Failed to decrypt Nexx callback payload' });
+          return;
+        }
+      } else if (cfg.callbackEncryptedOnly) {
+        appendNexxLog({ receivedAt: nowIso, outcome: 'ignored', msg: 'Plain callback rejected because NEXX_CALLBACK_ENCRYPTED=true' });
+        return;
+      }
+
+      const serialNumber = typeof cb.serial_number === 'string' ? cb.serial_number.trim() : '';
+      const memberAccount = typeof cb.member_account === 'string' ? cb.member_account.trim() : '';
+      const gameUid = String(cb.game_uid ?? '').trim();
+      const gameRound = String(cb.game_round ?? '').trim();
+      const gameNameFromCb = typeof cb.game_name === 'string' ? cb.game_name.trim() : '';
+      const gameIdNum = Number.isFinite(Number(cb.game_id)) ? Number(cb.game_id) : undefined;
+      const betAmount = Number(cb.bet_amount);
+      const winAmount = Number(cb.win_amount);
+      const creditAmount = Number(cb.credit_amount);
+      const timestamp = Number.isFinite(Number(cb.timestamp)) ? Number(cb.timestamp) : Date.now();
+
+      if (
+        !serialNumber ||
+        !memberAccount ||
+        !gameUid ||
+        !Number.isFinite(creditAmount) ||
+        creditAmount < 0 ||
+        !Number.isFinite(betAmount) ||
+        !Number.isFinite(winAmount)
+      ) {
+        appendNexxLog({
+          receivedAt: nowIso,
+          outcome: 'ignored',
+          msg: 'Missing or invalid settlement callback fields',
+          member_account: memberAccount,
+          game_uid: gameUid,
+          game_round: gameRound,
+          serial_number: serialNumber,
+        });
+        return;
+      }
+
+      // Idempotency check on serial_number
+      const processedSerials = ensureNexxProcessedSerials();
+      if (processedSerials.includes(serialNumber)) {
+        appendNexxLog({
+          receivedAt: nowIso,
+          outcome: 'duplicate',
+          msg: 'Duplicate serial_number ignored',
+          member_account: memberAccount,
+          game_uid: gameUid,
+          game_round: gameRound,
+          serial_number: serialNumber,
+          bet_amount: betAmount,
+          win_amount: winAmount,
+          credit_amount: creditAmount,
+        });
+        return;
+      }
+
+      const acc = findNexxClientAccount(memberAccount, cfg.userPrefix);
+      if (!acc) {
+        appendNexxLog({
+          receivedAt: nowIso,
+          outcome: 'ignored',
+          msg: 'Unknown member_account',
+          member_account: memberAccount,
+          game_uid: gameUid,
+          game_round: gameRound,
+          serial_number: serialNumber,
+        });
+        return;
+      }
+
+      // Authoritative balance update using credit_amount
+      const prevChips = Math.round(acc.chips * 100) / 100;
+      const nextChips = Math.round(creditAmount * 100) / 100;
+      const netDelta = Math.round((nextChips - prevChips) * 100) / 100;
+
+      acc.chips = nextChips;
+      if (netDelta !== 0) {
+        acc.myPL = Math.round((acc.myPL + netDelta) * 100) / 100;
+        acc.settlementBalance = Math.round((acc.settlementBalance + netDelta) * 100) / 100;
+        applyUplinePLFlow(acc, netDelta);
+      }
+
+      const meta = nexxGameMetaByUid.get(gameUid);
+      const displayGameName = gameNameFromCb || meta?.name || `Game ${gameUid}`;
+      const displayProvider = meta?.provider || 'Live Casino';
+
+      if (betAmount > 0) {
+        trackRealMoneyWagerAndUnlockBonus(acc, betAmount, `Live Casino (${displayGameName})`);
+      }
+
+      processedSerials.unshift(serialNumber);
+      if (processedSerials.length > 20000) processedSerials.length = 20000;
+
+      const rounds = ensureNexxRounds();
+      rounds.unshift({
+        serial_number: serialNumber,
+        member_account: memberAccount,
+        accountId: acc.id,
+        game_id: gameIdNum,
+        game_uid: gameUid,
+        game_round: gameRound,
+        game_name: displayGameName,
+        provider: displayProvider,
+        bet_amount: Math.round(betAmount * 100) / 100,
+        win_amount: Math.round(winAmount * 100) / 100,
+        credit_amount: nextChips,
+        net_delta: netDelta,
+        timestamp,
+        createdAt: nowIso,
+      });
+      if (rounds.length > 5000) rounds.length = 5000;
+
+      const betId = `nexx-${serialNumber}`;
+      const roundNet = Math.round((winAmount - betAmount) * 100) / 100;
+      if (!db.bets.some((b) => b.id === betId)) {
+        db.bets.unshift({
+          id: betId,
+          userId: acc.id,
+          username: acc.username,
+          branchName: acc.branchName,
+          sport: 'casino',
+          matchId: `nexx-${gameUid}`,
+          matchTitle: `${displayProvider} · ${displayGameName}`,
+          marketType: 'CASINO',
+          runnerName: `Round ${gameRound.slice(0, 12) || serialNumber.slice(0, 12)}`,
+          side: 'BACK',
+          odds: betAmount > 0 ? Math.max(1, Math.round((winAmount / betAmount) * 100) / 100) : 1,
+          stake: Math.max(0, Math.round(betAmount * 100) / 100),
+          potentialProfit: Math.max(0, roundNet),
+          liability: Math.max(0, Math.round(betAmount * 100) / 100),
+          status: roundNet >= 0 ? 'SETTLED_WON' : 'SETTLED_LOST',
+          pnl: roundNet,
+          placedAt: nowIso,
+        });
+      }
+
+      if (netDelta !== 0) {
+        db.ledger.unshift({
+          id: `led-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+          accountId: acc.id,
+          username: acc.username,
+          type: 'BET_SETTLED',
+          credit: netDelta > 0 ? netDelta : 0,
+          debit: netDelta < 0 ? Math.abs(netDelta) : 0,
+          balanceAfter: nextChips,
+          remark: `${displayProvider} · ${displayGameName} · Round ${gameRound.slice(0, 12)} (${serialNumber})`,
+          counterparty: displayProvider,
+          createdAt: nowIso,
+        });
+      }
+
+      appendNexxLog({
+        receivedAt: nowIso,
+        outcome: 'processed',
+        msg: 'Settlement processed',
+        member_account: memberAccount,
+        game_uid: gameUid,
+        game_round: gameRound,
+        serial_number: serialNumber,
+        bet_amount: betAmount,
+        win_amount: winAmount,
+        credit_amount: nextChips,
+      });
+
+      saveDatabase();
+    } catch (err) {
+      appendNexxLog({
+        receivedAt: nowIso,
+        outcome: 'error',
+        msg: err instanceof Error ? err.message : 'Settlement processing failed',
+      });
+      console.error('Nexx settlement callback error:', err);
+    }
+  };
+
+  // SDM-only Nexx Status, Sync, Whoami, GGR Balance, Callback Logs
+  app.get('/api/admin/nexx/status', requireAuth, requireAdminRole, (req: AuthedRequest, res) => {
+    if (req.auth?.role !== 'SDM') {
+      res.status(403).json({ error: 'Only Admin (Super Duper Master) can view Nexx API status.' });
+      return;
+    }
+    const cfg = getNexxConfig();
+    const cachedGamesCount = nexxAllGamesCache?.games.length
+      ?? Array.from(nexxBrandGamesCache.values()).reduce((sum, entry) => sum + entry.games.length, 0);
+    const status: NexxIntegrationStatus = {
+      configured: cfg.configured,
+      hasBaseUrl: cfg.hasBaseUrl,
+      baseUrlHost: cfg.baseUrlHost,
+      hasToken: cfg.hasToken,
+      hasSecret: cfg.hasSecret,
+      secretLengthValid: cfg.secretLengthValid,
+      currency: cfg.currency,
+      language: cfg.language,
+      userPrefix: cfg.userPrefix,
+      callbackEncryptedOnly: cfg.callbackEncryptedOnly,
+      callbackPath: '/api/nexx/callback',
+      usedFallback: cfg.usedFallback,
+      cachedProvidersCount: nexxProvidersCache?.providers.length || 0,
+      cachedGamesCount,
+      lastSyncedAt: nexxLastSyncedAt,
+      roundCount: ensureNexxRounds().length,
+      processedSerialCount: ensureNexxProcessedSerials().length,
+      providers: nexxProvidersCache?.providers || [],
+    };
+    res.json(status);
+  });
+
+  app.post('/api/admin/nexx/sync', requireAuth, requireAdminRole, async (req: AuthedRequest, res) => {
+    if (req.auth?.role !== 'SDM') {
+      res.status(403).json({ error: 'Only Admin (Super Duper Master) can sync Nexx providers and games.' });
+      return;
+    }
+    nexxProvidersCache = null;
+    nexxBrandGamesCache.clear();
+    nexxAllGamesCache = null;
+    const result = await fetchAllNexxGames(true);
+    res.json({
+      ok: !result.error || result.games.length > 0 || result.providers.length > 0,
+      providersCount: result.providers.length,
+      gamesCount: result.games.length,
+      lastSyncedAt: nexxLastSyncedAt,
+      providers: result.providers,
+      ...(result.error ? { error: result.error } : {}),
+    });
+  });
+
+  app.get('/api/admin/nexx/whoami', requireAuth, requireAdminRole, async (req: AuthedRequest, res) => {
+    if (req.auth?.role !== 'SDM') {
+      res.status(403).json({ error: 'Only Admin (Super Duper Master) can check server IP whitelist.' });
+      return;
+    }
+    const cfg = getNexxConfig();
+    if (!cfg.token || !cfg.baseUrl) {
+      res.status(503).json({ error: 'NEXX_TOKEN is not configured on server.' });
+      return;
+    }
+    const apiRes = await nexxFetchJson<{
+      code?: number;
+      msg?: string;
+      data?: { your_ip?: string; whitelist?: string[]; whitelisted?: boolean; note?: string };
+    }>(`/whoami?token=${encodeURIComponent(cfg.token)}`);
+    if (!apiRes.data || apiRes.data.code !== 0) {
+      res.status(502).json({ error: apiRes.data?.msg || apiRes.error || 'Failed to check server IP.' });
+      return;
+    }
+    res.json({
+      ok: true,
+      your_ip: apiRes.data.data?.your_ip || '',
+      whitelist: apiRes.data.data?.whitelist || [],
+      whitelisted: Boolean(apiRes.data.data?.whitelisted),
+      note: apiRes.data.data?.note || '',
+    });
+  });
+
+  app.get('/api/admin/nexx/ggr-balance', requireAuth, requireAdminRole, async (req: AuthedRequest, res) => {
+    if (req.auth?.role !== 'SDM') {
+      res.status(403).json({ error: 'Only Admin (Super Duper Master) can check GGR wallet balance.' });
+      return;
+    }
+    const cfg = getNexxConfig();
+    if (!cfg.token || !cfg.baseUrl) {
+      res.status(503).json({ error: 'NEXX_TOKEN is not configured on server.' });
+      return;
+    }
+    const apiRes = await nexxFetchJson<{
+      code?: number;
+      msg?: string;
+      data?: { wallet?: number };
+    }>(`/ggr-balance?token=${encodeURIComponent(cfg.token)}`);
+    if (!apiRes.data || apiRes.data.code !== 0) {
+      res.status(502).json({ error: apiRes.data?.msg || apiRes.error || 'Failed to fetch GGR balance.' });
+      return;
+    }
+    res.json({
+      ok: true,
+      wallet: Number(apiRes.data.data?.wallet ?? 0),
+    });
+  });
+
+  app.get('/api/admin/nexx/logs', requireAuth, requireAdminRole, (req: AuthedRequest, res) => {
+    if (req.auth?.role !== 'SDM') {
+      res.status(403).json({ error: 'Only Admin (Super Duper Master) can view Nexx callback logs.' });
+      return;
+    }
+    res.json({
+      logs: Array.isArray(db.nexxCallbackLogs) ? db.nexxCallbackLogs.slice(0, 100) : [],
+      roundCount: ensureNexxRounds().length,
+    });
+  });
+
+  // Explicit Client Nexx Catalog & Launch Routes
+  app.get('/api/client/nexx/providers', async (_req, res) => {
+    const cfg = getNexxConfig();
+    if (!cfg.configured) {
+      res.json({ configured: false, source: 'nexx', providers: [] });
+      return;
+    }
+    const result = await fetchNexxProviders(false);
+    const providers: BetnexProviderItem[] = result.providers.map((p) => ({
+      code: String(p.brand_id),
+      brandId: p.brand_id,
+      name: p.name,
+      logo: p.logo,
+      gameCount: p.game_count,
+      status: 1,
+      source: 'nexx',
+    }));
+    res.json({
+      configured: true,
+      source: 'nexx',
+      providers,
+      ...(result.error ? { error: result.error } : {}),
+    });
+  });
+
+  app.get('/api/client/nexx/games', async (req, res) => {
+    const cfg = getNexxConfig();
+    if (!cfg.configured) {
+      res.json({ configured: false, source: 'nexx', total: 0, categories: [], games: [] });
+      return;
+    }
+    const providerRaw = String(req.query.provider || 'ALL').trim();
+    const categoryFilter = String(req.query.category || 'ALL').trim();
+    const search = String(req.query.search || '').trim().toLowerCase();
+    const forceRefresh = req.query.refresh === '1';
+
+    let baseGames: BetnexCatalogGame[] = [];
+    let fetchError: string | undefined;
+
+    if (!providerRaw || providerRaw.toUpperCase() === 'ALL') {
+      const allRes = await fetchAllNexxGames(forceRefresh);
+      baseGames = allRes.games;
+      fetchError = allRes.error;
+    } else {
+      const brandId = Number(providerRaw);
+      if (!Number.isFinite(brandId) || brandId <= 0) {
+        res.status(400).json({ error: 'Valid numeric brand_id is required.' });
+        return;
+      }
+      const provList = await fetchNexxProviders(false);
+      const matched = provList.providers.find((p) => p.brand_id === brandId);
+      const resBrand = await fetchNexxGamesByBrand(brandId, matched, forceRefresh, search);
+      baseGames = resBrand.games;
+      fetchError = resBrand.error;
+    }
+
+    res.json(buildNexxGameListResponse(baseGames, providerRaw || 'ALL', categoryFilter, search, fetchError));
+  });
+
+  app.post('/api/client/nexx/launch', requireAuth, async (req: AuthedRequest, res) => {
+    const acc = db.accounts.find((a) => a.id === req.auth?.sub);
+    if (!acc || acc.role !== 'CLIENT') {
+      res.status(403).json({ error: 'Only client accounts can launch games.' });
+      return;
+    }
+    if (!requirePasswordChangeComplete(acc, res)) return;
+    const lock = isAccountEffectivelyLocked(acc);
+    if (lock.userLocked || lock.betLocked) {
+      res.status(403).json({ error: 'Account or betting is locked on your ID.' });
+      return;
+    }
+    if (!acc.enabledSports.includes('casino')) {
+      res.status(403).json({ error: 'Live Casino is not enabled on your branch.' });
+      return;
+    }
+    await launchNexxGameForClient(req, res, acc);
+  });
+
+  // Inbound Nexx Games Settlement Callback: respond 200 immediately, then process idempotently
+  app.post('/api/nexx/callback', (req: Request, res: Response) => {
+    const bodySnapshot = req.body;
+    res.status(200).json({ code: 0, msg: 'OK' });
+    setImmediate(() => {
+      processNexxSettlementCallback(bodySnapshot);
+    });
+  });
+
   app.post('/api/admin/betnex/sync-providers', requireAuth, requireAdminRole, async (req: AuthedRequest, res) => {
     if (req.auth?.role !== 'SDM') {
       res.status(403).json({ error: 'Only Admin (Super Duper Master) can sync BETNEX providers.' });
@@ -7184,8 +8130,29 @@ async function startServer(): Promise<void> {
     });
   });
 
-  // Public/Client BETNEX Lobby Catalog
+  // Public/Client Live Casino Lobby Catalog (serves Ashtrinox/Nexx when configured, else BETNEX)
   app.get('/api/client/betnex/providers', async (_req, res) => {
+    const nexxCfg = getNexxConfig();
+    if (nexxCfg.configured) {
+      const result = await fetchNexxProviders(false);
+      const providers: BetnexProviderItem[] = result.providers.map((p) => ({
+        code: String(p.brand_id),
+        brandId: p.brand_id,
+        name: p.name,
+        logo: p.logo,
+        gameCount: p.game_count,
+        status: 1,
+        source: 'nexx',
+      }));
+      res.json({
+        configured: true,
+        source: 'nexx',
+        mode: 'production',
+        providers,
+        ...(result.error ? { error: result.error } : {}),
+      });
+      return;
+    }
     const cfg = getBetnexConfig();
     if (!cfg.configured) {
       res.json({ configured: false, mode: cfg.mode, providers: [] });
@@ -7194,6 +8161,7 @@ async function startServer(): Promise<void> {
     const result = await fetchBetnexProviders(false);
     res.json({
       configured: true,
+      source: 'betnex',
       mode: cfg.mode,
       providers: result.providers,
       ...(result.error ? { error: result.error } : {}),
@@ -7201,6 +8169,34 @@ async function startServer(): Promise<void> {
   });
 
   app.get('/api/client/betnex/games', async (req, res) => {
+    const nexxCfg = getNexxConfig();
+    if (nexxCfg.configured) {
+      const providerRaw = String(req.query.provider || 'ALL').trim();
+      const categoryFilter = String(req.query.category || 'ALL').trim();
+      const search = String(req.query.search || '').trim().toLowerCase();
+      const forceRefresh = req.query.refresh === '1';
+
+      let baseGames: BetnexCatalogGame[] = [];
+      let fetchError: string | undefined;
+
+      if (!providerRaw || providerRaw.toUpperCase() === 'ALL') {
+        const allRes = await fetchAllNexxGames(forceRefresh);
+        baseGames = allRes.games;
+        fetchError = allRes.error;
+      } else {
+        const brandId = Number(providerRaw);
+        if (Number.isFinite(brandId) && brandId > 0) {
+          const provList = await fetchNexxProviders(false);
+          const matched = provList.providers.find((p) => p.brand_id === brandId);
+          const resBrand = await fetchNexxGamesByBrand(brandId, matched, forceRefresh, search);
+          baseGames = resBrand.games;
+          fetchError = resBrand.error;
+        }
+      }
+      res.json(buildNexxGameListResponse(baseGames, providerRaw || 'ALL', categoryFilter, search, fetchError));
+      return;
+    }
+
     const cfg = getBetnexConfig();
     if (!cfg.configured) {
       res.json({ configured: false, total: 0, categories: [], games: [] });
@@ -7284,9 +8280,15 @@ async function startServer(): Promise<void> {
       return;
     }
 
+    const nexxCfg = getNexxConfig();
+    if (nexxCfg.configured || req.body?.source === 'nexx') {
+      await launchNexxGameForClient(req, res, acc);
+      return;
+    }
+
     const cfg = getBetnexConfig();
     if (!cfg.configured) {
-      res.status(503).json({ error: 'BETNEX API key is not configured on server yet.' });
+      res.status(503).json({ error: 'Live Game API is not configured on server yet.' });
       return;
     }
 

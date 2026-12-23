@@ -384,20 +384,28 @@ export interface ApilxIntegrationStatus {
 export interface BetnexProviderItem {
   code: string;
   name: string;
+  brandId?: number;
+  logo?: string;
+  gameCount?: number;
   currency?: string;
   lang?: string;
   status: number;
+  source?: 'nexx' | 'betnex';
 }
 
 export interface BetnexCatalogGame {
   id: string;
+  gameUid?: string;
   name: string;
   img: string;
   type: string;
   category?: string;
   provider: string;
   providerName?: string;
+  providerLogo?: string;
+  brandId?: number;
   status?: number;
+  source?: 'nexx' | 'betnex';
 }
 
 export interface BetnexIntegrationStatus {
@@ -412,4 +420,37 @@ export interface BetnexIntegrationStatus {
   roundCount: number;
   callbackPath: string;
 }
+
+export interface NexxProviderSummary {
+  brand_id: number;
+  name: string;
+  logo?: string;
+  game_count: number;
+}
+
+export interface NexxIntegrationStatus {
+  configured: boolean;
+  hasBaseUrl: boolean;
+  baseUrlHost: string;
+  hasToken: boolean;
+  hasSecret: boolean;
+  secretLengthValid: boolean;
+  currency: string;
+  language: string;
+  userPrefix: string;
+  callbackEncryptedOnly: boolean;
+  callbackPath: string;
+  usedFallback: {
+    baseUrl: boolean;
+    token: boolean;
+    secret: boolean;
+  };
+  cachedProvidersCount: number;
+  cachedGamesCount: number;
+  lastSyncedAt: string | null;
+  roundCount: number;
+  processedSerialCount: number;
+  providers: NexxProviderSummary[];
+}
+
 

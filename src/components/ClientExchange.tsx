@@ -305,6 +305,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
   const [betnexVisibleCount, setBetnexVisibleCount] = useState<number>(24);
   const [betnexLaunching, setBetnexLaunching] = useState<boolean>(false);
   const [betnexLaunchError, setBetnexLaunchError] = useState<string>('');
+  const [casinoGroupMode, setCasinoGroupMode] = useState<'provider' | 'category'>('provider');
 
   useEffect(() => {
     if (!authToken || !activeBetnexSession) return;
@@ -459,6 +460,34 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
       ),
     }));
   }, [betnexActiveCategories, betnexSearchedGames]);
+
+  const groupedBetnexProviders = useMemo(() => {
+    const map = new Map<
+      string,
+      { key: string; name: string; logo: string; games: BetnexCatalogGame[]; count: number }
+    >();
+    for (const g of filteredBetnexGames) {
+      const key = g.provider || g.providerName || 'other';
+      const existing = map.get(key);
+      if (existing) {
+        existing.games.push(g);
+        existing.count += 1;
+        if (!existing.logo && g.providerLogo) existing.logo = g.providerLogo;
+      } else {
+        const provMeta = betnexProviders.find((p) => p.code === key);
+        map.set(key, {
+          key,
+          name: g.providerName || provMeta?.name || key,
+          logo: g.providerLogo || provMeta?.logo || '',
+          games: [g],
+          count: 1,
+        });
+      }
+    }
+    return Array.from(map.values()).sort(
+      (a, b) => b.count - a.count || a.name.localeCompare(b.name)
+    );
+  }, [filteredBetnexGames, betnexProviders]);
 
   const getBetnexCategoryIcon = (catKey: string): React.ComponentType<{ className?: string }> => {
     const k = catKey.toLowerCase();
@@ -3200,7 +3229,32 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                       </div>
                     </div>
 
-                    <div className="relative flex-1 min-w-[200px] max-w-sm">
+                      <div className="flex items-center gap-1 bg-[#241f0c] border border-[#f5cc2e]/35 rounded-full p-0.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setCasinoGroupMode('provider')}
+                          className={`px-3 py-1 rounded-full text-[10px] font-bold transition-colors ${
+                            casinoGroupMode === 'provider'
+                              ? 'bg-[#f5cc2e] text-[#14120a]'
+                              : 'text-[#d9d2bc] hover:text-white'
+                          }`}
+                        >
+                          Provider List
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setCasinoGroupMode('category')}
+                          className={`px-3 py-1 rounded-full text-[10px] font-bold transition-colors ${
+                            casinoGroupMode === 'category'
+                              ? 'bg-[#f5cc2e] text-[#14120a]'
+                              : 'text-[#d9d2bc] hover:text-white'
+                          }`}
+                        >
+                          Category
+                        </button>
+                      </div>
+
+                      <div className="relative flex-1 min-w-[200px] max-w-sm">
                       <Search className="w-3.5 h-3.5 text-[#f5cc2e] absolute left-3 top-1/2 -translate-y-1/2" />
                       <input
                         type="text"
@@ -3299,13 +3353,30 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                               setBetnexSelectedCategory('ALL');
                               setBetnexVisibleCount(24);
                             }}
-                            className={`px-3 py-1.5 rounded-lg border text-xs font-extrabold uppercase shrink-0 transition-colors ${
+                            className={`px-3 py-1.5 rounded-lg border text-xs font-extrabold uppercase shrink-0 transition-colors inline-flex items-center gap-1.5 ${
                               active
                                 ? 'bg-[#f5cc2e] border-[#f5cc2e] text-[#14120a]'
                                 : 'bg-[#211d0f] border-white/15 text-white hover:border-[#f5cc2e]/60'
                             }`}
                           >
-                            {prov.name || prov.code}
+                            {prov.logo && (
+                              <img
+                                src={prov.logo}
+                                alt={prov.name}
+                                className="w-4 h-4 rounded-sm object-contain bg-black/20"
+                                loading="lazy"
+                              />
+                            )}
+                            <span>{prov.name || prov.code}</span>
+                            {typeof prov.gameCount === 'number' && prov.gameCount > 0 && (
+                              <span
+                                className={`text-[10px] px-1.5 py-0.5 rounded ${
+                                  active ? 'bg-black/15 text-[#14120a]' : 'bg-white/10 text-[#f5cc2e]'
+                                }`}
+                              >
+                                {prov.gameCount}
+                              </span>
+                            )}
                           </button>
                         );
                       })}
@@ -3329,11 +3400,91 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
 
                   {!betnexConfigured ? (
                     <div className="rounded-xl bg-[#14120a] border border-white/10 p-6 text-center text-xs text-[#c7bfa2]">
-                      Live casino API is connecting. Please check server configuration.
+                      Live games are not connected yet. Set <span className="font-mono text-[#f5cc2e]">NEXX_TOKEN</span> and <span className="font-mono text-[#f5cc2e]">NEXX_SECRET</span> in server variables to load all providers and games.
                     </div>
                   ) : betnexGamesLoading ? (
                     <div className="rounded-xl bg-[#14120a] border border-white/10 p-8 text-center text-xs text-[#c7bfa2]">
-                      Loading live casino games...
+                      Loading all providers &amp; live games...
+                    </div>
+                  ) : casinoGroupMode === 'provider' &&
+                    betnexSelectedProvider === 'ALL' &&
+                    !betnexSearch.trim() &&
+                    groupedBetnexProviders.length > 0 ? (
+                    <div className="space-y-5">
+                      {groupedBetnexProviders.map((group) => (
+                        <div key={`prov-list-${group.key}`} className="space-y-2.5">
+                          <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-white/10">
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              {group.logo ? (
+                                <img
+                                  src={group.logo}
+                                  alt={group.name}
+                                  loading="lazy"
+                                  className="w-7 h-7 rounded bg-black/40 border border-white/15 object-contain p-0.5 shrink-0"
+                                />
+                              ) : (
+                                <span className="w-7 h-7 rounded bg-[#241f0c] border border-[#f5cc2e]/40 text-[#f5cc2e] flex items-center justify-center shrink-0">
+                                  <Dice5 className="w-3.5 h-3.5" />
+                                </span>
+                              )}
+                              <h3 className="font-display italic font-extrabold text-base sm:text-lg tracking-wide text-white uppercase truncate">
+                                {group.name}
+                              </h3>
+                              <span className="px-2 py-0.5 rounded bg-[#241f0c] border border-[#f5cc2e]/40 text-[10px] font-bold text-[#f5cc2e] shrink-0">
+                                {group.count} Games
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setBetnexSelectedProvider(group.key);
+                                setBetnexVisibleCount(48);
+                              }}
+                              className="text-xs font-bold text-[#f5cc2e] hover:underline shrink-0"
+                            >
+                              View All →
+                            </button>
+                          </div>
+                          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5">
+                            {group.games.slice(0, 8).map((game) => (
+                              <button
+                                key={`prov-${group.key}-${game.id}`}
+                                type="button"
+                                disabled={betnexLaunching}
+                                onClick={() => void handleLaunchBetnexGame(game)}
+                                className="group rounded-xl overflow-hidden bg-[#1e1a0d] border border-white/15 hover:border-[#f5cc2e] text-left transition-all flex flex-col"
+                              >
+                                <div className="relative aspect-[4/3] w-full bg-[#100e07] overflow-hidden">
+                                  {game.img ? (
+                                    <img
+                                      src={game.img}
+                                      alt={game.name}
+                                      loading="lazy"
+                                      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                                    />
+                                  ) : (
+                                    <div className="w-full h-full flex items-center justify-center text-[#f5cc2e]/40">
+                                      <Dice5 className="w-8 h-8" />
+                                    </div>
+                                  )}
+                                  <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-black/75 text-[9px] font-bold text-[#f5cc2e] uppercase">
+                                    {game.category || game.type}
+                                  </span>
+                                  <span className="absolute bottom-1.5 right-1.5 px-2.5 py-0.5 rounded bg-[#f5cc2e] text-[#14120a] text-[10px] font-extrabold opacity-95 group-hover:opacity-100">
+                                    PLAY NOW
+                                  </span>
+                                </div>
+                                <div className="p-2.5 space-y-0.5">
+                                  <div className="text-xs font-bold text-white truncate">{game.name}</div>
+                                  <div className="text-[10px] text-[#c7bfa2] uppercase truncate">
+                                    {game.providerName || group.name} · #{game.id}
+                                  </div>
+                                </div>
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      ))}
                     </div>
                   ) : betnexSelectedCategory === 'ALL' && !betnexSearch.trim() && groupedBetnexCategories.length > 1 ? (
                     <div className="space-y-5">

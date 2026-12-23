@@ -54,6 +54,7 @@ import type {
   GameApiConfigPublic,
   LedgerEntry,
   MatchMarket,
+  NexxIntegrationStatus,
   PLTrends30d,
   SettlementRecord,
   ShortLinkItem,
@@ -239,8 +240,34 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const [sessionExpiresAt, setSessionExpiresAt] = useState<number | null>(null);
   const [gameApis, setGameApis] = useState<GameApiConfigPublic[]>([]);
   const [betnexStatus, setBetnexStatus] = useState<BetnexIntegrationStatus | null>(null);
+  const [liveGameEnvStatus, setLiveGameEnvStatus] = useState<{
+    configured: boolean;
+    fullyConfigured: boolean;
+    hasBaseUrl: boolean;
+    baseUrlHost: string;
+    hasAgentId: boolean;
+    hasToken: boolean;
+    hasSecretKey: boolean;
+    usedFallback?: {
+      baseUrl: boolean;
+      agentId: boolean;
+      token: boolean;
+      secretKey: boolean;
+    };
+    variableNames: string[];
+  } | null>(null);
   const [betnexSyncBusy, setBetnexSyncBusy] = useState(false);
   const [betnexSyncMessage, setBetnexSyncMessage] = useState<string>('');
+  const [nexxStatus, setNexxStatus] = useState<NexxIntegrationStatus | null>(null);
+  const [nexxBusyAction, setNexxBusyAction] = useState<'sync' | 'whoami' | 'ggr' | null>(null);
+  const [nexxActionMessage, setNexxActionMessage] = useState<string>('');
+  const [nexxWhoami, setNexxWhoami] = useState<{
+    your_ip: string;
+    whitelist: string[];
+    whitelisted: boolean;
+    note: string;
+  } | null>(null);
+  const [nexxGgrWallet, setNexxGgrWallet] = useState<number | null>(null);
   const [copiedCallbackPath, setCopiedCallbackPath] = useState<string | null>(null);
   const [matches, setMatches] = useState<MatchMarket[]>([]);
   const [bets, setBets] = useState<BetRecord[]>([]);
@@ -613,10 +640,117 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               if (st) setBetnexStatus(st);
             })
             .catch(() => {});
+          fetch('/api/admin/game-api-env/status', {
+            headers: { Authorization: `Bearer ${authTok}` },
+          })
+            .then((r) => (r.ok ? r.json() : null))
+            .then((st) => {
+              if (st) setLiveGameEnvStatus(st);
+            })
+            .catch(() => {});
+          fetch('/api/admin/nexx/status', {
+            headers: { Authorization: `Bearer ${authTok}` },
+          })
+            .then((r) => (r.ok ? r.json() : null))
+            .then((st) => {
+              if (st) setNexxStatus(st);
+            })
+            .catch(() => {});
         }
       }
     } finally {
       if (!silent) setLoadingOverview(false);
+    }
+  };
+
+  const handleSyncNexxCatalog = async () => {
+    if (!token) return;
+    setNexxBusyAction('sync');
+    setNexxActionMessage('');
+    try {
+      const res = await fetch('/api/admin/nexx/sync', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        providersCount?: number;
+        gamesCount?: number;
+        error?: string;
+      } | null;
+      if (!res.ok || (data?.error && !data?.providersCount && !data?.gamesCount)) {
+        setNexxActionMessage(data?.error || 'Failed to sync Nexx providers & games.');
+      } else {
+        setNexxActionMessage(
+          `Synced ${data?.providersCount ?? 0} providers and ${data?.gamesCount ?? 0} live games.`
+        );
+      }
+      const stRes = await fetch('/api/admin/nexx/status', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (stRes.ok) {
+        setNexxStatus((await stRes.json()) as NexxIntegrationStatus);
+      }
+    } finally {
+      setNexxBusyAction(null);
+    }
+  };
+
+  const handleCheckNexxWhoami = async () => {
+    if (!token) return;
+    setNexxBusyAction('whoami');
+    setNexxActionMessage('');
+    try {
+      const res = await fetch('/api/admin/nexx/whoami', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        your_ip?: string;
+        whitelist?: string[];
+        whitelisted?: boolean;
+        note?: string;
+        error?: string;
+      } | null;
+      if (!res.ok || !data?.ok) {
+        setNexxActionMessage(data?.error || 'Could not check server IP.');
+        return;
+      }
+      setNexxWhoami({
+        your_ip: data.your_ip || '',
+        whitelist: data.whitelist || [],
+        whitelisted: Boolean(data.whitelisted),
+        note: data.note || '',
+      });
+      setNexxActionMessage(
+        `Server IP: ${data.your_ip || 'unknown'} · ${data.whitelisted ? 'Whitelisted' : 'Not whitelisted yet'}`
+      );
+    } finally {
+      setNexxBusyAction(null);
+    }
+  };
+
+  const handleCheckNexxGgr = async () => {
+    if (!token) return;
+    setNexxBusyAction('ggr');
+    setNexxActionMessage('');
+    try {
+      const res = await fetch('/api/admin/nexx/ggr-balance', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        wallet?: number;
+        error?: string;
+      } | null;
+      if (!res.ok || !data?.ok) {
+        setNexxActionMessage(data?.error || 'Could not fetch GGR wallet balance.');
+        return;
+      }
+      setNexxGgrWallet(Number(data.wallet ?? 0));
+      setNexxActionMessage(`GGR Prepaid Wallet Balance: ${Number(data.wallet ?? 0).toLocaleString('en-IN')}`);
+    } finally {
+      setNexxBusyAction(null);
     }
   };
 
@@ -7117,6 +7251,232 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               </div>
             </section>
 
+            {/* Ashtrinox / Nexx Games API v1 (Read-Only Server Variables + Sync + IP Check) */}
+            <section className="rounded-lg bg-white border border-slate-200 p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200">
+                <div>
+                  <h2 className="font-display font-bold text-lg text-slate-900">
+                    Ashtrinox / Nexx Games API v1 (Live Catalog &amp; Settlements)
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    Base URL: <span className="font-mono text-slate-700">https://intapi.nexx.games/api/v1</span> · Set <span className="font-mono">NEXX_TOKEN</span> &amp; 32-char <span className="font-mono">NEXX_SECRET</span> in <span className="font-semibold text-slate-700">Railway → Service → Variables</span>.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span
+                    className={`text-[11px] font-bold px-2.5 py-1 rounded ${
+                      nexxStatus?.configured
+                        ? 'bg-emerald-100 text-emerald-800'
+                        : nexxStatus?.hasSecret && !nexxStatus?.secretLengthValid
+                          ? 'bg-rose-100 text-rose-800'
+                          : 'bg-amber-100 text-amber-800'
+                    }`}
+                  >
+                    {nexxStatus?.configured
+                      ? `Connected · ${nexxStatus.cachedProvidersCount} Providers · ${nexxStatus.cachedGamesCount} Games`
+                      : nexxStatus?.hasSecret && !nexxStatus?.secretLengthValid
+                        ? 'NEXX_SECRET must be 32 chars'
+                        : 'Set NEXX_TOKEN & NEXX_SECRET'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const template = [
+                        'NEXX_BASE_URL=https://intapi.nexx.games/api/v1',
+                        'NEXX_TOKEN=',
+                        'NEXX_SECRET=',
+                        'NEXX_CURRENCY=INR',
+                        'NEXX_LANGUAGE=en',
+                      ].join('\n');
+                      if (typeof navigator !== 'undefined' && navigator.clipboard) {
+                        navigator.clipboard.writeText(template).then(() => {
+                          setCopiedCallbackPath('nexx-env');
+                          setTimeout(() => setCopiedCallbackPath(null), 1800);
+                        }).catch(() => {});
+                      }
+                    }}
+                    className="px-3 py-1.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-900 border border-slate-300 text-[11px] font-bold inline-flex items-center gap-1"
+                  >
+                    <Copy className="w-3 h-3" />
+                    <span>{copiedCallbackPath === 'nexx-env' ? 'Copied Template' : 'Copy Variable Names'}</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-2.5 text-xs">
+                {[
+                  {
+                    name: 'NEXX_BASE_URL',
+                    ok: Boolean(nexxStatus?.hasBaseUrl),
+                    detail: nexxStatus?.baseUrlHost || 'Missing',
+                  },
+                  {
+                    name: 'NEXX_TOKEN',
+                    ok: Boolean(nexxStatus?.hasToken),
+                    detail: nexxStatus?.hasToken ? 'Configured' : 'Missing',
+                  },
+                  {
+                    name: 'NEXX_SECRET (32 ch)',
+                    ok: Boolean(nexxStatus?.hasSecret && nexxStatus?.secretLengthValid),
+                    detail: nexxStatus?.hasSecret
+                      ? nexxStatus.secretLengthValid
+                        ? 'Configured (32 chars)'
+                        : 'Invalid Length'
+                      : 'Missing',
+                  },
+                  {
+                    name: 'Synced Games',
+                    ok: Boolean((nexxStatus?.cachedGamesCount || 0) > 0),
+                    detail: `${nexxStatus?.cachedProvidersCount || 0} Prov · ${nexxStatus?.cachedGamesCount || 0} Games`,
+                  },
+                  {
+                    name: 'Settled Rounds',
+                    ok: Boolean((nexxStatus?.roundCount || 0) > 0),
+                    detail: `${nexxStatus?.roundCount || 0} Rounds · ${nexxStatus?.currency || 'INR'}`,
+                  },
+                ].map((item) => (
+                  <div key={item.name} className="p-2.5 rounded border border-slate-200 bg-slate-50 space-y-1">
+                    <div className="font-mono font-semibold text-[11px] text-slate-800 break-all">{item.name}</div>
+                    <div className={`font-bold ${item.ok ? 'text-emerald-700' : 'text-amber-700'}`}>
+                      {item.detail}
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={nexxBusyAction !== null}
+                  onClick={handleSyncNexxCatalog}
+                  className="px-3.5 py-1.5 rounded bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-1.5"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${nexxBusyAction === 'sync' ? 'animate-spin' : ''}`} />
+                  <span>{nexxBusyAction === 'sync' ? 'Syncing All Games...' : 'Sync All Providers & Games'}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={nexxBusyAction !== null}
+                  onClick={handleCheckNexxWhoami}
+                  className="px-3 py-1.5 rounded bg-slate-100 hover:bg-slate-200 disabled:opacity-60 text-slate-900 border border-slate-300 text-xs font-bold"
+                >
+                  {nexxBusyAction === 'whoami' ? 'Checking IP...' : 'Check Server IP (Whitelist)'}
+                </button>
+                <button
+                  type="button"
+                  disabled={nexxBusyAction !== null}
+                  onClick={handleCheckNexxGgr}
+                  className="px-3 py-1.5 rounded bg-slate-100 hover:bg-slate-200 disabled:opacity-60 text-slate-900 border border-slate-300 text-xs font-bold"
+                >
+                  {nexxBusyAction === 'ggr' ? 'Checking GGR...' : 'Check GGR Balance'}
+                </button>
+                {nexxGgrWallet !== null && (
+                  <span className="px-2.5 py-1 rounded bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold">
+                    GGR Wallet: {nexxGgrWallet.toLocaleString('en-IN')}
+                  </span>
+                )}
+              </div>
+
+              {nexxActionMessage && (
+                <div className="p-2.5 rounded border border-slate-200 bg-slate-50 text-xs text-slate-800">
+                  {nexxActionMessage}
+                </div>
+              )}
+
+              {nexxWhoami && (
+                <div className="p-3 rounded border border-slate-200 bg-slate-50 text-xs flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="font-bold text-slate-900">
+                      Outgoing Server IP: <span className="font-mono">{nexxWhoami.your_ip}</span>{' '}
+                      <span className={nexxWhoami.whitelisted ? 'text-emerald-700' : 'text-amber-700'}>
+                        ({nexxWhoami.whitelisted ? 'Whitelisted' : 'Not Whitelisted'})
+                      </span>
+                    </div>
+                    {nexxWhoami.note && <div className="text-slate-600 mt-0.5">{nexxWhoami.note}</div>}
+                  </div>
+                  {nexxWhoami.your_ip && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (typeof navigator !== 'undefined' && navigator.clipboard) {
+                          navigator.clipboard.writeText(nexxWhoami.your_ip).then(() => {
+                            setCopiedCallbackPath('nexx-ip');
+                            setTimeout(() => setCopiedCallbackPath(null), 1800);
+                          }).catch(() => {});
+                        }
+                      }}
+                      className="px-2.5 py-1 rounded bg-slate-900 text-white font-semibold inline-flex items-center gap-1"
+                    >
+                      <Copy className="w-3 h-3" />
+                      <span>{copiedCallbackPath === 'nexx-ip' ? 'Copied IP' : 'Copy IP'}</span>
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {(() => {
+                const origin = typeof window !== 'undefined' ? window.location.origin : '';
+                const cbUrl = `${origin}${nexxStatus?.callbackPath || '/api/nexx/callback'}`;
+                return (
+                  <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded border border-slate-200 bg-slate-50 text-xs">
+                    <div className="min-w-0">
+                      <div className="font-bold text-slate-900">Ashtrinox / Nexx Settlement Callback URL</div>
+                      <div className="font-mono text-[11px] text-slate-600 break-all">POST {cbUrl}</div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (typeof navigator !== 'undefined' && navigator.clipboard) {
+                          navigator.clipboard.writeText(cbUrl).then(() => {
+                            setCopiedCallbackPath('nexx-cb');
+                            setTimeout(() => setCopiedCallbackPath(null), 1800);
+                          }).catch(() => {});
+                        }
+                      }}
+                      className="px-2.5 py-1.5 rounded bg-slate-900 hover:bg-slate-800 text-white font-semibold inline-flex items-center gap-1 shrink-0"
+                    >
+                      <Copy className="w-3 h-3" />
+                      <span>{copiedCallbackPath === 'nexx-cb' ? 'Copied' : 'Copy Callback URL'}</span>
+                    </button>
+                  </div>
+                );
+              })()}
+
+              {nexxStatus && nexxStatus.providers.length > 0 && (
+                <div className="overflow-x-auto border border-slate-200 rounded">
+                  <table className="w-full text-xs text-left">
+                    <thead className="bg-slate-100 text-slate-700 font-bold">
+                      <tr>
+                        <th className="px-3 py-2">Provider Name</th>
+                        <th className="px-3 py-2">Brand ID</th>
+                        <th className="px-3 py-2 text-right">Games</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200">
+                      {nexxStatus.providers.map((p) => (
+                        <tr key={p.brand_id} className="hover:bg-slate-50">
+                          <td className="px-3 py-1.5 font-semibold text-slate-900 flex items-center gap-2">
+                            {p.logo && (
+                              <img src={p.logo} alt={p.name} className="w-5 h-5 rounded object-contain bg-slate-100" loading="lazy" />
+                            )}
+                            <span>{p.name}</span>
+                          </td>
+                          <td className="px-3 py-1.5 font-mono text-slate-600">{p.brand_id}</td>
+                          <td className="px-3 py-1.5 text-right font-bold text-slate-900">{p.game_count}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
+              {liveGameEnvStatus && !nexxStatus?.configured && (
+                <div className="text-[11px] text-slate-500">
+                  Fallback env names <span className="font-mono">GAME_API_BASE_URL</span>, <span className="font-mono">GAME_API_TOKEN</span>, and <span className="font-mono">GAME_API_SECRET_KEY</span> are also accepted automatically.
+                </div>
+              )}
+            </section>
+
             {/* BETNEX API v1 Live Casino Integration & System Callback */}
             <section className="rounded-lg bg-white border border-slate-200 p-5 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200">
@@ -7594,6 +7954,16 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                 Monitor matched volume across all branches, suspend betting, or declare winning runner to settle all open bets.
               </p>
             </div>
+            {matches.length === 0 ? (
+              <div className="rounded-lg border border-dashed border-slate-300 bg-slate-50 p-8 text-center space-y-2">
+                <div className="font-display font-bold text-base text-slate-800">
+                  No demo or live markets listed right now
+                </div>
+                <p className="text-xs text-slate-500">
+                  All demo games have been removed. Connect your live Game API in Game APIs &amp; Casino to publish real markets.
+                </p>
+              </div>
+            ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {matches.map((m) => {
                 const matchBets = bets.filter((b) => b.matchId === m.id);
@@ -7609,17 +7979,42 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                         </div>
                         <div className="font-display font-bold text-base text-slate-900">{m.title}</div>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => handleToggleMatchLock(m)}
-                        className={`px-3 py-1 rounded text-xs font-bold ${
-                          m.betLocked
-                            ? 'bg-rose-600 text-white'
-                            : 'bg-emerald-600 text-white hover:bg-emerald-700'
-                        }`}
-                      >
-                        {m.betLocked ? 'Locked (Click Unlock)' : 'Active (Lock Bets)'}
-                      </button>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => handleToggleMatchLock(m)}
+                          className={`px-3 py-1 rounded text-xs font-bold ${
+                            m.betLocked
+                              ? 'bg-rose-600 text-white'
+                              : 'bg-emerald-600 text-white hover:bg-emerald-700'
+                          }`}
+                        >
+                          {m.betLocked ? 'Locked (Click Unlock)' : 'Active (Lock Bets)'}
+                        </button>
+                        {isAdminRoot && openBets.length === 0 && (
+                          <button
+                            type="button"
+                            title="Remove Match"
+                            onClick={async () => {
+                              if (!token) return;
+                              const res = await fetch(`/api/admin/matches/${encodeURIComponent(m.id)}`, {
+                                method: 'DELETE',
+                                headers: { Authorization: `Bearer ${token}` },
+                              });
+                              const data = await res.json().catch(() => ({}));
+                              if (!res.ok) {
+                                setAdminToast(data.error || 'Could not remove match.');
+                              } else {
+                                setAdminToast(`Removed "${m.title}".`);
+                                await loadOverview(token);
+                              }
+                            }}
+                            className="p-1.5 rounded bg-rose-100 hover:bg-rose-600 text-rose-700 hover:text-white transition-colors"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
                     </div>
                     <div className="flex items-center justify-between text-xs pt-2 border-t border-slate-200 tabular-nums">
                       <span className="text-slate-600">
@@ -7659,6 +8054,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                 );
               })}
             </div>
+            )}
           </section>
         )}
       </main>
