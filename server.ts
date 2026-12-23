@@ -26,6 +26,7 @@ import type {
   BucketStatus,
   CasinoGameItem,
   ClientWithdrawBankAccount,
+  SdmMultiPermission,
   DailyBranchPLEntry,
   DepositWithdrawRequest,
   DomainConfig,
@@ -96,9 +97,42 @@ const SESSION_SECRET = resolvePersistentSessionSecret();
 
 interface StoredAccount extends AccountPublic {
   passwordHash: string;
+  withdrawPasswordHash?: string;
   twoFactorSecret?: string;
   twoFactorPendingSecret?: string;
   twoFactorEnabledAt?: string;
+}
+
+const ALL_SDM_MULTI_PERMISSIONS: SdmMultiPermission[] = [
+  'deposit_withdraw',
+  'password_reset',
+  'settlement',
+  'chip_summary',
+  'settlement_report',
+  'settlement_page',
+  'auth_remove',
+  'client_withdraw_pw_reset',
+  'dashboard_pw_reset',
+];
+
+function sanitizeSdmPermissions(raw: unknown): SdmMultiPermission[] {
+  if (!Array.isArray(raw)) return [];
+  const allowed = new Set<string>(ALL_SDM_MULTI_PERMISSIONS);
+  const out: SdmMultiPermission[] = [];
+  for (const item of raw) {
+    const key = String(item || '').trim();
+    if (allowed.has(key) && !out.includes(key as SdmMultiPermission)) {
+      out.push(key as SdmMultiPermission);
+    }
+  }
+  return out;
+}
+
+function hasSdmPermission(caller: StoredAccount, perm: SdmMultiPermission): boolean {
+  if (caller.role !== 'SDM') return false;
+  if (!caller.isMultiLogin) return true;
+  if (!Array.isArray(caller.sdmPermissions)) return true; // legacy multi-login fallback
+  return caller.sdmPermissions.includes(perm);
 }
 
 interface StoredGameApiConfig {
@@ -146,6 +180,7 @@ interface WinzillDatabase {
   sdmRecoveryHash?: string;
   supportPhone?: string;
   supportWhatsapp?: string;
+  withdrawPasswordResetUrl?: string;
   apkDownloadUrl?: string;
   bonusConfig?: BonusConfig;
   domainConfig?: DomainConfig;
@@ -898,6 +933,7 @@ function createSeedDatabase(): WinzillDatabase {
     defaultSessionExpiryMinutes: 720,
     supportPhone: '',
     supportWhatsapp: 'https://wa.me/919999999999',
+    withdrawPasswordResetUrl: '',
     apkDownloadUrl: '',
     bonusConfig: createDefaultBonusConfig(),
     domainConfig: createDefaultDomainConfig(),
@@ -1103,6 +1139,8 @@ function normalizeLoadedDb(parsed: Partial<WinzillDatabase>): {
     sdmRecoveryHash: parsed.sdmRecoveryHash,
     supportPhone: typeof parsed.supportPhone === 'string' ? parsed.supportPhone : '',
     supportWhatsapp: typeof parsed.supportWhatsapp === 'string' ? parsed.supportWhatsapp : seed.supportWhatsapp,
+    withdrawPasswordResetUrl:
+      typeof parsed.withdrawPasswordResetUrl === 'string' ? parsed.withdrawPasswordResetUrl : '',
     apkDownloadUrl: typeof parsed.apkDownloadUrl === 'string' ? parsed.apkDownloadUrl : '',
     bonusConfig: parsed.bonusConfig
       ? {
@@ -1433,6 +1471,7 @@ function computeClientDepositCount(clientId: string): number {
 function toPublicAccount(acc: StoredAccount): AccountPublic {
   const {
     passwordHash: _ignored,
+    withdrawPasswordHash,
     twoFactorSecret,
     twoFactorPendingSecret: _pendingIgnored,
     twoFactorEnabledAt: _enabledAtIgnored,
@@ -1446,6 +1485,11 @@ function toPublicAccount(acc: StoredAccount): AccountPublic {
       : computeClientDownlineStats(acc.id);
   return {
     ...rest,
+    hasWithdrawPassword: acc.role === 'CLIENT' ? Boolean(withdrawPasswordHash) : undefined,
+    sdmPermissions:
+      acc.role === 'SDM' && acc.isMultiLogin && Array.isArray(acc.sdmPermissions)
+        ? acc.sdmPermissions
+        : undefined,
     downlevelBalance:
       acc.role === 'CLIENT'
         ? 0
@@ -1704,7 +1748,7 @@ function executeAccountSettlement(params: {
     debit: isBookPlus ? 0 : amount,
     balanceAfter: target.chips,
     remark: `${
-      transactionType === 'AUTO' ? `auto monday settling (${serialNumber})` : `${method} (${serialNumber})`
+      transactionType === 'AUTO' ? `auto /monday settling (${serialNumber})` : `${method} (${serialNumber})`
     } Settlement (${isBookPlus ? 'Book + -> Points Added, Report: -' : 'Book - -> Points Cut, Report: +'}${amount.toLocaleString()}): ${remark}`,
     counterparty: settledByUsername,
     createdAt: now,
@@ -2356,6 +2400,7 @@ async function startServer(): Promise<void> {
       newsTicker: db.newsTicker,
       supportPhone: db.supportPhone || '',
       supportWhatsapp: db.supportWhatsapp || '',
+      withdrawPasswordResetUrl: db.withdrawPasswordResetUrl || '',
       apkDownloadUrl: db.apkDownloadUrl || '',
       bonusConfig: db.bonusConfig || createDefaultBonusConfig(),
       domainConfig: db.domainConfig || createDefaultDomainConfig(),
@@ -3041,6 +3086,18 @@ async function startServer(): Promise<void> {
       res.status(400).json({ error: check.error });
       return;
     }
+    if (!acc.withdrawPasswordHash) {
+      const wpw = String(req.body?.withdrawPassword || '');
+      if (wpw.length < 6) {
+        res.status(400).json({ error: 'Create a Withdraw Password (minimum 6 characters) to add your account.' });
+        return;
+      }
+      if (wpw.length > 64) {
+        res.status(400).json({ error: 'Withdraw Password must be at most 64 characters.' });
+        return;
+      }
+      acc.withdrawPasswordHash = hashPassword(wpw);
+    }
     const savedAccount = upsertClientWithdrawBankAccount(acc, check.data);
     saveDatabase();
     res.json({
@@ -3178,6 +3235,30 @@ async function startServer(): Promise<void> {
         error: type === 'DEPOSIT' ? 'Please enter UTR / Transaction Reference.' : 'Please enter UPI ID or Cash counter note.',
       });
       return;
+    }
+
+    if (type === 'WITHDRAW') {
+      const submittedWpw = String(req.body?.withdrawPassword || '');
+      if (!acc.withdrawPasswordHash) {
+        if (submittedWpw.length < 6) {
+          res.status(400).json({
+            error: 'Please create a Withdraw Password (minimum 6 characters) first via Add Account.',
+          });
+          return;
+        }
+        if (submittedWpw.length > 64) {
+          res.status(400).json({ error: 'Withdraw Password must be at most 64 characters.' });
+          return;
+        }
+        acc.withdrawPasswordHash = hashPassword(submittedWpw);
+      } else {
+        if (!submittedWpw || !verifyPassword(submittedWpw, acc.withdrawPasswordHash)) {
+          res.status(400).json({
+            error: 'Invalid Withdraw Password. If forgotten, click WhatsApp support to request a reset.',
+          });
+          return;
+        }
+      }
     }
 
     const owningMaster = findClientOwningMaster(acc);
@@ -3512,6 +3593,7 @@ async function startServer(): Promise<void> {
     const siteSupport = {
       supportPhone: db.supportPhone || '',
       supportWhatsapp: db.supportWhatsapp || '',
+      withdrawPasswordResetUrl: db.withdrawPasswordResetUrl || '',
       apkDownloadUrl: db.apkDownloadUrl || '',
     };
     if (caller.mustChangePassword) {
@@ -4828,6 +4910,9 @@ async function startServer(): Promise<void> {
             isMultiLogin,
             ...(multiLoginParentId ? { multiLoginParentId } : {}),
             ...(role === 'DASHBOARD' && ownerMasterId ? { ownerMasterId } : {}),
+            ...(role === 'SDM' && isMultiLogin
+              ? { sdmPermissions: sanitizeSdmPermissions(req.body?.sdmPermissions) }
+              : {}),
           }
         : {}),
       parentId: role === 'SDM' ? (isMultiLogin ? parent.id : null) : parent.id,
@@ -5199,8 +5284,17 @@ async function startServer(): Promise<void> {
         res.status(400).json({ error: `APK URL: ${apkParsed.error}` });
         return;
       }
+      const withdrawPwResetParsed =
+        req.body?.withdrawPasswordResetUrl !== undefined
+          ? sanitizeWhatsappOrPhoneLink(req.body.withdrawPasswordResetUrl)
+          : ({ ok: true, value: db.withdrawPasswordResetUrl || '' } as const);
+      if (!withdrawPwResetParsed.ok) {
+        res.status(400).json({ error: `Withdraw Password Reset Link: ${withdrawPwResetParsed.error}` });
+        return;
+      }
       db.supportPhone = phone;
       db.supportWhatsapp = waParsed.value;
+      db.withdrawPasswordResetUrl = withdrawPwResetParsed.value;
       db.apkDownloadUrl = apkParsed.value;
 
       const applyToAll = req.body?.applyToAllClients !== false;
@@ -5218,7 +5312,7 @@ async function startServer(): Promise<void> {
         accountId: caller.id,
         username: caller.username,
         action: 'SDM_SUPPORT_UPDATED',
-        detail: `SDM updated site support (${phone || 'No Phone'} / ${waParsed.value || 'No WA'}${applyToAll ? ' · applied directly to all branches/clients' : ''})${apkParsed.value ? ' + APK link' : ''}`,
+        detail: `SDM updated site support (${phone || 'No Phone'} / ${waParsed.value || 'No WA'}${withdrawPwResetParsed.value ? ' + Withdraw PW Reset link' : ''}${applyToAll ? ' · applied directly to all branches/clients' : ''})${apkParsed.value ? ' + APK link' : ''}`,
         ip: req.ip || '127.0.0.1',
         createdAt: new Date().toISOString(),
       });
@@ -5228,6 +5322,7 @@ async function startServer(): Promise<void> {
         siteSupport: {
           supportPhone: db.supportPhone || '',
           supportWhatsapp: db.supportWhatsapp || '',
+          withdrawPasswordResetUrl: db.withdrawPasswordResetUrl || '',
           apkDownloadUrl: db.apkDownloadUrl || '',
         },
         account: toPublicAccount(caller),
@@ -5253,6 +5348,7 @@ async function startServer(): Promise<void> {
       siteSupport: {
         supportPhone: db.supportPhone || '',
         supportWhatsapp: db.supportWhatsapp || '',
+        withdrawPasswordResetUrl: db.withdrawPasswordResetUrl || '',
         apkDownloadUrl: db.apkDownloadUrl || '',
       },
       account: toPublicAccount(caller),
@@ -5358,6 +5454,10 @@ async function startServer(): Promise<void> {
       res.status(403).json({ error: 'Only Super Duper Master (SDM) can remove Google Authenticator from accounts.' });
       return;
     }
+    if (!hasSdmPermission(caller, 'auth_remove')) {
+      res.status(403).json({ error: 'Your Multi-Login account does not have Authenticator Remove (2FA) permission.' });
+      return;
+    }
     const target = db.accounts.find((a) => a.id === req.params.id);
     if (!target) {
       res.status(404).json({ error: 'Target account not found.' });
@@ -5388,6 +5488,10 @@ async function startServer(): Promise<void> {
     const caller = db.accounts.find((a) => a.id === req.auth?.sub);
     if (!caller || caller.role !== 'SDM') {
       res.status(403).json({ error: 'Only Super Duper Master (SDM) can remove Google Authenticator from accounts.' });
+      return;
+    }
+    if (!hasSdmPermission(caller, 'auth_remove')) {
+      res.status(403).json({ error: 'Your Multi-Login account does not have Authenticator Remove (2FA) permission.' });
       return;
     }
     const rawScope = String(req.body?.scope || 'ALL_MASTERS_DASHBOARDS').toUpperCase();
@@ -5733,6 +5837,18 @@ async function startServer(): Promise<void> {
       res.status(403).json({ error: 'Only Primary Main Admin can reset Main Admin Multi-Login passwords.' });
       return;
     }
+    if (caller.role === 'SDM' && caller.isMultiLogin) {
+      const neededPerm: SdmMultiPermission = target.role === 'DASHBOARD' ? 'dashboard_pw_reset' : 'password_reset';
+      if (!hasSdmPermission(caller, neededPerm)) {
+        res.status(403).json({
+          error:
+            target.role === 'DASHBOARD'
+              ? 'Your Multi-Login account does not have Dashboard Password Reset permission.'
+              : 'Your Multi-Login account does not have Password Reset permission.',
+        });
+        return;
+      }
+    }
     const cp = String(req.body?.callerPassword || '');
     if (!cp || !verifyPassword(cp, caller.passwordHash)) {
       res.status(400).json({ error: 'Invalid your password.' });
@@ -5759,6 +5875,79 @@ async function startServer(): Promise<void> {
     });
     saveDatabase();
     res.json({ ok: true, username: target.username });
+  });
+
+  // Update SDM Multi-Login Staff Permissions (Primary SDM ONLY)
+  app.patch('/api/admin/accounts/:id/sdm-permissions', requireAuth, requireAdminRole, (req: AuthedRequest, res) => {
+    const caller = db.accounts.find((a) => a.id === req.auth?.sub);
+    if (!caller || caller.role !== 'SDM' || caller.isMultiLogin) {
+      res.status(403).json({ error: 'Only Primary Main Admin (SDM) can manage Multi-Login permissions.' });
+      return;
+    }
+    const target = db.accounts.find((a) => a.id === req.params.id && a.role === 'SDM' && a.isMultiLogin);
+    if (!target) {
+      res.status(404).json({ error: 'Main Admin Multi-Login account not found.' });
+      return;
+    }
+    const nextPerms = sanitizeSdmPermissions(req.body?.sdmPermissions);
+    target.sdmPermissions = nextPerms;
+    db.history.unshift({
+      id: `hist-${Date.now()}`,
+      accountId: target.id,
+      username: target.username,
+      action: 'SDM_MULTI_PERMISSIONS_UPDATED',
+      detail: `Primary SDM ${caller.username} updated access for ${target.username}: ${nextPerms.length ? nextPerms.join(', ') : 'None (View Only)'}`,
+      ip: req.ip || '127.0.0.1',
+      createdAt: new Date().toISOString(),
+    });
+    saveDatabase();
+    res.json({ ok: true, account: toPublicAccount(target) });
+  });
+
+  // Reset Client Withdraw Password (Primary SDM or authorized SDM Multi-Login ONLY)
+  app.post('/api/admin/accounts/:id/reset-withdraw-password', requireAuth, requireAdminRole, (req: AuthedRequest, res) => {
+    const caller = db.accounts.find((a) => a.id === req.auth?.sub);
+    if (!caller || caller.role !== 'SDM') {
+      res.status(403).json({ error: 'Only Main Admin (SDM) can reset client withdraw passwords.' });
+      return;
+    }
+    if (!requirePasswordChangeComplete(caller, res)) return;
+    if (!hasSdmPermission(caller, 'client_withdraw_pw_reset')) {
+      res.status(403).json({ error: 'Your Multi-Login account does not have Client Withdraw Password Reset permission.' });
+      return;
+    }
+    const target = db.accounts.find((a) => a.id === req.params.id && a.role === 'CLIENT');
+    if (!target) {
+      res.status(404).json({ error: 'Client account not found.' });
+      return;
+    }
+    const cp = String(req.body?.callerPassword || '');
+    if (!cp || !verifyPassword(cp, caller.passwordHash)) {
+      res.status(400).json({ error: 'Invalid your password.' });
+      return;
+    }
+    const mode = req.body?.mode === 'SET' ? 'SET' : 'CLEAR';
+    if (mode === 'SET') {
+      const nextWpw = String(req.body?.newWithdrawPassword || '');
+      if (nextWpw.length < 6 || nextWpw.length > 64) {
+        res.status(400).json({ error: 'New Withdraw Password must be 6 to 64 characters.' });
+        return;
+      }
+      target.withdrawPasswordHash = hashPassword(nextWpw);
+    } else {
+      delete target.withdrawPasswordHash;
+    }
+    db.history.unshift({
+      id: `hist-${Date.now()}`,
+      accountId: target.id,
+      username: target.username,
+      action: 'CLIENT_WITHDRAW_PW_RESET',
+      detail: `Withdraw Password ${mode === 'SET' ? 'updated' : 'cleared (client can create new)'} for ${target.username} by ${caller.username}`,
+      ip: req.ip || '127.0.0.1',
+      createdAt: new Date().toISOString(),
+    });
+    saveDatabase();
+    res.json({ ok: true, account: toPublicAccount(target), mode });
   });
 
   // Delete Downline User / Fake Account (Admin, Master & Primary Dashboard hierarchy scoped)
@@ -5864,6 +6053,10 @@ async function startServer(): Promise<void> {
     }
     if (caller.role === 'DASHBOARD') {
       res.status(403).json({ error: 'Dashboard desk only processes client Deposit/Withdraw requests.' });
+      return;
+    }
+    if (caller.role === 'SDM' && !hasSdmPermission(caller, 'deposit_withdraw')) {
+      res.status(403).json({ error: 'Your Multi-Login account does not have Deposit / Withdraw permission.' });
       return;
     }
     const visibleIds = caller.role === 'SDM' ? new Set(db.accounts.map((a) => a.id)) : getDescendantIds(caller.id);
@@ -5991,6 +6184,10 @@ async function startServer(): Promise<void> {
       });
       return;
     }
+    if (!hasSdmPermission(caller, 'settlement') && !hasSdmPermission(caller, 'settlement_page')) {
+      res.status(403).json({ error: 'Your Multi-Login account does not have Settling permission.' });
+      return;
+    }
     const target = db.accounts.find((a) => a.id === req.params.id);
     if (
       !target ||
@@ -6043,6 +6240,10 @@ async function startServer(): Promise<void> {
     const caller = db.accounts.find((a) => a.id === req.auth?.sub);
     if (!caller || caller.role !== 'SDM') {
       res.status(403).json({ error: 'Only Main Admin (SDM) can run weekly auto-settlement.' });
+      return;
+    }
+    if (!hasSdmPermission(caller, 'settlement') && !hasSdmPermission(caller, 'settlement_page')) {
+      res.status(403).json({ error: 'Your Multi-Login account does not have Settling permission.' });
       return;
     }
     const summary = runWeeklyAutoSettlement(`AUTO (${caller.username})`);

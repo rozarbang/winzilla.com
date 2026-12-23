@@ -14,6 +14,17 @@ export type SportKey =
   | 'casino'
   | 'fantasy';
 
+export type SdmMultiPermission =
+  | 'deposit_withdraw'
+  | 'password_reset'
+  | 'settlement'
+  | 'chip_summary'
+  | 'settlement_report'
+  | 'settlement_page'
+  | 'auth_remove'
+  | 'client_withdraw_pw_reset'
+  | 'dashboard_pw_reset';
+
 export interface PaymentAccountDetails {
   id?: string;
   upiId: string;
@@ -51,6 +62,8 @@ export interface AccountPublic {
   signupType?: 'MANUAL' | 'SIGNUP';
   isMultiLogin?: boolean;
   multiLoginParentId?: string | null;
+  sdmPermissions?: SdmMultiPermission[];
+  hasWithdrawPassword?: boolean;
   ownerMasterId?: string | null;
   twoFactorEnabled?: boolean;
   sessionExpiryMinutes?: number;
@@ -312,6 +325,7 @@ export interface ClientExchangeBootstrap {
   newsTicker: string;
   supportPhone?: string;
   supportWhatsapp?: string;
+  withdrawPasswordResetUrl?: string;
   apkDownloadUrl?: string;
   bonusConfig?: BonusConfig;
   domainConfig?: DomainConfig;

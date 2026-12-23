@@ -125,6 +125,7 @@ export interface CloudSnapshotPayload {
   sdmRecoveryHash?: string;
   supportPhone?: string;
   supportWhatsapp?: string;
+  withdrawPasswordResetUrl?: string;
   apkDownloadUrl?: string;
   accounts: Record<string, any>[];
   gameApis: Record<string, any>[];
@@ -232,6 +233,9 @@ function buildWorkspaceMetaDoc(user: User, snapshot: CloudSnapshotPayload) {
     sdmRecoveryHash: snapshot.sdmRecoveryHash ? clipStr(snapshot.sdmRecoveryHash, 512) : undefined,
     supportPhone: snapshot.supportPhone ? clipStr(snapshot.supportPhone, 32) : undefined,
     supportWhatsapp: snapshot.supportWhatsapp ? clipStr(snapshot.supportWhatsapp, 500) : undefined,
+    withdrawPasswordResetUrl: snapshot.withdrawPasswordResetUrl
+      ? clipStr(snapshot.withdrawPasswordResetUrl, 500)
+      : undefined,
     apkDownloadUrl: snapshot.apkDownloadUrl ? clipStr(snapshot.apkDownloadUrl, 500) : undefined,
     accountCount: Array.isArray(snapshot.accounts) ? snapshot.accounts.length : 0,
     dwCount: Array.isArray(snapshot.dwRequests) ? snapshot.dwRequests.length : 0,
@@ -689,6 +693,9 @@ export async function loadWorkspaceFromFirestore(
     ...(cleanMeta.sdmRecoveryHash ? { sdmRecoveryHash: String(cleanMeta.sdmRecoveryHash) } : {}),
     ...(cleanMeta.supportPhone ? { supportPhone: String(cleanMeta.supportPhone) } : {}),
     ...(cleanMeta.supportWhatsapp ? { supportWhatsapp: String(cleanMeta.supportWhatsapp) } : {}),
+    ...(cleanMeta.withdrawPasswordResetUrl
+      ? { withdrawPasswordResetUrl: String(cleanMeta.withdrawPasswordResetUrl) }
+      : {}),
     ...(cleanMeta.apkDownloadUrl ? { apkDownloadUrl: String(cleanMeta.apkDownloadUrl) } : {}),
     accounts,
     gameApis: loadedCols.gameApis || [],

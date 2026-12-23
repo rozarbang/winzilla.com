@@ -214,6 +214,10 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
   const [wdrSaveToAccountList, setWdrSaveToAccountList] = useState(true);
   const [wdrBankSaving, setWdrBankSaving] = useState(false);
   const [wdrBankBusyId, setWdrBankBusyId] = useState<string | null>(null);
+  const [wdrCreatePassword, setWdrCreatePassword] = useState('');
+  const [wdrCreatePasswordShow, setWdrCreatePasswordShow] = useState(false);
+  const [wdrSubmitPassword, setWdrSubmitPassword] = useState('');
+  const [wdrSubmitPasswordShow, setWdrSubmitPasswordShow] = useState(false);
 
   useEffect(() => {
     if (savedWithdrawAccounts.length === 0) {
@@ -826,6 +830,11 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
     () => sanitizeExternalHref(bootstrap.apkDownloadUrl, true),
     [bootstrap.apkDownloadUrl]
   );
+  const effectiveWithdrawPwResetHref = useMemo(() => {
+    const safeCustom = sanitizeExternalHref(bootstrap.withdrawPasswordResetUrl, false);
+    if (safeCustom) return safeCustom;
+    return effectiveSupportWhatsappHref;
+  }, [bootstrap.withdrawPasswordResetUrl, effectiveSupportWhatsappHref]);
   const activeShareOrigin = useMemo(() => {
     const configured = sanitizeExternalHref(bootstrap.domainConfig?.primaryClientUrl, false);
     if (configured) return configured.replace(/\/+$/, '');
@@ -1378,6 +1387,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
           ifscCode: wdrIfscCode,
           accountHolder: wdrAccountHolder,
           bankName: wdrBankName,
+          ...(!clientAccount?.hasWithdrawPassword ? { withdrawPassword: wdrCreatePassword } : {}),
         }),
       });
       const data = await res.json();
@@ -1395,6 +1405,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
         setWdrIfscCode('');
         setWdrAccountHolder('');
         setWdrBankName('');
+        setWdrCreatePassword('');
         setDwStatusMsg({
           ok: true,
           text: `Bank account saved (${data.savedAccount?.bankName || ''} · ${data.savedAccount?.accountNumber || ''}). Ready for instant withdraw!`,
@@ -1456,6 +1467,10 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
         paymentAccountId: dwModalOpen === 'DEPOSIT' ? activePayment?.id : undefined,
       };
 
+      if (dwModalOpen === 'WITHDRAW') {
+        payload.withdrawPassword = clientAccount?.hasWithdrawPassword ? wdrSubmitPassword : wdrCreatePassword;
+      }
+
       if (isBankWithdraw) {
         if (useSavedBank) {
           payload.bankAccountId = selectedWithdrawBankId;
@@ -1489,6 +1504,8 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
         });
         setDwReference('');
         setDwSlipImage('');
+        setWdrSubmitPassword('');
+        setWdrCreatePassword('');
         if (isBankWithdraw && !useSavedBank && wdrSaveToAccountList) {
           setWdrBankFormMode('saved');
           setWdrAccountNumber('');
@@ -5178,6 +5195,36 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                 <span className="text-[#c7bfa2]">Available Chips:</span>
                 <strong className="font-mono text-[#f5cc2e]">{clientAccount.chips.toLocaleString()}</strong>
               </div>
+              {dwModalOpen === 'WITHDRAW' && (() => {
+                const resetMsg = encodeURIComponent(
+                  `Hi, I forgot my Withdraw Password. Please reset it. Username: ${clientAccount.username}`
+                );
+                const baseWa = effectiveWithdrawPwResetHref || 'https://whatsapp.com';
+                const sep = baseWa.includes('?') ? '&' : '?';
+                const hasTextParam = /[?&]text=/i.test(baseWa);
+                const waHref =
+                  baseWa.includes('wa.me/') && !hasTextParam ? `${baseWa}${sep}text=${resetMsg}` : baseWa;
+                return (
+                  <div className="space-y-2">
+                    <div className="p-2.5 rounded-lg bg-[#121008] border border-rose-500/30 text-[10.5px] text-rose-300 space-y-0.5 leading-snug">
+                      <div>1. This form is for withdrawing the amount from the main wallet only.</div>
+                      <div>2. Bonus wallet amount cannot be withdrawn by this form.</div>
+                      <div>3. Do not put Withdraw request without betting with deposit amount.</div>
+                      <div>4. Multiple users using the same withdraw account will be blocked.</div>
+                      <div>5. Maximum Withdraw time is 45 minutes, then complain on WhatsApp.</div>
+                    </div>
+                    <a
+                      href={waHref}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="w-full py-2.5 px-3 rounded-lg bg-[#9a6308] hover:bg-[#b2740a] text-white font-bold text-[10.5px] uppercase tracking-wide flex flex-col items-center justify-center gap-1 transition-colors"
+                    >
+                      <span>For Withdraw Password Related Issues Click Here</span>
+                      <MessageCircle className="w-4 h-4 text-white" />
+                    </a>
+                  </div>
+                );
+              })()}
               {dwModalOpen === 'DEPOSIT' && (
                 activePayment ? (
                   <div className="p-3 rounded-lg bg-[#121008] border border-emerald-500/35 space-y-2.5">
@@ -5467,6 +5514,36 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                           className="w-full px-3 py-2 rounded-lg bg-[#1a170c] border border-white/15 text-white focus:outline-none focus:border-[#f97316]"
                         />
                       </div>
+                      {!clientAccount?.hasWithdrawPassword && (
+                        <div>
+                          <label className="block text-[#f5cc2e] font-bold mb-1">
+                            Withdraw Password (Create Once · Min 6 chars)
+                          </label>
+                          <div className="relative">
+                            <input
+                              type={wdrCreatePasswordShow ? 'text' : 'password'}
+                              required
+                              minLength={6}
+                              maxLength={64}
+                              value={wdrCreatePassword}
+                              onChange={(e) => setWdrCreatePassword(e.target.value)}
+                              placeholder="Create your Withdraw Password"
+                              className="w-full px-3 py-2 pr-9 rounded-lg bg-[#1a170c] border border-[#f5cc2e]/45 text-white focus:outline-none focus:border-[#f5cc2e]"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setWdrCreatePasswordShow((v) => !v)}
+                              aria-label={wdrCreatePasswordShow ? 'Hide password' : 'Show password'}
+                              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#c7bfa2] hover:text-white"
+                            >
+                              {wdrCreatePasswordShow ? <Eye className="w-4 h-4" /> : <EyeOff className="w-4 h-4" />}
+                            </button>
+                          </div>
+                          <p className="text-[10px] text-[#c7bfa2] mt-1">
+                            Yeh password ek baar set hoga aur har Withdraw ke time lagega. Bhulne par WhatsApp par reset request bhejein.
+                          </p>
+                        </div>
+                      )}
                       <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                         <label className="inline-flex items-center gap-1.5 text-[11px] text-[#e5dec2] cursor-pointer">
                           <input
@@ -5567,6 +5644,62 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                     )}
                   </div>
                 </div>
+              )}
+
+              {dwModalOpen === 'WITHDRAW' && (
+                clientAccount?.hasWithdrawPassword ? (
+                  <div>
+                    <label className="block text-[#f5cc2e] font-bold mb-1">
+                      Withdraw Password
+                    </label>
+                    <div className="relative">
+                      <input
+                        type={wdrSubmitPasswordShow ? 'text' : 'password'}
+                        required
+                        value={wdrSubmitPassword}
+                        onChange={(e) => setWdrSubmitPassword(e.target.value)}
+                        placeholder="Enter your Withdraw Password"
+                        className="w-full px-3 py-2 pr-9 rounded-lg bg-[#121008] border border-orange-500/45 text-white focus:outline-none focus:border-[#f97316]"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setWdrSubmitPasswordShow((v) => !v)}
+                        aria-label={wdrSubmitPasswordShow ? 'Hide password' : 'Show password'}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#c7bfa2] hover:text-white"
+                      >
+                        {wdrSubmitPasswordShow ? <Eye className="w-4 h-4" /> : <EyeOff className="w-4 h-4" />}
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  (dwMethod !== 'BANK' || wdrBankFormMode === 'saved') && (
+                    <div>
+                      <label className="block text-[#f5cc2e] font-bold mb-1">
+                        Create Withdraw Password (Min 6 chars)
+                      </label>
+                      <div className="relative">
+                        <input
+                          type={wdrCreatePasswordShow ? 'text' : 'password'}
+                          required
+                          minLength={6}
+                          maxLength={64}
+                          value={wdrCreatePassword}
+                          onChange={(e) => setWdrCreatePassword(e.target.value)}
+                          placeholder="Create your Withdraw Password"
+                          className="w-full px-3 py-2 pr-9 rounded-lg bg-[#121008] border border-[#f5cc2e]/45 text-white focus:outline-none focus:border-[#f5cc2e]"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setWdrCreatePasswordShow((v) => !v)}
+                          aria-label={wdrCreatePasswordShow ? 'Hide password' : 'Show password'}
+                          className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#c7bfa2] hover:text-white"
+                        >
+                          {wdrCreatePasswordShow ? <Eye className="w-4 h-4" /> : <EyeOff className="w-4 h-4" />}
+                        </button>
+                      </div>
+                    </div>
+                  )
+                )
               )}
 
               {dwStatusMsg && (

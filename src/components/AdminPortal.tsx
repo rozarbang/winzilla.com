@@ -56,6 +56,7 @@ import type {
   MatchMarket,
   NexxIntegrationStatus,
   PLTrends30d,
+  SdmMultiPermission,
   SettlementRecord,
   ShortLinkItem,
   SportKey,
@@ -141,6 +142,20 @@ const ROLE_LABEL: Record<UserRole, string> = {
   DASHBOARD: 'Dashboard Desk',
   CLIENT: 'Client',
 };
+
+const SDM_MULTI_PERMISSION_OPTIONS: { key: SdmMultiPermission; label: string }[] = [
+  { key: 'deposit_withdraw', label: 'Deposit / Withdraw (D/W)' },
+  { key: 'password_reset', label: 'Password Reset (P)' },
+  { key: 'settlement', label: 'Settling (S)' },
+  { key: 'chip_summary', label: 'Chip Summary' },
+  { key: 'settlement_report', label: 'Settlement Report' },
+  { key: 'settlement_page', label: 'Settlement Page' },
+  { key: 'auth_remove', label: 'Authenticator (2FA) Remove' },
+  { key: 'client_withdraw_pw_reset', label: 'Client Withdraw Password Reset' },
+  { key: 'dashboard_pw_reset', label: 'Dashboard Password Reset' },
+];
+
+const ALL_SDM_MULTI_PERMISSION_KEYS: SdmMultiPermission[] = SDM_MULTI_PERMISSION_OPTIONS.map((o) => o.key);
 
 function generateStrongPassword(): string {
   const uppers = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
@@ -284,6 +299,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   // Master & SDM Support Phone / WhatsApp & APK URL state
   const [supportPhoneDraft, setSupportPhoneDraft] = useState('');
   const [supportWhatsappDraft, setSupportWhatsappDraft] = useState('');
+  const [withdrawPwResetUrlDraft, setWithdrawPwResetUrlDraft] = useState('');
   const [apkDownloadUrlDraft, setApkDownloadUrlDraft] = useState('');
   const [applySupportToAll, setApplySupportToAll] = useState(true);
   const [supportDirty, setSupportDirty] = useState(false);
@@ -425,6 +441,22 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const [resetPwCallerPw, setResetPwCallerPw] = useState('');
   const [resetPwError, setResetPwError] = useState('');
 
+  // Client Withdraw Password Reset Modal (SDM / Authorized Multi-Login)
+  const [resetWdrPwTarget, setResetWdrPwTarget] = useState<AccountPublic | null>(null);
+  const [resetWdrPwMode, setResetWdrPwMode] = useState<'CLEAR' | 'SET'>('CLEAR');
+  const [resetWdrPwNew, setResetWdrPwNew] = useState('');
+  const [resetWdrPwShowNew, setResetWdrPwShowNew] = useState(false);
+  const [resetWdrPwCallerPw, setResetWdrPwCallerPw] = useState('');
+  const [resetWdrPwError, setResetWdrPwError] = useState('');
+  const [resetWdrPwBusy, setResetWdrPwBusy] = useState(false);
+
+  // SDM Multi-Login Permissions (Create & Edit Access)
+  const [createSdmMultiPerms, setCreateSdmMultiPerms] = useState<SdmMultiPermission[]>([...ALL_SDM_MULTI_PERMISSION_KEYS]);
+  const [editPermsTarget, setEditPermsTarget] = useState<AccountPublic | null>(null);
+  const [editPermsDraft, setEditPermsDraft] = useState<SdmMultiPermission[]>([]);
+  const [editPermsBusy, setEditPermsBusy] = useState(false);
+  const [editPermsError, setEditPermsError] = useState('');
+
   // Change Status Modal (CS button)
   const [lockModalTarget, setLockModalTarget] = useState<AccountPublic | null>(null);
   const [statusSelectValue, setStatusSelectValue] = useState<
@@ -491,6 +523,12 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const isDashboardDesk = account?.role === 'DASHBOARD';
   const isMultiLoginStaff = Boolean(account?.isMultiLogin);
   const isPrimarySdm = Boolean(account?.role === 'SDM' && !account?.isMultiLogin);
+  const hasSdmPerm = (perm: SdmMultiPermission): boolean => {
+    if (!account || account.role !== 'SDM') return false;
+    if (!account.isMultiLogin) return true;
+    if (!Array.isArray(account.sdmPermissions)) return true;
+    return account.sdmPermissions.includes(perm);
+  };
   const isMasterRole = Boolean(
     account && account.role !== 'SDM' && account.role !== 'DASHBOARD' && account.role !== 'CLIENT'
   );
@@ -512,8 +550,14 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       } else if (activeView === 'branch_hierarchy' || activeView === 'game_apis' || activeView === 'dw_requests') {
         setActiveView('dashboard');
       }
+    } else if (isMultiLoginStaff) {
+      if (activeView === 'settlement_page' && !hasSdmPerm('settlement_page') && !hasSdmPerm('settlement')) {
+        setActiveView('dashboard');
+      } else if (activeView === 'settlement_report' && !hasSdmPerm('settlement_report')) {
+        setActiveView('dashboard');
+      }
     }
-  }, [account, isAdminRoot, isDashboardDesk, activeView]);
+  }, [account, isAdminRoot, isDashboardDesk, isMultiLoginStaff, activeView]);
 
   useEffect(() => {
     if (!token) {
@@ -594,6 +638,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           if (data.caller?.role === 'SDM') {
             setSupportPhoneDraft(data.siteSupport?.supportPhone || '');
             setSupportWhatsappDraft(data.siteSupport?.supportWhatsapp || '');
+            setWithdrawPwResetUrlDraft(data.siteSupport?.withdrawPasswordResetUrl || '');
             setApkDownloadUrlDraft(data.siteSupport?.apkDownloadUrl || '');
           } else if (data.caller) {
             setSupportPhoneDraft(data.caller.supportPhone || data.siteSupport?.supportPhone || '');
@@ -799,6 +844,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           supportWhatsapp: supportWhatsappDraft.trim(),
           ...(isAdminRoot
             ? {
+                withdrawPasswordResetUrl: withdrawPwResetUrlDraft.trim(),
                 apkDownloadUrl: apkDownloadUrlDraft.trim(),
                 applyToAllClients: applySupportToAll,
               }
@@ -814,6 +860,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           setSupportPhoneDraft(data.siteSupport.supportPhone || '');
           setSupportWhatsappDraft(data.siteSupport.supportWhatsapp || '');
           if (isAdminRoot) {
+            setWithdrawPwResetUrlDraft(data.siteSupport.withdrawPasswordResetUrl || '');
             setApkDownloadUrlDraft(data.siteSupport.apkDownloadUrl || '');
           }
         }
@@ -1651,6 +1698,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             commissionPct: 0,
             partnershipPct: 100,
             bucketStatus: 'CLOSED' as BucketStatus,
+            sdmPermissions: createSdmMultiPerms,
           }
         : isMultiMode
         ? {
@@ -2656,6 +2704,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     setCreateSdmMultiMode(true);
     setCreateMultiParentId(account.id);
     setCreateMasterConnectMode('NONE');
+    setCreateSdmMultiPerms([...ALL_SDM_MULTI_PERMISSION_KEYS]);
     setConnectDashUsername('');
     setConnectDashPassword('');
     setConnectExistingDashId('');
@@ -2676,6 +2725,82 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       enabledSports: [...account.enabledSports],
     }));
     setCreateAccountOpen(true);
+  };
+
+  const handleSaveEditSdmPerms = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!token || !editPermsTarget || editPermsBusy) return;
+    setEditPermsBusy(true);
+    setEditPermsError('');
+    try {
+      const res = await fetch(`/api/admin/accounts/${editPermsTarget.id}/sdm-permissions`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ sdmPermissions: editPermsDraft }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setEditPermsError(data.error || 'Failed to update access permissions.');
+      } else {
+        setAdminToast(`Updated Multi-Login access permissions for ${editPermsTarget.username}.`);
+        setEditPermsTarget(null);
+        await loadOverview(token);
+      }
+    } catch {
+      setEditPermsError('Network error updating permissions.');
+    } finally {
+      setEditPermsBusy(false);
+    }
+  };
+
+  const handleConfirmResetWithdrawPw = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!token || !resetWdrPwTarget || resetWdrPwBusy) return;
+    setResetWdrPwError('');
+    if (resetWdrPwMode === 'SET' && resetWdrPwNew.length < 6) {
+      setResetWdrPwError('New Withdraw Password must be at least 6 characters.');
+      return;
+    }
+    if (!resetWdrPwCallerPw) {
+      setResetWdrPwError('Enter your password to confirm.');
+      return;
+    }
+    setResetWdrPwBusy(true);
+    try {
+      const res = await fetch(`/api/admin/accounts/${resetWdrPwTarget.id}/reset-withdraw-password`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          mode: resetWdrPwMode,
+          newWithdrawPassword: resetWdrPwMode === 'SET' ? resetWdrPwNew : undefined,
+          callerPassword: resetWdrPwCallerPw,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setResetWdrPwError(data.error || 'Failed to reset withdraw password.');
+      } else {
+        setAdminToast(
+          resetWdrPwMode === 'SET'
+            ? `Withdraw Password updated for ${resetWdrPwTarget.username}.`
+            : `Withdraw Password cleared for ${resetWdrPwTarget.username}. Client can create a new password on Add Account.`
+        );
+        setResetWdrPwTarget(null);
+        setResetWdrPwNew('');
+        setResetWdrPwCallerPw('');
+        await loadOverview(token);
+      }
+    } catch {
+      setResetWdrPwError('Network error resetting withdraw password.');
+    } finally {
+      setResetWdrPwBusy(false);
+    }
   };
 
   // Global Double-Finger Back Handler across Login + Admin/Master Views
@@ -3369,7 +3494,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                             )}
                           </button>
                         )}
-                        {isAdminRoot && (
+                        {isAdminRoot && (hasSdmPerm('settlement_page') || hasSdmPerm('settlement')) && (
                           <button
                             type="button"
                             onClick={() => {
@@ -3381,16 +3506,18 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                             Settlement Page
                           </button>
                         )}
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setActiveView('settlement_report');
-                            setOpenDropdown(null);
-                          }}
-                          className="w-full text-left px-4 py-2.5 text-sm hover:bg-slate-100"
-                        >
-                          Settlement Report
-                        </button>
+                        {(!isAdminRoot || hasSdmPerm('settlement_report')) && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setActiveView('settlement_report');
+                              setOpenDropdown(null);
+                            }}
+                            className="w-full text-left px-4 py-2.5 text-sm hover:bg-slate-100"
+                          >
+                            Settlement Report
+                          </button>
+                        )}
                       </div>
                     )}
                   </div>
@@ -4594,7 +4721,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                   </div>
                 </div>
                 <form onSubmit={handleSaveSupportSettings} className="p-4 sm:p-5 space-y-3 text-xs">
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
                     <div>
                       <label className="block font-bold text-slate-700 mb-1 flex items-center gap-1.5">
                         <Phone className="w-3.5 h-3.5 text-amber-700" />
@@ -4625,6 +4752,22 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                         }}
                         placeholder="https://wa.me/919876543210"
                         className="w-full px-3 py-2 rounded-md border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1 flex items-center gap-1.5">
+                        <MessageCircle className="w-3.5 h-3.5 text-amber-700" />
+                        Withdraw Password Reset Link
+                      </label>
+                      <input
+                        type="text"
+                        value={withdrawPwResetUrlDraft}
+                        onChange={(e) => {
+                          setSupportDirty(true);
+                          setWithdrawPwResetUrlDraft(e.target.value);
+                        }}
+                        placeholder="https://wa.me/919876543210 (blank = Site WhatsApp)"
+                        className="w-full px-3 py-2 rounded-md border border-amber-300 bg-amber-50/40 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500"
                       />
                     </div>
                     <div>
@@ -4674,6 +4817,35 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                           <span>Test WhatsApp Link</span>
                         </a>
                       )}
+                      {(() => {
+                        const raw = withdrawPwResetUrlDraft.trim();
+                        if (!raw) return null;
+                        const candidate = /^(https?:\/\/)/i.test(raw)
+                          ? raw
+                          : /^(wa\.me|api\.whatsapp\.com|chat\.whatsapp\.com|whatsapp\.com)\//i.test(raw)
+                          ? `https://${raw}`
+                          : /^[+\d\s()-]{8,24}$/.test(raw)
+                          ? `https://wa.me/${raw.replace(/\D/g, '')}`
+                          : '';
+                        if (!candidate) return null;
+                        try {
+                          const parsed = new URL(candidate);
+                          if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+                        } catch {
+                          return null;
+                        }
+                        return (
+                          <a
+                            href={candidate}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-amber-100 text-amber-900 font-bold hover:bg-amber-200"
+                          >
+                            <MessageCircle className="w-3.5 h-3.5" />
+                            <span>Test W-PW Reset Link</span>
+                          </a>
+                        );
+                      })()}
                     </div>
                     <button
                       type="submit"
@@ -5281,6 +5453,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                       <tr className="bg-slate-100 text-slate-800 border-b border-slate-200">
                         <th className="px-4 py-2.5">Username</th>
                         <th className="px-4 py-2.5">Display Name</th>
+                        <th className="px-4 py-2.5">Access Permissions</th>
                         <th className="px-4 py-2.5">2FA Status</th>
                         <th className="px-4 py-2.5">Status</th>
                         <th className="px-4 py-2.5">Created</th>
@@ -5290,12 +5463,16 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                     <tbody className="divide-y divide-slate-200">
                       {sdmMultiLogins.length === 0 ? (
                         <tr>
-                          <td colSpan={6} className="py-5 text-center text-slate-500">
+                          <td colSpan={7} className="py-5 text-center text-slate-500">
                             No Main Admin Multi-Login staff added yet. Click &quot;Add Main Admin Multi-Login&quot; above to create one.
                           </td>
                         </tr>
                       ) : (
-                        sdmMultiLogins.map((ml) => (
+                        sdmMultiLogins.map((ml) => {
+                          const mlPerms = Array.isArray(ml.sdmPermissions)
+                            ? ml.sdmPermissions
+                            : ALL_SDM_MULTI_PERMISSION_KEYS;
+                          return (
                           <tr key={ml.id} className="hover:bg-slate-50">
                             <td className="px-4 py-2.5 font-bold text-slate-900">
                               <div className="flex items-center gap-1.5">
@@ -5306,6 +5483,36 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                               </div>
                             </td>
                             <td className="px-4 py-2.5 text-slate-700">{ml.displayName}</td>
+                            <td className="px-4 py-2.5">
+                              <div className="flex flex-wrap gap-1 max-w-[260px]">
+                                {mlPerms.length === 0 ? (
+                                  <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-500 text-[10px] font-semibold">
+                                    View Only
+                                  </span>
+                                ) : mlPerms.length === ALL_SDM_MULTI_PERMISSION_KEYS.length ? (
+                                  <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-bold">
+                                    All Access ({mlPerms.length})
+                                  </span>
+                                ) : (
+                                  mlPerms.slice(0, 3).map((pk) => {
+                                    const meta = SDM_MULTI_PERMISSION_OPTIONS.find((o) => o.key === pk);
+                                    return (
+                                      <span
+                                        key={pk}
+                                        className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200 text-[9.5px] font-semibold"
+                                      >
+                                        {meta?.label || pk}
+                                      </span>
+                                    );
+                                  })
+                                )}
+                                {mlPerms.length > 3 && mlPerms.length < ALL_SDM_MULTI_PERMISSION_KEYS.length && (
+                                  <span className="px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-900 text-[9.5px] font-bold">
+                                    +{mlPerms.length - 3} more
+                                  </span>
+                                )}
+                              </div>
+                            </td>
                             <td className="px-4 py-2.5">
                               <span
                                 className={`px-2 py-0.5 rounded font-bold text-[10px] ${
@@ -5331,6 +5538,23 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                             </td>
                             <td className="px-4 py-2.5">
                               <div className="flex items-center justify-center gap-1">
+                                <button
+                                  type="button"
+                                  title="Edit Access Permissions"
+                                  onClick={() => {
+                                    setEditPermsTarget(ml);
+                                    setEditPermsDraft(
+                                      Array.isArray(ml.sdmPermissions)
+                                        ? [...ml.sdmPermissions]
+                                        : [...ALL_SDM_MULTI_PERMISSION_KEYS]
+                                    );
+                                    setEditPermsError('');
+                                  }}
+                                  className="px-2 h-7 rounded bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-[10px] inline-flex items-center gap-1 whitespace-nowrap"
+                                >
+                                  <ShieldCheck className="w-3 h-3" />
+                                  <span>Access</span>
+                                </button>
                                 <button
                                   type="button"
                                   title="P - Reset Password"
@@ -5401,7 +5625,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                               </div>
                             </td>
                           </tr>
-                        ))
+                          );
+                        })
                       )}
                     </tbody>
                   </table>
@@ -6179,7 +6404,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                           </td>
                           <td className="px-3 py-3 whitespace-nowrap">
                             <div className="flex items-center justify-center gap-1">
-                              {((isAdminRoot && u.role !== 'DASHBOARD' && u.role !== 'SDM') ||
+                              {((isAdminRoot && hasSdmPerm('deposit_withdraw') && u.role !== 'DASHBOARD' && u.role !== 'SDM') ||
                                 (!isAdminRoot && u.role === 'DASHBOARD' && !u.isMultiLogin)) && (
                                 <>
                                   <button
@@ -6252,7 +6477,11 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                                   </button>
                                 </>
                               )}
-                              {isAdminRoot && u.role !== 'CLIENT' && u.role !== 'DASHBOARD' && u.role !== 'SDM' && (
+                              {isAdminRoot &&
+                                (hasSdmPerm('settlement') || hasSdmPerm('settlement_page')) &&
+                                u.role !== 'CLIENT' &&
+                                u.role !== 'DASHBOARD' &&
+                                u.role !== 'SDM' && (
                                 <button
                                   type="button"
                                   disabled={Math.abs(u.settlementBalance) < 0.01}
@@ -6276,7 +6505,11 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                                   S
                                 </button>
                               )}
-                              {((isAdminRoot && (u.role !== 'SDM' || (isPrimarySdm && u.isMultiLogin))) ||
+                              {((isAdminRoot &&
+                                (u.role === 'DASHBOARD'
+                                  ? hasSdmPerm('dashboard_pw_reset')
+                                  : hasSdmPerm('password_reset')) &&
+                                (u.role !== 'SDM' || (isPrimarySdm && u.isMultiLogin))) ||
                                 (isMasterRole && u.role === 'DASHBOARD')) && (
                                 <button
                                   type="button"
@@ -6301,6 +6534,26 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                                   )}
                                 </button>
                               )}
+                              {isAdminRoot &&
+                                hasSdmPerm('client_withdraw_pw_reset') &&
+                                u.role === 'CLIENT' && (
+                                  <button
+                                    type="button"
+                                    title="Reset Client Withdraw Password"
+                                    onClick={() => {
+                                      setResetWdrPwTarget(u);
+                                      setResetWdrPwMode('CLEAR');
+                                      setResetWdrPwNew('');
+                                      setResetWdrPwShowNew(false);
+                                      setResetWdrPwCallerPw('');
+                                      setResetWdrPwError('');
+                                    }}
+                                    className="px-2 h-7 rounded bg-[#9a6308] hover:bg-[#b2740a] text-white font-bold text-[10px] inline-flex items-center gap-1 whitespace-nowrap"
+                                  >
+                                    <KeyRound className="w-3 h-3" />
+                                    <span>Reset W-PW</span>
+                                  </button>
+                                )}
                               {isAdminRoot && (u.role !== 'SDM' || (isPrimarySdm && u.isMultiLogin)) && (
                                 <button
                                   type="button"
@@ -6329,7 +6582,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                                   CS
                                 </button>
                               )}
-                              {isAdminRoot && u.twoFactorEnabled && (u.role !== 'SDM' || (isPrimarySdm && u.isMultiLogin)) && (
+                              {isAdminRoot &&
+                                hasSdmPerm('auth_remove') &&
+                                u.twoFactorEnabled &&
+                                (u.role !== 'SDM' || (isPrimarySdm && u.isMultiLogin)) && (
                                 <button
                                   type="button"
                                   title="SDM: Remove Google Authenticator (2FA)"
@@ -6357,14 +6613,16 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                                   <Clock className="w-3.5 h-3.5" />
                                 </button>
                               )}
-                              <button
-                                type="button"
-                                title="View Basic Detail, Balance, Chip Summary, Bets, Statement & Login History"
-                                onClick={() => setProfileInspector({ user: u, tab: 'basic_detail' })}
-                                className="w-7 h-7 rounded bg-[#1f2937] hover:bg-[#0b0b0b] text-white flex items-center justify-center"
-                              >
-                                <Eye className="w-3.5 h-3.5" />
-                              </button>
+                              {(!isAdminRoot || hasSdmPerm('chip_summary')) && (
+                                <button
+                                  type="button"
+                                  title="View Basic Detail, Balance, Chip Summary, Bets, Statement & Login History"
+                                  onClick={() => setProfileInspector({ user: u, tab: 'basic_detail' })}
+                                  className="w-7 h-7 rounded bg-[#1f2937] hover:bg-[#0b0b0b] text-white flex items-center justify-center"
+                                >
+                                  <Eye className="w-3.5 h-3.5" />
+                                </button>
+                              )}
                               {isPrimarySdm && (u.role !== 'SDM' || u.isMultiLogin) && u.id !== account?.id && (
                                 <button
                                   type="button"
@@ -7713,7 +7971,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             for (let i = 0; i < 14; i += 1) {
               h1 = Math.imul(h1 ^ (h1 >>> 13), 1274126177) >>> 0;
               h2 = Math.imul(h2 ^ (h2 >>> 11), 2654435761) >>> 0;
-              out += chars[((h1 ^ h2) + i) % chars.length];
+              out += chars[(((h1 ^ h2) >>> 0) + i) % chars.length];
             }
             return `${isAuto ? 'auto' : 'txn'}/${out}`;
           };
@@ -7848,7 +8106,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                                   isAuto ? 'text-indigo-700' : 'text-slate-700'
                                 }`}
                               >
-                                {isAuto ? 'auto monday settling' : s.method}
+                                {isAuto ? 'auto /monday settling' : s.method}
                               </span>
                             </td>
                             <td
@@ -8671,10 +8929,64 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               </div>
 
               {createSdmMultiMode ? (
-                <div className="p-3 rounded-lg bg-purple-50 border border-purple-200 text-purple-900 space-y-1">
-                  <div className="font-bold">Main Admin Multi-Login Staff Permissions</div>
-                  <p className="text-[11px] leading-relaxed">
-                    Shares full Main Admin (SDM) monitoring across all Dashboards &amp; Branches, Masters, Live Bonus setup, Markets &amp; Reports. Uses Primary Main Admin&apos;s chip treasury and cannot mint chips, create/delete SDM logins, or modify Primary Main Admin security.
+                <div className="p-3.5 rounded-lg bg-purple-50 border border-purple-200 text-purple-950 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="font-bold text-xs">Main Admin Multi-Login Access Permissions</div>
+                      <p className="text-[11px] text-purple-800">
+                        Select which actions this Multi-Login operator can perform:
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5 text-[10px]">
+                      <button
+                        type="button"
+                        onClick={() => setCreateSdmMultiPerms([...ALL_SDM_MULTI_PERMISSION_KEYS])}
+                        className="px-2 py-1 rounded bg-purple-700 hover:bg-purple-800 text-white font-bold"
+                      >
+                        Select All
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setCreateSdmMultiPerms([])}
+                        className="px-2 py-1 rounded bg-white hover:bg-purple-100 text-purple-900 border border-purple-300 font-bold"
+                      >
+                        Clear All
+                      </button>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                    {SDM_MULTI_PERMISSION_OPTIONS.map((opt) => {
+                      const checked = createSdmMultiPerms.includes(opt.key);
+                      return (
+                        <label
+                          key={opt.key}
+                          className={`flex items-center gap-2 px-2.5 py-2 rounded border text-[11px] font-semibold cursor-pointer ${
+                            checked
+                              ? 'bg-white border-purple-500 text-purple-950 shadow-sm'
+                              : 'bg-white/60 border-purple-200 text-slate-600'
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={(e) => {
+                              setCreateSdmMultiPerms((prev) =>
+                                e.target.checked
+                                  ? prev.includes(opt.key)
+                                    ? prev
+                                    : [...prev, opt.key]
+                                  : prev.filter((k) => k !== opt.key)
+                              );
+                            }}
+                            className="accent-purple-700 rounded"
+                          />
+                          <span>{opt.label}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                  <p className="text-[10.5px] text-purple-800 leading-snug">
+                    Cannot mint chips, create/delete SDM logins, or modify Primary Main Admin security.
                   </p>
                 </div>
               ) : newAccForm.role === 'DASHBOARD' || createMultiParentId || isDashboardDesk ? (
@@ -10827,6 +11139,220 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                   className="px-5 py-2 rounded bg-[#007a6e] hover:bg-[#00695f] text-white font-bold"
                 >
                   {connectMasterBusy ? 'Connecting...' : 'Save Connection'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* EDIT SDM MULTI-LOGIN ACCESS PERMISSIONS MODAL */}
+      {editPermsTarget && isPrimarySdm && (
+        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
+          <div className="w-full max-w-lg rounded-xl bg-white text-slate-900 shadow-2xl border border-purple-200 overflow-hidden">
+            <div className="bg-[#1b112c] text-white px-5 py-3.5 flex items-center justify-between">
+              <div>
+                <h3 className="font-display font-bold text-base text-[#f5cc2e]">
+                  Edit Multi-Login Access · {editPermsTarget.username}
+                </h3>
+                <p className="text-[11px] text-purple-200">
+                  Choose which panels and actions this SDM Multi-Login staff can use.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditPermsTarget(null)}
+                className="p-1 rounded bg-white/10 hover:bg-white/20 text-white"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={handleSaveEditSdmPerms} className="p-5 space-y-4 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-bold text-slate-700">
+                  Selected: {editPermsDraft.length} / {ALL_SDM_MULTI_PERMISSION_KEYS.length}
+                </span>
+                <div className="flex items-center gap-1.5 text-[10px]">
+                  <button
+                    type="button"
+                    onClick={() => setEditPermsDraft([...ALL_SDM_MULTI_PERMISSION_KEYS])}
+                    className="px-2.5 py-1 rounded bg-purple-700 hover:bg-purple-800 text-white font-bold"
+                  >
+                    Select All
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEditPermsDraft([])}
+                    className="px-2.5 py-1 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold"
+                  >
+                    Clear All
+                  </button>
+                </div>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {SDM_MULTI_PERMISSION_OPTIONS.map((opt) => {
+                  const checked = editPermsDraft.includes(opt.key);
+                  return (
+                    <label
+                      key={opt.key}
+                      className={`flex items-center gap-2 px-3 py-2.5 rounded-lg border font-semibold cursor-pointer ${
+                        checked
+                          ? 'bg-purple-50 border-purple-500 text-purple-950'
+                          : 'bg-white border-slate-200 text-slate-600'
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={(e) => {
+                          setEditPermsDraft((prev) =>
+                            e.target.checked
+                              ? prev.includes(opt.key)
+                                ? prev
+                                : [...prev, opt.key]
+                              : prev.filter((k) => k !== opt.key)
+                          );
+                        }}
+                        className="accent-purple-700 rounded"
+                      />
+                      <span>{opt.label}</span>
+                    </label>
+                  );
+                })}
+              </div>
+              {editPermsError && (
+                <div className="p-2.5 rounded bg-rose-50 border border-rose-200 text-rose-700 font-semibold">
+                  {editPermsError}
+                </div>
+              )}
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setEditPermsTarget(null)}
+                  className="px-4 py-2 rounded bg-slate-100 text-slate-700 font-bold"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={editPermsBusy}
+                  className="px-5 py-2 rounded bg-purple-700 hover:bg-purple-800 text-white font-bold disabled:opacity-60"
+                >
+                  {editPermsBusy ? 'Saving...' : 'Save Access'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* RESET CLIENT WITHDRAW PASSWORD MODAL (SDM / AUTHORIZED MULTI-LOGIN) */}
+      {resetWdrPwTarget && (
+        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
+          <div className="w-full max-w-md rounded-xl bg-white text-slate-900 shadow-2xl border border-amber-200 overflow-hidden">
+            <div className="bg-[#9a6308] text-white px-5 py-3.5 flex items-center justify-between">
+              <div>
+                <h3 className="font-display font-bold text-base">Reset Client Withdraw Password</h3>
+                <p className="text-[11px] text-amber-100">
+                  Client: <strong>{resetWdrPwTarget.username}</strong> ({resetWdrPwTarget.hasWithdrawPassword ? 'Password Set' : 'Not Set Yet'})
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setResetWdrPwTarget(null)}
+                className="p-1 rounded bg-white/15 hover:bg-white/25 text-white"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={handleConfirmResetWithdrawPw} className="p-5 space-y-4 text-xs">
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setResetWdrPwMode('CLEAR')}
+                  className={`py-2 px-3 rounded-lg border font-bold ${
+                    resetWdrPwMode === 'CLEAR'
+                      ? 'bg-amber-50 border-amber-600 text-amber-900'
+                      : 'bg-white border-slate-200 text-slate-600'
+                  }`}
+                >
+                  Clear (Client Creates New)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setResetWdrPwMode('SET')}
+                  className={`py-2 px-3 rounded-lg border font-bold ${
+                    resetWdrPwMode === 'SET'
+                      ? 'bg-amber-50 border-amber-600 text-amber-900'
+                      : 'bg-white border-slate-200 text-slate-600'
+                  }`}
+                >
+                  Set New Password
+                </button>
+              </div>
+
+              {resetWdrPwMode === 'CLEAR' ? (
+                <div className="p-2.5 rounded bg-amber-50 border border-amber-200 text-amber-900 leading-snug">
+                  Existing Withdraw Password remove ho jayega. Client apna naya Withdraw Password Add Account / Withdraw form se khud bana sakta hai.
+                </div>
+              ) : (
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">New Withdraw Password (Min 6 chars)</label>
+                  <div className="relative">
+                    <input
+                      type={resetWdrPwShowNew ? 'text' : 'password'}
+                      required
+                      minLength={6}
+                      maxLength={64}
+                      value={resetWdrPwNew}
+                      onChange={(e) => setResetWdrPwNew(e.target.value)}
+                      placeholder="Enter new withdraw password"
+                      className="w-full px-3 py-2 pr-9 rounded border border-slate-300 bg-slate-50 text-slate-900"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setResetWdrPwShowNew((v) => !v)}
+                      aria-label={resetWdrPwShowNew ? 'Hide password' : 'Show password'}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-600"
+                    >
+                      {resetWdrPwShowNew ? <Eye className="w-4 h-4" /> : <EyeOff className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Enter Your Password</label>
+                <input
+                  type="password"
+                  required
+                  value={resetWdrPwCallerPw}
+                  onChange={(e) => setResetWdrPwCallerPw(e.target.value)}
+                  placeholder="Confirm with your login password"
+                  className="w-full px-3 py-2 rounded border border-slate-300 bg-slate-50 text-slate-900"
+                />
+              </div>
+
+              {resetWdrPwError && (
+                <div className="p-2.5 rounded bg-rose-50 border border-rose-200 text-rose-700 font-semibold">
+                  {resetWdrPwError}
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setResetWdrPwTarget(null)}
+                  className="px-4 py-2 rounded bg-slate-100 text-slate-700 font-bold"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={resetWdrPwBusy}
+                  className="px-5 py-2 rounded bg-[#9a6308] hover:bg-[#b2740a] text-white font-bold disabled:opacity-60"
+                >
+                  {resetWdrPwBusy ? 'Updating...' : 'Confirm Reset'}
                 </button>
               </div>
             </form>

@@ -23,6 +23,7 @@ const INITIAL_BOOTSTRAP: ClientExchangeBootstrap = {
   newsTicker: 'WELCOME TO WINZILLA BOOK · INSTANT DEPOSIT & WITHDRAW · FREE LIVE CASINO & SPORTS EXCHANGE',
   supportPhone: '',
   supportWhatsapp: 'https://wa.me/919999999999',
+  withdrawPasswordResetUrl: '',
   apkDownloadUrl: '',
   sports: [],
   matches: [],
