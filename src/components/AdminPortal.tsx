@@ -4436,7 +4436,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                           <th className="px-4 py-2.5">Desk Role</th>
                           <th className="px-4 py-2.5">2FA Status</th>
                           <th className="px-4 py-2.5">Status</th>
-                          <th className="px-4 py-2.5 text-center">Cards / Provision</th>
+                          <th className="px-4 py-2.5 text-center">Action</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-200">
@@ -4486,7 +4486,20 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                               </td>
                               <td className="px-4 py-2.5">
                                 <div className="flex items-center justify-center gap-2">
-                                  <span className="text-[11px] font-semibold text-slate-500">Connected by SDM</span>
+                                  <button
+                                    type="button"
+                                    title="P - Reset Dashboard Password"
+                                    onClick={() => {
+                                      setResetPwTarget(d);
+                                      setResetPwValue('');
+                                      setResetPwCallerPw('');
+                                      setResetPwError('');
+                                    }}
+                                    className="px-2.5 h-7 rounded bg-[#0e7490] hover:bg-[#0891b2] text-white font-bold text-[10px] inline-flex items-center gap-1 whitespace-nowrap"
+                                  >
+                                    <KeyRound className="w-3 h-3" />
+                                    <span>Reset PW (P)</span>
+                                  </button>
                                 </div>
                               </td>
                             </tr>
@@ -6259,57 +6272,58 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                                   S
                                 </button>
                               )}
+                              {((isAdminRoot && (u.role !== 'SDM' || (isPrimarySdm && u.isMultiLogin))) ||
+                                (isMasterRole && u.role === 'DASHBOARD')) && (
+                                <button
+                                  type="button"
+                                  title="P - Reset User Password"
+                                  onClick={() => {
+                                    setResetPwTarget(u);
+                                    setResetPwValue('');
+                                    setResetPwCallerPw('');
+                                    setResetPwError('');
+                                  }}
+                                  className={`${
+                                    u.role === 'DASHBOARD' ? 'px-2 gap-1' : 'w-7'
+                                  } h-7 rounded bg-[#0e7490] hover:bg-[#0891b2] text-white font-bold text-xs flex items-center justify-center`}
+                                >
+                                  {u.role === 'DASHBOARD' ? (
+                                    <>
+                                      <KeyRound className="w-3 h-3" />
+                                      <span className="text-[10px]">Reset PW</span>
+                                    </>
+                                  ) : (
+                                    'P'
+                                  )}
+                                </button>
+                              )}
                               {isAdminRoot && (u.role !== 'SDM' || (isPrimarySdm && u.isMultiLogin)) && (
-                                <>
-                                  <button
-                                    type="button"
-                                    title="P - Reset User Password"
-                                    onClick={() => {
-                                      setResetPwTarget(u);
-                                      setResetPwValue('');
-                                      setResetPwCallerPw('');
-                                      setResetPwError('');
-                                    }}
-                                    className={`${
-                                      u.role === 'DASHBOARD' ? 'px-2 gap-1' : 'w-7'
-                                    } h-7 rounded bg-[#0e7490] hover:bg-[#0891b2] text-white font-bold text-xs flex items-center justify-center`}
-                                  >
-                                    {u.role === 'DASHBOARD' ? (
-                                      <>
-                                        <KeyRound className="w-3 h-3" />
-                                        <span className="text-[10px]">Reset PW</span>
-                                      </>
-                                    ) : (
-                                      'P'
-                                    )}
-                                  </button>
-                                  <button
-                                    type="button"
-                                    title="CS - Change Status"
-                                    onClick={() => {
-                                      setLockModalTarget(u);
-                                      setStatusSelectValue(
-                                        u.userLocked && u.betLocked
-                                          ? 'BOTH_LOCKED'
-                                          : u.userLocked
-                                          ? 'USER_LOCKED'
-                                          : u.betLocked
-                                          ? 'BET_LOCKED'
-                                          : 'ACTIVE'
-                                      );
-                                      setStatusCallerPw('');
-                                      setStatusRemark('');
-                                      setStatusError('');
-                                    }}
-                                    className={`w-7 h-7 rounded font-bold text-xs flex items-center justify-center ${
-                                      u.userLocked || u.betLocked
-                                        ? 'bg-rose-600 hover:bg-rose-700 text-white ring-2 ring-rose-300'
-                                        : 'bg-[#ec6b98] hover:bg-[#db5483] text-white'
-                                    }`}
-                                  >
-                                    CS
-                                  </button>
-                                </>
+                                <button
+                                  type="button"
+                                  title="CS - Change Status"
+                                  onClick={() => {
+                                    setLockModalTarget(u);
+                                    setStatusSelectValue(
+                                      u.userLocked && u.betLocked
+                                        ? 'BOTH_LOCKED'
+                                        : u.userLocked
+                                        ? 'USER_LOCKED'
+                                        : u.betLocked
+                                        ? 'BET_LOCKED'
+                                        : 'ACTIVE'
+                                    );
+                                    setStatusCallerPw('');
+                                    setStatusRemark('');
+                                    setStatusError('');
+                                  }}
+                                  className={`w-7 h-7 rounded font-bold text-xs flex items-center justify-center ${
+                                    u.userLocked || u.betLocked
+                                      ? 'bg-rose-600 hover:bg-rose-700 text-white ring-2 ring-rose-300'
+                                      : 'bg-[#ec6b98] hover:bg-[#db5483] text-white'
+                                  }`}
+                                >
+                                  CS
+                                </button>
                               )}
                               {isAdminRoot && u.twoFactorEnabled && (u.role !== 'SDM' || (isPrimarySdm && u.isMultiLogin)) && (
                                 <button
@@ -9424,8 +9438,15 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             </div>
             <form onSubmit={handleResetPassword} className="p-5 space-y-4 text-sm">
               <div>
-                <div className="font-bold text-base text-slate-950">
-                  Reset password for {resetPwTarget.username}
+                <div className="font-bold text-base text-slate-950 flex flex-wrap items-center gap-2">
+                  <span>Reset password for {resetPwTarget.username}</span>
+                  <span className="px-2 py-0.5 rounded bg-cyan-100 text-cyan-900 text-[10px] font-bold uppercase">
+                    {resetPwTarget.role === 'DASHBOARD'
+                      ? resetPwTarget.isMultiLogin
+                        ? 'Multi-Login Staff'
+                        : 'Dashboard Desk'
+                      : resetPwTarget.role}
+                  </span>
                 </div>
                 <div className="text-xs font-bold text-rose-600 mt-0.5">
                   * User will be forced to change the password on login.

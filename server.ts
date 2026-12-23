@@ -2719,6 +2719,13 @@ async function startServer(): Promise<void> {
       db.accounts.push(demoAcc);
     }
 
+    // Guarantee demo player balance always remains strictly 0
+    demoAcc.chips = 0;
+    demoAcc.creditLimit = 0;
+    demoAcc.exposure = 0;
+    demoAcc.settlementBalance = 0;
+    demoAcc.bonusLocked = 0;
+
     const lockState = isAccountEffectivelyLocked(demoAcc);
     if (lockState.userLocked) {
       res.status(403).json({ error: 'Demo account is temporarily locked.' });
@@ -5667,9 +5674,30 @@ async function startServer(): Promise<void> {
     if (caller.role === 'DASHBOARD') {
       visibleIds.add(caller.id);
     }
+    if (caller.role !== 'SDM' && caller.role !== 'DASHBOARD') {
+      // Ensure DASHBOARD accounts (and their Multi-Login operators) linked via ownerMasterId are included
+      let addedDash = true;
+      while (addedDash) {
+        addedDash = false;
+        for (const acc of db.accounts) {
+          if (acc.role !== 'DASHBOARD' || visibleIds.has(acc.id)) continue;
+          if (
+            (acc.ownerMasterId && visibleIds.has(acc.ownerMasterId)) ||
+            (acc.multiLoginParentId && visibleIds.has(acc.multiLoginParentId))
+          ) {
+            visibleIds.add(acc.id);
+            addedDash = true;
+          }
+        }
+      }
+    }
     const target = db.accounts.find((a) => a.id === req.params.id);
     if (!target || !visibleIds.has(target.id)) {
       res.status(404).json({ error: 'Account not found in your hierarchy.' });
+      return;
+    }
+    if (target.id === caller.id) {
+      res.status(400).json({ error: 'Use Change Password in your profile to update your own password.' });
       return;
     }
     if (
@@ -5684,12 +5712,10 @@ async function startServer(): Promise<void> {
       res.status(403).json({ error: 'Only Primary Main Admin can reset Main Admin Multi-Login passwords.' });
       return;
     }
-    if (req.body?.callerPassword !== undefined) {
-      const cp = String(req.body.callerPassword || '');
-      if (!cp || !verifyPassword(cp, caller.passwordHash)) {
-        res.status(400).json({ error: 'Invalid your password.' });
-        return;
-      }
+    const cp = String(req.body?.callerPassword || '');
+    if (!cp || !verifyPassword(cp, caller.passwordHash)) {
+      res.status(400).json({ error: 'Invalid your password.' });
+      return;
     }
     const newPassword = String(req.body?.newPassword || '');
     const pwErr = validateStrongPassword(newPassword);
@@ -7660,9 +7686,15 @@ async function startServer(): Promise<void> {
       }
     }
 
-    const safeCallbackUrl =
-      cfg.callbackUrlOverride ||
-      `https://${(configuredClientBase ? new URL(configuredClientBase).host : hostHeader || 'www.winzilla247.com')}/api/nexx/callback`;
+    let safeCallbackHost = hostHeader || 'www.winzilla247.com';
+    if (configuredClientBase) {
+      try {
+        safeCallbackHost = new URL(configuredClientBase).host || safeCallbackHost;
+      } catch {
+        // Keep host header fallback
+      }
+    }
+    const safeCallbackUrl = cfg.callbackUrlOverride || `https://${safeCallbackHost}/api/nexx/callback`;
 
     const lang =
       String(req.body?.lang || cfg.language)
@@ -7671,9 +7703,30 @@ async function startServer(): Promise<void> {
         .replace(/[^a-z-]/g, '')
         .slice(0, 8) || cfg.language;
 
+    const rawChips = Number(acc.chips);
+    if (!Number.isFinite(rawChips)) {
+      console.warn('[NEXX launch blocked] non-finite chips', {
+        username: acc.username,
+        chipsType: typeof acc.chips,
+        gameUid,
+      });
+      res.status(400).json({
+        error: `Wallet balance unavailable for ID "${acc.username}". Please contact your Master/Admin.`,
+      });
+      return;
+    }
+    if (rawChips < 0) {
+      res.status(400).json({
+        error: `ID "${acc.username}" ka wallet balance negative (${rawChips.toFixed(2)}) hai. Live game khelne se pehle Master/Admin se balance deposit karwayein.`,
+      });
+      return;
+    }
+    const safeBalance = rawChips === 0 ? 0 : Number(rawChips.toFixed(2));
+    const nexxUserId = toNexxUserId(acc, cfg.userPrefix);
+
     const plaintextPayload: Record<string, unknown> = {
-      user_id: toNexxUserId(acc, cfg.userPrefix),
-      balance: Number(acc.chips.toFixed(2)),
+      user_id: nexxUserId,
+      balance: safeBalance,
       game_uid: gameUid,
       token: cfg.token,
       timestamp: Date.now(),
@@ -7708,8 +7761,22 @@ async function startServer(): Promise<void> {
     const launchUrl = launchRes.data?.data?.url;
     // Always verify code === 0 strictly; non-zero codes may still carry an error page URL.
     if (code !== 0 || typeof launchUrl !== 'string' || !launchUrl.trim()) {
+      const providerMsg = launchRes.data?.msg || launchRes.error || `Game launch failed (code ${code ?? launchRes.status}).`;
+      console.warn('[NEXX launch failed]', {
+        username: acc.username,
+        nexxUserId,
+        safeBalance,
+        balanceType: typeof safeBalance,
+        gameUid,
+        currency: cfg.currency,
+        code: code ?? launchRes.status,
+        msg: providerMsg,
+      });
+      const detail = /balance/i.test(providerMsg)
+        ? ` [ID: ${acc.username}, sent balance: ${safeBalance}, type: ${typeof safeBalance}, code: ${code ?? launchRes.status}]`
+        : '';
       res.status(502).json({
-        error: launchRes.data?.msg || launchRes.error || `Game launch failed (code ${code ?? launchRes.status}).`,
+        error: `${providerMsg}${detail}`,
         code: code ?? launchRes.status,
       });
       return;
@@ -8188,6 +8255,91 @@ async function startServer(): Promise<void> {
       ...(result.error ? { error: result.error } : {}),
     });
   });
+
+  const pickFeaturedNexxGames = (allGames: BetnexCatalogGame[], maxCount = 20): BetnexCatalogGame[] => {
+    if (allGames.length === 0) return [];
+    const buckets: Array<{ match: (n: string) => boolean; limit: number }> = [
+      { match: (n) => n.includes('teen patti') || n.includes('teenpatti') || n.includes('3 patti'), limit: 3 },
+      { match: (n) => n.includes('dragon tiger') || n.includes('dragontiger'), limit: 3 },
+      { match: (n) => n.includes('andar bahar') || n.includes('andarbahar'), limit: 3 },
+      { match: (n) => n.includes('aviator') || n.includes('air jet') || n.includes('jetx'), limit: 2 },
+      { match: (n) => n.includes('lucky 7') || n.includes('lucky7'), limit: 2 },
+      { match: (n) => n.includes('roulette'), limit: 2 },
+      { match: (n) => n.includes('baccarat'), limit: 2 },
+      { match: (n) => n.includes('blackjack'), limit: 1 },
+      { match: (n) => n.includes('mines') || n.includes('plinko'), limit: 1 },
+      { match: (n) => n.includes('poker'), limit: 1 },
+    ];
+    const picked: BetnexCatalogGame[] = [];
+    const usedIds = new Set<string>();
+    const add = (g: BetnexCatalogGame) => {
+      if (usedIds.has(g.id) || picked.length >= maxCount) return;
+      usedIds.add(g.id);
+      picked.push(g);
+    };
+    for (const bucket of buckets) {
+      let count = 0;
+      for (const g of allGames) {
+        if (count >= bucket.limit || picked.length >= maxCount) break;
+        const lower = (g.name || '').toLowerCase();
+        if (!usedIds.has(g.id) && bucket.match(lower)) {
+          add(g);
+          count += 1;
+        }
+      }
+    }
+    for (const g of allGames) {
+      if (picked.length >= maxCount) break;
+      const cat = (g.category || '').toLowerCase();
+      if (cat.includes('live') || cat.includes('crash')) add(g);
+    }
+    for (const g of allGames) {
+      if (picked.length >= maxCount) break;
+      add(g);
+    }
+    return picked;
+  };
+
+  const handleFeaturedGamesRequest = async (_req: Request, res: Response) => {
+    const nexxCfg = getNexxConfig();
+    if (nexxCfg.catalogConfigured) {
+      const allRes = await fetchAllNexxGames(false);
+      const featured = pickFeaturedNexxGames(allRes.games, 16);
+      res.json({
+        configured: true,
+        launchReady: nexxCfg.configured,
+        source: 'nexx',
+        providersCount: allRes.providers.length,
+        totalGames: allRes.games.length,
+        games: featured,
+        ...(allRes.error && featured.length === 0 ? { error: allRes.error } : {}),
+      });
+      return;
+    }
+    const betnexCfg = getBetnexConfig();
+    if (betnexCfg.configured) {
+      const feat = await fetchBetnexFeaturedGames(false);
+      const featured = pickFeaturedNexxGames(feat.games, 16);
+      res.json({
+        configured: true,
+        launchReady: true,
+        source: 'betnex',
+        providersCount: betnexProvidersCache?.providers.length || 0,
+        totalGames: feat.games.length,
+        games: featured,
+      });
+      return;
+    }
+    res.json({
+      configured: false,
+      providersCount: 0,
+      totalGames: 0,
+      games: [],
+    });
+  };
+
+  app.get('/api/client/nexx/featured', handleFeaturedGamesRequest);
+  app.get('/api/client/betnex/featured', handleFeaturedGamesRequest);
 
   app.get('/api/client/betnex/games', async (req, res) => {
     const nexxCfg = getNexxConfig();
@@ -8872,6 +9024,19 @@ async function startServer(): Promise<void> {
 
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`WINZILLA BOOK server running on http://0.0.0.0:${PORT} (Data: ${DB_PATH})`);
+    // Pre-warm Nexx catalog in the background so Home & Casino pages load instantly
+    const nexxCfg = getNexxConfig();
+    if (nexxCfg.catalogConfigured) {
+      setTimeout(() => {
+        fetchAllNexxGames(false)
+          .then((r) => {
+            if (r.games.length > 0) {
+              console.log(`[NEXX] Pre-warmed ${r.providers.length} providers / ${r.games.length} games.`);
+            }
+          })
+          .catch(() => {});
+      }, 1500);
+    }
   });
 
   const dbLoadedAtMs = Date.now();

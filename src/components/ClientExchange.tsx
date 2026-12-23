@@ -306,6 +306,9 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
   const [betnexLaunching, setBetnexLaunching] = useState<boolean>(false);
   const [betnexLaunchError, setBetnexLaunchError] = useState<string>('');
   const [casinoGroupMode, setCasinoGroupMode] = useState<'provider' | 'category'>('provider');
+  const [featuredHomeGames, setFeaturedHomeGames] = useState<BetnexCatalogGame[]>([]);
+  const [featuredHomeLoading, setFeaturedHomeLoading] = useState<boolean>(false);
+  const [featuredTotalGames, setFeaturedTotalGames] = useState<number>(0);
 
   useEffect(() => {
     if (!authToken || !activeBetnexSession) return;
@@ -376,7 +379,38 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
   }, [activeBottomTab]);
 
   useEffect(() => {
-    if (!betnexConfigured) return;
+    let active = true;
+    setFeaturedHomeLoading(true);
+    fetch('/api/client/betnex/featured')
+      .then((r) => (r.ok ? r.json() : null))
+      .then(
+        (
+          data: {
+            configured?: boolean;
+            totalGames?: number;
+            games?: BetnexCatalogGame[];
+            error?: string;
+          } | null
+        ) => {
+          if (!active || !data) return;
+          if (data.configured) setBetnexConfigured(true);
+          if (typeof data.totalGames === 'number') setFeaturedTotalGames(data.totalGames);
+          const list = Array.isArray(data.games) ? data.games : [];
+          setFeaturedHomeGames(list);
+          if (data.error && list.length === 0) setBetnexLaunchError(data.error);
+        }
+      )
+      .catch(() => {})
+      .finally(() => {
+        if (active) setFeaturedHomeLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!betnexConfigured || activeBottomTab !== 'casino') return;
     let active = true;
     setBetnexGamesLoading(true);
     setBetnexLaunchError('');
@@ -406,7 +440,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
     return () => {
       active = false;
     };
-  }, [betnexConfigured, betnexSelectedProvider]);
+  }, [betnexConfigured, betnexSelectedProvider, activeBottomTab]);
 
   const betnexSearchedGames = useMemo(() => {
     const q = betnexSearch.trim().toLowerCase();
@@ -492,6 +526,52 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
       (a, b) => b.count - a.count || a.name.localeCompare(b.name)
     );
   }, [filteredBetnexGames, betnexProviders]);
+
+  const popularHomeGames = useMemo(() => {
+    const sourceList = featuredHomeGames.length > 0 ? featuredHomeGames : betnexGames;
+    if (sourceList.length === 0) return [];
+    if (featuredHomeGames.length > 0) return featuredHomeGames.slice(0, 16);
+    const buckets: Array<{ match: (n: string) => boolean; limit: number }> = [
+      { match: (n) => n.includes('teen patti') || n.includes('teenpatti') || n.includes('3 patti'), limit: 3 },
+      { match: (n) => n.includes('dragon tiger') || n.includes('dragontiger'), limit: 3 },
+      { match: (n) => n.includes('andar bahar') || n.includes('andarbahar'), limit: 3 },
+      { match: (n) => n.includes('aviator') || n.includes('air jet') || n.includes('jetx'), limit: 2 },
+      { match: (n) => n.includes('lucky 7') || n.includes('lucky7'), limit: 2 },
+      { match: (n) => n.includes('roulette'), limit: 2 },
+      { match: (n) => n.includes('baccarat'), limit: 1 },
+      { match: (n) => n.includes('blackjack'), limit: 1 },
+      { match: (n) => n.includes('mines') || n.includes('plinko'), limit: 1 },
+      { match: (n) => n.includes('poker'), limit: 1 },
+    ];
+    const picked: BetnexCatalogGame[] = [];
+    const usedIds = new Set<string>();
+    const add = (g: BetnexCatalogGame) => {
+      if (usedIds.has(g.id) || picked.length >= 16) return;
+      usedIds.add(g.id);
+      picked.push(g);
+    };
+    for (const bucket of buckets) {
+      let count = 0;
+      for (const g of sourceList) {
+        if (count >= bucket.limit || picked.length >= 16) break;
+        const lower = (g.name || '').toLowerCase();
+        if (!usedIds.has(g.id) && bucket.match(lower)) {
+          add(g);
+          count += 1;
+        }
+      }
+    }
+    for (const g of sourceList) {
+      if (picked.length >= 16) break;
+      const cat = (g.category || '').toLowerCase();
+      if (cat.includes('live') || cat.includes('crash')) add(g);
+    }
+    for (const g of sourceList) {
+      if (picked.length >= 16) break;
+      add(g);
+    }
+    return picked;
+  }, [featuredHomeGames, betnexGames]);
 
   const getBetnexCategoryIcon = (catKey: string): React.ComponentType<{ className?: string }> => {
     const k = catKey.toLowerCase();
@@ -2594,6 +2674,119 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                 </button>
               </div>
 
+              {/* Popular Live Games right on Home above empty TOP MATCHES */}
+              {activeBottomTab !== 'casino' &&
+                !selectedMatch &&
+                filteredMatches.length === 0 &&
+                betnexConfigured &&
+                (popularHomeGames.length > 0 || featuredHomeLoading) && (
+                  <section className="space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h2 className="font-display italic font-extrabold text-lg sm:text-xl tracking-wide text-white uppercase">
+                          Popular Live Games
+                        </h2>
+                        <div className="h-1 w-16 bg-[#f5cc2e] rounded-full mt-1" />
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setBetnexSelectedProvider('ALL');
+                          setBetnexSelectedCategory('ALL');
+                          setBetnexSearch('');
+                          setActiveBottomTab('casino');
+                        }}
+                        className="text-xs font-bold text-[#f5cc2e] hover:underline"
+                      >
+                        View All {featuredTotalGames > 0 ? `(${featuredTotalGames})` : ''} →
+                      </button>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+                      {['Teen Patti', 'Dragon Tiger', 'Andar Bahar', 'Aviator', 'Lucky 7', 'Roulette', 'Baccarat', 'Blackjack', 'Mines'].map((label) => (
+                        <button
+                          key={`top-quick-${label}`}
+                          type="button"
+                          onClick={() => {
+                            setBetnexSelectedProvider('ALL');
+                            setBetnexSelectedCategory('ALL');
+                            setBetnexSearch(label);
+                            setBetnexVisibleCount(36);
+                            setActiveBottomTab('casino');
+                          }}
+                          className="px-3 py-1 rounded-full bg-[#241f0c] hover:bg-[#f5cc2e] text-[#f5cc2e] hover:text-[#14120a] border border-[#f5cc2e]/40 text-[11px] font-bold whitespace-nowrap transition-colors shrink-0"
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+
+                    {betnexLaunchError && (
+                      <div className="p-2.5 rounded-lg bg-rose-500/15 border border-rose-500/40 text-xs text-rose-200 flex items-center justify-between gap-2">
+                        <span>{betnexLaunchError}</span>
+                        <button
+                          type="button"
+                          onClick={() => setBetnexLaunchError('')}
+                          className="text-rose-200 hover:text-white shrink-0"
+                          aria-label="Dismiss error"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    )}
+
+                    {popularHomeGames.length > 0 ? (
+                      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5">
+                        {popularHomeGames.map((game) => (
+                          <button
+                            key={`top-pop-${game.provider}-${game.id}`}
+                            type="button"
+                            disabled={betnexLaunching}
+                            onClick={() => void handleLaunchBetnexGame(game)}
+                            className="group rounded-xl overflow-hidden bg-[#1e1a0d] border border-white/15 hover:border-[#f5cc2e] text-left transition-all flex flex-col"
+                          >
+                            <div className="relative aspect-[4/3] w-full bg-[#100e07] overflow-hidden">
+                              {game.img ? (
+                                <img
+                                  src={game.img}
+                                  alt={game.name}
+                                  loading="lazy"
+                                  className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                                />
+                              ) : (
+                                <div className="w-full h-full flex items-center justify-center text-[#f5cc2e]/40">
+                                  <Dice5 className="w-8 h-8" />
+                                </div>
+                              )}
+                              <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-black/75 text-[9px] font-bold text-[#f5cc2e] uppercase">
+                                {game.providerName || game.provider}
+                              </span>
+                              <span className="absolute bottom-1.5 right-1.5 px-2.5 py-0.5 rounded bg-[#f5cc2e] text-[#14120a] text-[10px] font-extrabold opacity-95 group-hover:opacity-100">
+                                PLAY NOW
+                              </span>
+                            </div>
+                            <div className="p-2 space-y-0.5">
+                              <div className="text-xs font-bold text-white truncate">{game.name}</div>
+                              <div className="text-[10px] text-[#c7bfa2] uppercase truncate">
+                                {game.category || game.type}
+                              </div>
+                            </div>
+                          </button>
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5">
+                        {Array.from({ length: 8 }).map((_, idx) => (
+                          <div
+                            key={`top-skel-${idx}`}
+                            className="rounded-xl bg-[#1e1a0d] border border-white/10 aspect-[4/3] animate-pulse"
+                          />
+                        ))}
+                      </div>
+                    )}
+                  </section>
+                )}
+
               {/* TOP MATCHES / FULL EXCHANGE MARKET ARENA */}
               {activeBottomTab !== 'casino' && selectedMatch ? (
                 <section className="space-y-4">
@@ -3629,6 +3822,110 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                       </button>
                     </div>
                   )}
+                  {betnexConfigured && filteredMatches.length > 0 && (featuredHomeLoading || betnexGamesLoading) && popularHomeGames.length === 0 && (
+                    <section className="space-y-2.5">
+                      <div className="flex items-center justify-between">
+                        <div>
+                          <h2 className="font-display italic font-extrabold text-lg sm:text-xl tracking-wide text-white uppercase">
+                            Popular Live Games
+                          </h2>
+                          <div className="h-1 w-14 bg-[#f5cc2e] rounded-full mt-1" />
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5">
+                        {Array.from({ length: 8 }).map((_, idx) => (
+                          <div
+                            key={`home-skel-${idx}`}
+                            className="rounded-xl bg-[#1e1a0d] border border-white/10 aspect-[4/3] animate-pulse"
+                          />
+                        ))}
+                      </div>
+                    </section>
+                  )}
+
+                  {betnexConfigured && filteredMatches.length > 0 && popularHomeGames.length > 0 && (
+                    <section className="space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <h2 className="font-display italic font-extrabold text-lg sm:text-xl tracking-wide text-white uppercase">
+                            Popular Live Games
+                          </h2>
+                          <div className="h-1 w-16 bg-[#f5cc2e] rounded-full mt-1" />
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setBetnexSelectedProvider('ALL');
+                            setBetnexSelectedCategory('ALL');
+                            setBetnexSearch('');
+                            setActiveBottomTab('casino');
+                          }}
+                          className="text-xs font-bold text-[#f5cc2e] hover:underline"
+                        >
+                          View All {featuredTotalGames > 0 ? `(${featuredTotalGames})` : ''} →
+                        </button>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+                        {['Teen Patti', 'Dragon Tiger', 'Andar Bahar', 'Aviator', 'Lucky 7', 'Roulette', 'Baccarat', 'Blackjack', 'Mines'].map((label) => (
+                          <button
+                            key={`quick-${label}`}
+                            type="button"
+                            onClick={() => {
+                              setBetnexSelectedProvider('ALL');
+                              setBetnexSelectedCategory('ALL');
+                              setBetnexSearch(label);
+                              setBetnexVisibleCount(36);
+                              setActiveBottomTab('casino');
+                            }}
+                            className="px-3 py-1 rounded-full bg-[#241f0c] hover:bg-[#f5cc2e] text-[#f5cc2e] hover:text-[#14120a] border border-[#f5cc2e]/40 text-[11px] font-bold whitespace-nowrap transition-colors shrink-0"
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+
+                      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5">
+                        {popularHomeGames.map((game) => (
+                          <button
+                            key={`home-pop-${game.provider}-${game.id}`}
+                            type="button"
+                            disabled={betnexLaunching}
+                            onClick={() => void handleLaunchBetnexGame(game)}
+                            className="group rounded-xl overflow-hidden bg-[#1e1a0d] border border-white/15 hover:border-[#f5cc2e] text-left transition-all flex flex-col"
+                          >
+                            <div className="relative aspect-[4/3] w-full bg-[#100e07] overflow-hidden">
+                              {game.img ? (
+                                <img
+                                  src={game.img}
+                                  alt={game.name}
+                                  loading="lazy"
+                                  className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                                />
+                              ) : (
+                                <div className="w-full h-full flex items-center justify-center text-[#f5cc2e]/40">
+                                  <Dice5 className="w-8 h-8" />
+                                </div>
+                              )}
+                              <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-black/75 text-[9px] font-bold text-[#f5cc2e] uppercase">
+                                {game.providerName || game.provider}
+                              </span>
+                              <span className="absolute bottom-1.5 right-1.5 px-2.5 py-0.5 rounded bg-[#f5cc2e] text-[#14120a] text-[10px] font-extrabold opacity-95 group-hover:opacity-100">
+                                PLAY NOW
+                              </span>
+                            </div>
+                            <div className="p-2 space-y-0.5">
+                              <div className="text-xs font-bold text-white truncate">{game.name}</div>
+                              <div className="text-[10px] text-[#c7bfa2] uppercase truncate">
+                                {game.category || game.type}
+                              </div>
+                            </div>
+                          </button>
+                        ))}
+                      </div>
+                    </section>
+                  )}
+
                   {betnexConfigured && groupedBetnexCategories.length > 0 && (
                     <div className="space-y-4">
                       {groupedBetnexCategories.slice(0, 3).map((group) => (
@@ -4542,9 +4839,9 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                       type="button"
                       disabled={demoLoginLoading}
                       onClick={handleDemoLogin}
-                      className="px-4 py-1.5 rounded-full bg-[#7f702d] hover:bg-[#938236] border border-[#b59436]/50 text-[#14120a] font-bold text-xs transition-colors"
+                      className="px-4 py-1.5 rounded-full bg-[#f5cc2e] hover:bg-[#e5bd20] text-[#14120a] font-bold text-xs transition-colors"
                     >
-                      {demoLoginLoading ? 'Opening Demo...' : 'Demo login'}
+                      {demoLoginLoading ? 'Opening Demo...' : 'Demo Login'}
                     </button>
                   </div>
 
