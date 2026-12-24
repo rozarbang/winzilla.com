@@ -50,6 +50,7 @@ import type {
   BonusConfig,
   BucketStatus,
   DepositWithdrawRequest,
+  DiamondIntegrationStatus,
   DomainConfig,
   GameApiConfigPublic,
   LedgerEntry,
@@ -281,6 +282,11 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const [betnexSyncBusy, setBetnexSyncBusy] = useState(false);
   const [betnexSyncMessage, setBetnexSyncMessage] = useState<string>('');
   const [nexxStatus, setNexxStatus] = useState<NexxIntegrationStatus | null>(null);
+  const [diamondStatus, setDiamondStatus] = useState<DiamondIntegrationStatus | null>(null);
+  const [diamondBusyAction, setDiamondBusyAction] = useState<'sync' | 'test_score' | 'test_casino' | null>(null);
+  const [diamondActionMessage, setDiamondActionMessage] = useState('');
+  const [diamondTestGmid, setDiamondTestGmid] = useState('845663588');
+  const [diamondTestGType, setDiamondTestGType] = useState('teen_poison');
   const [nexxBusyAction, setNexxBusyAction] = useState<'sync' | 'whoami' | 'ggr' | null>(null);
   const [nexxActionMessage, setNexxActionMessage] = useState<string>('');
   const [nexxWhoami, setNexxWhoami] = useState<{
@@ -758,6 +764,14 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             .then((r) => (r.ok ? r.json() : null))
             .then((st) => {
               if (st) setNexxStatus(st);
+            })
+            .catch(() => {});
+          fetch('/api/admin/diamond/status', {
+            headers: { Authorization: `Bearer ${authTok}` },
+          })
+            .then((r) => (r.ok ? r.json() : null))
+            .then((st) => {
+              if (st) setDiamondStatus(st);
             })
             .catch(() => {});
         }
@@ -7560,6 +7574,186 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                   </div>
                 ))}
               </div>
+            </section>
+
+            {/* Diamond / VazirExch Sports Scoreboard, Virtual TV & Live Casino API */}
+            <section className="rounded-lg bg-white border border-sky-200 p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200">
+                <div>
+                  <h2 className="font-display font-bold text-lg text-slate-900">
+                    Diamond / VazirExch Sports &amp; Live Casino API
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    Base URL: <span className="font-mono text-slate-700">https://api.diamond-apikey.site</span> · Set <span className="font-mono">DIAMOND_API_KEY</span> in <span className="font-semibold text-slate-700">Railway → Service → Variables</span>. All requests route securely through the backend proxy.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span
+                    className={`text-[11px] font-bold px-2.5 py-1 rounded ${
+                      diamondStatus?.configured
+                        ? 'bg-emerald-100 text-emerald-800'
+                        : 'bg-amber-100 text-amber-800'
+                    }`}
+                  >
+                    {diamondStatus?.configured
+                      ? `Connected · ${diamondStatus.cachedSportsMatchesCount ?? 0} Matches · ${diamondStatus.cachedCasinoGamesCount} Casino`
+                      : 'Set DIAMOND_API_KEY in Railway'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const template = [
+                        'DIAMOND_API_BASE_URL=https://api.diamond-apikey.site',
+                        'DIAMOND_API_KEY=',
+                      ].join('\n');
+                      if (typeof navigator !== 'undefined' && navigator.clipboard) {
+                        navigator.clipboard.writeText(template).then(() => {
+                          setCopiedCallbackPath('diamond-env');
+                          setTimeout(() => setCopiedCallbackPath(null), 1800);
+                        }).catch(() => {});
+                      }
+                    }}
+                    className="px-3 py-1.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-900 border border-slate-300 text-[11px] font-bold inline-flex items-center gap-1"
+                  >
+                    <Copy className="w-3 h-3" />
+                    <span>{copiedCallbackPath === 'diamond-env' ? 'Copied Template' : 'Copy Variable Names'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={diamondBusyAction !== null}
+                    onClick={async () => {
+                      if (!token) return;
+                      setDiamondBusyAction('sync');
+                      setDiamondActionMessage('');
+                      try {
+                        const res = await fetch('/api/admin/diamond/sync', {
+                          method: 'POST',
+                          headers: { Authorization: `Bearer ${token}` },
+                        });
+                        const data = await res.json().catch(() => ({}));
+                        if (!res.ok) {
+                          setDiamondActionMessage(data?.error || 'Failed to sync Diamond Sports & Casino.');
+                        } else {
+                          setDiamondActionMessage(
+                            `Synced ${data?.sportsMatchesCount ?? 0} live sports matches & ${data?.count ?? 0} casino tables.`
+                          );
+                        }
+                        const stRes = await fetch('/api/admin/diamond/status', {
+                          headers: { Authorization: `Bearer ${token}` },
+                        });
+                        if (stRes.ok) setDiamondStatus(await stRes.json());
+                      } finally {
+                        setDiamondBusyAction(null);
+                      }
+                    }}
+                    className="px-3 py-1.5 rounded bg-sky-600 hover:bg-sky-700 text-white text-[11px] font-bold disabled:opacity-60"
+                  >
+                    {diamondBusyAction === 'sync' ? 'Syncing...' : 'Sync Sports & Casino'}
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
+                <div className="p-2.5 rounded border border-slate-200 bg-slate-50 space-y-1">
+                  <div className="font-mono font-semibold text-[11px] text-slate-800">DIAMOND_API_BASE_URL</div>
+                  <div className={`font-bold ${diamondStatus?.hasBaseUrl ? 'text-emerald-700' : 'text-amber-700'}`}>
+                    {diamondStatus?.baseUrlHost || 'api.diamond-apikey.site'}
+                  </div>
+                </div>
+                <div className="p-2.5 rounded border border-slate-200 bg-slate-50 space-y-1">
+                  <div className="font-mono font-semibold text-[11px] text-slate-800">DIAMOND_API_KEY</div>
+                  <div className={`font-bold ${diamondStatus?.hasApiKey ? 'text-emerald-700' : 'text-amber-700'}`}>
+                    {diamondStatus?.hasApiKey ? 'Configured (Server-Only)' : 'Missing'}
+                  </div>
+                </div>
+                <div className="p-2.5 rounded border border-slate-200 bg-slate-50 space-y-1">
+                  <div className="font-mono font-semibold text-[11px] text-slate-800">Sports Matches</div>
+                  <div className="font-bold text-emerald-700">
+                    {diamondStatus?.cachedSportsMatchesCount ?? 0} Live / Upcoming
+                  </div>
+                </div>
+                <div className="p-2.5 rounded border border-slate-200 bg-slate-50 space-y-1">
+                  <div className="font-mono font-semibold text-[11px] text-slate-800">Cached Casino Games</div>
+                  <div className="font-bold text-sky-700">
+                    {diamondStatus?.cachedCasinoGamesCount ?? 0} Games
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={diamondTestGmid}
+                    onChange={(e) => setDiamondTestGmid(e.target.value)}
+                    placeholder="Match gmid (e.g. 845663588)"
+                    className="flex-1 px-2.5 py-1.5 rounded border border-slate-300 font-mono text-xs text-slate-900"
+                  />
+                  <button
+                    type="button"
+                    disabled={diamondBusyAction !== null}
+                    onClick={async () => {
+                      const id = diamondTestGmid.trim();
+                      if (!id) return;
+                      setDiamondBusyAction('test_score');
+                      setDiamondActionMessage('');
+                      try {
+                        const res = await fetch(`/api/diamond/sports/scoreboard/${encodeURIComponent(id)}`);
+                        const data = await res.json().catch(() => null);
+                        if (!res.ok) {
+                          setDiamondActionMessage(data?.error || 'Scoreboard fetch failed.');
+                        } else {
+                          setDiamondActionMessage(`Scoreboard OK for gmid=${id} (${JSON.stringify(data).slice(0, 120)}...)`);
+                        }
+                      } finally {
+                        setDiamondBusyAction(null);
+                      }
+                    }}
+                    className="px-3 py-1.5 rounded bg-slate-900 hover:bg-black text-[#f5cc2e] font-bold whitespace-nowrap disabled:opacity-60"
+                  >
+                    {diamondBusyAction === 'test_score' ? 'Testing...' : 'Test Scoreboard'}
+                  </button>
+                </div>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={diamondTestGType}
+                    onChange={(e) => setDiamondTestGType(e.target.value)}
+                    placeholder="Casino gType (e.g. teen_poison)"
+                    className="flex-1 px-2.5 py-1.5 rounded border border-slate-300 font-mono text-xs text-slate-900"
+                  />
+                  <button
+                    type="button"
+                    disabled={diamondBusyAction !== null}
+                    onClick={async () => {
+                      const gt = diamondTestGType.trim();
+                      if (!gt) return;
+                      setDiamondBusyAction('test_casino');
+                      setDiamondActionMessage('');
+                      try {
+                        const res = await fetch(`/api/diamond/casino/table/${encodeURIComponent(gt)}`);
+                        const data = await res.json().catch(() => null);
+                        if (!res.ok) {
+                          setDiamondActionMessage(data?.error || 'Casino odds fetch failed.');
+                        } else {
+                          setDiamondActionMessage(`Casino Odds OK for gType=${gt} (${JSON.stringify(data).slice(0, 120)}...)`);
+                        }
+                      } finally {
+                        setDiamondBusyAction(null);
+                      }
+                    }}
+                    className="px-3 py-1.5 rounded bg-slate-900 hover:bg-black text-[#f5cc2e] font-bold whitespace-nowrap disabled:opacity-60"
+                  >
+                    {diamondBusyAction === 'test_casino' ? 'Testing...' : 'Test Casino Odds'}
+                  </button>
+                </div>
+              </div>
+
+              {diamondActionMessage && (
+                <div className="p-2.5 rounded bg-slate-50 border border-slate-200 text-xs font-mono text-slate-800 break-all">
+                  {diamondActionMessage}
+                </div>
+              )}
             </section>
 
             {/* Ashtrinox / Nexx Games API v1 (Read-Only Server Variables + Sync + IP Check) */}

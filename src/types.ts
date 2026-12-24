@@ -477,4 +477,39 @@ export interface NexxIntegrationStatus {
   providers: NexxProviderSummary[];
 }
 
+export interface DiamondCasinoGameItem {
+  gType: string;
+  gmid: string;
+  name: string;
+  category?: string;
+  categoryId?: string;
+  provider?: string;
+  minBet?: number;
+  maxBet?: number;
+  thumbnail?: string;
+  hasMediaPlayer?: boolean;
+}
+
+export interface DiamondIntegrationStatus {
+  configured: boolean;
+  hasBaseUrl: boolean;
+  baseUrlHost: string;
+  hasApiKey: boolean;
+  cachedCasinoGamesCount: number;
+  cachedSportsMatchesCount?: number;
+  lastSyncedAt: string | null;
+  lastError?: string | null;
+  endpoints: {
+    treedata: string;
+    latestEvents: string;
+    highlights: string;
+    gamedata: string;
+    result: string;
+    scoreboard: string;
+    virtualTv: string;
+    casinoList: string;
+    casinoOdds: string;
+  };
+}
+
 
