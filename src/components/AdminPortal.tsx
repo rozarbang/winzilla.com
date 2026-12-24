@@ -7576,15 +7576,15 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               </div>
             </section>
 
-            {/* Diamond / VazirExch Sports Scoreboard, Virtual TV & Live Casino API */}
+            {/* Live Sports & Casino Feed (Auto-Synced Server Feed) */}
             <section className="rounded-lg bg-white border border-sky-200 p-5 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200">
                 <div>
                   <h2 className="font-display font-bold text-lg text-slate-900">
-                    Diamond / VazirExch Sports &amp; Live Casino API
+                    Live Sports &amp; Casino Feed
                   </h2>
                   <p className="text-xs text-slate-500">
-                    Base URL: <span className="font-mono text-slate-700">https://api.diamond-apikey.site</span> · Set <span className="font-mono">DIAMOND_API_KEY</span> in <span className="font-semibold text-slate-700">Railway → Service → Variables</span>. All requests route securely through the backend proxy.
+                    Cricket, Football, Tennis live matches, odds aur Live Casino tables automatically server se sync hote hain.
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
@@ -7596,28 +7596,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                     }`}
                   >
                     {diamondStatus?.configured
-                      ? `Connected · ${diamondStatus.cachedSportsMatchesCount ?? 0} Matches · ${diamondStatus.cachedCasinoGamesCount} Casino`
-                      : 'Set DIAMOND_API_KEY in Railway'}
+                      ? `Live · ${diamondStatus.cachedSportsMatchesCount ?? 0} Matches · ${diamondStatus.cachedCasinoGamesCount} Casino`
+                      : 'Waiting for Server Setup'}
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const template = [
-                        'DIAMOND_API_BASE_URL=https://api.diamond-apikey.site',
-                        'DIAMOND_API_KEY=',
-                      ].join('\n');
-                      if (typeof navigator !== 'undefined' && navigator.clipboard) {
-                        navigator.clipboard.writeText(template).then(() => {
-                          setCopiedCallbackPath('diamond-env');
-                          setTimeout(() => setCopiedCallbackPath(null), 1800);
-                        }).catch(() => {});
-                      }
-                    }}
-                    className="px-3 py-1.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-900 border border-slate-300 text-[11px] font-bold inline-flex items-center gap-1"
-                  >
-                    <Copy className="w-3 h-3" />
-                    <span>{copiedCallbackPath === 'diamond-env' ? 'Copied Template' : 'Copy Variable Names'}</span>
-                  </button>
                   <button
                     type="button"
                     disabled={diamondBusyAction !== null}
@@ -7633,16 +7614,16 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                         const data = await res.json().catch(() => ({}));
                         if (!res.ok) {
                           setDiamondActionMessage(
-                            data?.sportsError || data?.error || 'Failed to sync Diamond Sports & Casino.'
+                            data?.sportsError || data?.error || 'Live feed sync failed. Please try again.'
                           );
                         } else {
                           const bc = data?.bySport;
                           const breakdown = bc
                             ? ` (Cricket: ${bc.cricket ?? 0}, Football: ${bc.football ?? 0}, Tennis: ${bc.tennis ?? 0})`
                             : '';
-                          const warn = data?.sportsError ? ` · Note: ${data.sportsError}` : '';
+                          const warn = data?.sportsError ? ` · ${data.sportsError}` : '';
                           setDiamondActionMessage(
-                            `Synced ${data?.sportsMatchesCount ?? 0} live sports matches${breakdown} & ${data?.count ?? 0} casino tables.${warn}`
+                            `Synced ${data?.sportsMatchesCount ?? 0} live matches${breakdown} & ${data?.count ?? 0} casino tables.${warn}`
                           );
                         }
                         const stRes = await fetch('/api/admin/diamond/status', {
@@ -7653,112 +7634,37 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                         setDiamondBusyAction(null);
                       }
                     }}
-                    className="px-3 py-1.5 rounded bg-sky-600 hover:bg-sky-700 text-white text-[11px] font-bold disabled:opacity-60"
+                    className="px-3.5 py-1.5 rounded bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold disabled:opacity-60"
                   >
-                    {diamondBusyAction === 'sync' ? 'Syncing...' : 'Sync Sports & Casino'}
+                    {diamondBusyAction === 'sync' ? 'Refreshing...' : 'Refresh Live Matches'}
                   </button>
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
-                <div className="p-2.5 rounded border border-slate-200 bg-slate-50 space-y-1">
-                  <div className="font-mono font-semibold text-[11px] text-slate-800">DIAMOND_API_BASE_URL</div>
-                  <div className={`font-bold ${diamondStatus?.hasBaseUrl ? 'text-emerald-700' : 'text-amber-700'}`}>
-                    {diamondStatus?.baseUrlHost || 'api.diamond-apikey.site'}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+                <div className="p-3 rounded border border-slate-200 bg-slate-50 space-y-1">
+                  <div className="font-semibold text-[11px] text-slate-600">Live Sports Matches</div>
+                  <div className="font-bold text-emerald-700 text-sm">
+                    {diamondStatus?.cachedSportsMatchesCount ?? 0} Matches
                   </div>
                 </div>
-                <div className="p-2.5 rounded border border-slate-200 bg-slate-50 space-y-1">
-                  <div className="font-mono font-semibold text-[11px] text-slate-800">DIAMOND_API_KEY</div>
-                  <div className={`font-bold ${diamondStatus?.hasApiKey ? 'text-emerald-700' : 'text-amber-700'}`}>
-                    {diamondStatus?.hasApiKey ? 'Configured (Server-Only)' : 'Missing'}
+                <div className="p-3 rounded border border-slate-200 bg-slate-50 space-y-1">
+                  <div className="font-semibold text-[11px] text-slate-600">By Sport</div>
+                  <div className="font-bold text-slate-800 text-xs">
+                    Cricket: {diamondStatus?.sportsCounts?.cricket ?? 0} · Football: {diamondStatus?.sportsCounts?.football ?? 0} · Tennis: {diamondStatus?.sportsCounts?.tennis ?? 0}
                   </div>
                 </div>
-                <div className="p-2.5 rounded border border-slate-200 bg-slate-50 space-y-1">
-                  <div className="font-mono font-semibold text-[11px] text-slate-800">Sports Matches</div>
-                  <div className="font-bold text-emerald-700">
-                    {diamondStatus?.cachedSportsMatchesCount ?? 0} Live / Upcoming
-                  </div>
-                </div>
-                <div className="p-2.5 rounded border border-slate-200 bg-slate-50 space-y-1">
-                  <div className="font-mono font-semibold text-[11px] text-slate-800">Cached Casino Games</div>
-                  <div className="font-bold text-sky-700">
-                    {diamondStatus?.cachedCasinoGamesCount ?? 0} Games
+                <div className="p-3 rounded border border-slate-200 bg-slate-50 space-y-1">
+                  <div className="font-semibold text-[11px] text-slate-600">Live Casino Tables</div>
+                  <div className="font-bold text-sky-700 text-sm">
+                    {diamondStatus?.cachedCasinoGamesCount ?? 0} Tables
                   </div>
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
-                <div className="flex items-center gap-2">
-                  <input
-                    type="text"
-                    value={diamondTestGmid}
-                    onChange={(e) => setDiamondTestGmid(e.target.value)}
-                    placeholder="Match gmid (e.g. 845663588)"
-                    className="flex-1 px-2.5 py-1.5 rounded border border-slate-300 font-mono text-xs text-slate-900"
-                  />
-                  <button
-                    type="button"
-                    disabled={diamondBusyAction !== null}
-                    onClick={async () => {
-                      const id = diamondTestGmid.trim();
-                      if (!id) return;
-                      setDiamondBusyAction('test_score');
-                      setDiamondActionMessage('');
-                      try {
-                        const res = await fetch(`/api/diamond/sports/scoreboard/${encodeURIComponent(id)}`);
-                        const data = await res.json().catch(() => null);
-                        if (!res.ok) {
-                          setDiamondActionMessage(data?.error || 'Scoreboard fetch failed.');
-                        } else {
-                          setDiamondActionMessage(`Scoreboard OK for gmid=${id} (${JSON.stringify(data).slice(0, 120)}...)`);
-                        }
-                      } finally {
-                        setDiamondBusyAction(null);
-                      }
-                    }}
-                    className="px-3 py-1.5 rounded bg-slate-900 hover:bg-black text-[#f5cc2e] font-bold whitespace-nowrap disabled:opacity-60"
-                  >
-                    {diamondBusyAction === 'test_score' ? 'Testing...' : 'Test Scoreboard'}
-                  </button>
-                </div>
-                <div className="flex items-center gap-2">
-                  <input
-                    type="text"
-                    value={diamondTestGType}
-                    onChange={(e) => setDiamondTestGType(e.target.value)}
-                    placeholder="Casino gType (e.g. teen_poison)"
-                    className="flex-1 px-2.5 py-1.5 rounded border border-slate-300 font-mono text-xs text-slate-900"
-                  />
-                  <button
-                    type="button"
-                    disabled={diamondBusyAction !== null}
-                    onClick={async () => {
-                      const gt = diamondTestGType.trim();
-                      if (!gt) return;
-                      setDiamondBusyAction('test_casino');
-                      setDiamondActionMessage('');
-                      try {
-                        const res = await fetch(`/api/diamond/casino/table/${encodeURIComponent(gt)}`);
-                        const data = await res.json().catch(() => null);
-                        if (!res.ok) {
-                          setDiamondActionMessage(data?.error || 'Casino odds fetch failed.');
-                        } else {
-                          setDiamondActionMessage(`Casino Odds OK for gType=${gt} (${JSON.stringify(data).slice(0, 120)}...)`);
-                        }
-                      } finally {
-                        setDiamondBusyAction(null);
-                      }
-                    }}
-                    className="px-3 py-1.5 rounded bg-slate-900 hover:bg-black text-[#f5cc2e] font-bold whitespace-nowrap disabled:opacity-60"
-                  >
-                    {diamondBusyAction === 'test_casino' ? 'Testing...' : 'Test Casino Odds'}
-                  </button>
-                </div>
-              </div>
-
-              {diamondActionMessage && (
-                <div className="p-2.5 rounded bg-slate-50 border border-slate-200 text-xs font-mono text-slate-800 break-all">
-                  {diamondActionMessage}
+              {(diamondActionMessage || diamondStatus?.sportsError || diamondStatus?.lastError) && (
+                <div className="p-3 rounded bg-slate-50 border border-slate-200 text-xs text-slate-800 break-words">
+                  {diamondActionMessage || diamondStatus?.sportsError || diamondStatus?.lastError}
                 </div>
               )}
             </section>
@@ -8713,8 +8619,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                 <div className="p-4 rounded-lg bg-slate-50 border border-slate-200 space-y-3">
                   <div className="flex items-center justify-between">
                     <span className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
-                      <KeyRound className="w-4 h-4 text-amber-600" />
-                      Custom Game API Configuration
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                      Client Site Visibility
                     </span>
                     <label className="inline-flex items-center gap-2 text-xs font-semibold">
                       <input
@@ -8727,106 +8633,19 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                     </label>
                   </div>
 
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">
-                      API Endpoint URL (https://...)
-                    </label>
-                    <input
-                      type="url"
-                      value={apiForm.endpointUrl}
-                      onChange={(e) => setApiForm({ ...apiForm, endpointUrl: e.target.value })}
-                      placeholder={`https://your-api-provider.com/v1/${managingSport}/odds`}
-                      className="w-full px-3 py-2 rounded border border-slate-300 text-xs font-mono bg-white"
-                    />
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                    <div>
-                      <label className="block text-xs font-medium text-slate-700 mb-1">Auth Type</label>
-                      <select
-                        value={apiForm.authType}
-                        onChange={(e) =>
-                          setApiForm({
-                            ...apiForm,
-                            authType: e.target.value as 'none' | 'bearer' | 'header' | 'query',
-                          })
-                        }
-                        className="w-full px-3 py-2 rounded border border-slate-300 text-xs bg-white"
-                      >
-                        <option value="bearer">Bearer Token</option>
-                        <option value="header">Custom Header</option>
-                        <option value="query">Query Param</option>
-                        <option value="none">No Auth</option>
-                      </select>
-                    </div>
-                    <div>
-                      <label className="block text-xs font-medium text-slate-700 mb-1">Header / Param Name</label>
-                      <input
-                        type="text"
-                        value={apiForm.authHeaderName}
-                        onChange={(e) => setApiForm({ ...apiForm, authHeaderName: e.target.value })}
-                        className="w-full px-3 py-2 rounded border border-slate-300 text-xs font-mono bg-white"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-medium text-slate-700 mb-1">JSON Array Path</label>
-                      <input
-                        type="text"
-                        value={apiForm.dataPath}
-                        onChange={(e) => setApiForm({ ...apiForm, dataPath: e.target.value })}
-                        placeholder="data.matches"
-                        className="w-full px-3 py-2 rounded border border-slate-300 text-xs font-mono bg-white"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
-                      <label className="block text-xs font-medium text-slate-700 mb-1">
-                        API Key / Secret Token
-                      </label>
-                      <input
-                        type="password"
-                        value={apiForm.apiKey}
-                        onChange={(e) => setApiForm({ ...apiForm, apiKey: e.target.value })}
-                        placeholder={
-                          gameApis.find((g) => g.sport === managingSport)?.hasApiKey
-                            ? `Saved (${gameApis.find((g) => g.sport === managingSport)?.maskedApiKey})`
-                            : 'Paste your API key'
-                        }
-                        className="w-full px-3 py-2 rounded border border-slate-300 text-xs font-mono bg-white"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-medium text-slate-700 mb-1">Poll Interval (sec)</label>
-                      <input
-                        type="number"
-                        min={2}
-                        max={300}
-                        value={apiForm.pollIntervalSec}
-                        onChange={(e) => setApiForm({ ...apiForm, pollIntervalSec: Number(e.target.value) })}
-                        className="w-full px-3 py-2 rounded border border-slate-300 text-xs font-mono bg-white"
-                      />
-                    </div>
-                  </div>
+                  <p className="text-xs text-slate-600">
+                    Live matches aur odds server se automatically connect hote hain — yahan koi API key ya URL dalne ki zaroorat nahi hai.
+                  </p>
 
                   {apiTestResult && (
                     <div
-                      className={`p-3 rounded text-xs space-y-1.5 ${
+                      className={`p-3 rounded text-xs font-semibold ${
                         apiTestResult.ok
                           ? 'bg-emerald-50 border border-emerald-200 text-emerald-900'
                           : 'bg-rose-50 border border-rose-200 text-rose-900'
                       }`}
                     >
-                      <div className="font-bold flex items-center gap-1.5">
-                        <CheckCircle2 className="w-4 h-4" />
-                        {apiTestResult.text}
-                      </div>
-                      {apiTestResult.preview && (
-                        <pre className="p-2 rounded bg-slate-900 text-slate-100 text-[10px] overflow-x-auto max-h-32">
-                          {apiTestResult.preview}
-                        </pre>
-                      )}
+                      {apiTestResult.text}
                     </div>
                   )}
 
@@ -8837,23 +8656,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                       onClick={handleSaveGameApi}
                       className="px-4 py-2 rounded bg-slate-900 text-white text-xs font-bold hover:bg-slate-800"
                     >
-                      {apiSaving ? 'Saving & Syncing...' : 'Save & Auto-Sync to Client'}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={apiTesting}
-                      onClick={() => handleTestAndSyncApi(false)}
-                      className="px-4 py-2 rounded bg-sky-600 text-white text-xs font-bold hover:bg-sky-700"
-                    >
-                      {apiTesting ? 'Testing...' : 'Test Connection Only'}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={apiTesting}
-                      onClick={() => handleTestAndSyncApi(true)}
-                      className="px-4 py-2 rounded bg-[#f5cc2e] text-slate-900 text-xs font-bold hover:bg-[#eab308]"
-                    >
-                      Sync Live Markets Now
+                      {apiSaving ? 'Saving...' : 'Save Visibility Setting'}
                     </button>
                   </div>
                 </div>

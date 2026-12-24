@@ -9394,12 +9394,61 @@ async function startServer(): Promise<void> {
     return false;
   };
 
+  const extractUpstreamDiamondError = (payload: any, secretKey: string): string | null => {
+    if (!payload || typeof payload !== 'object') return null;
+    const explicitFail =
+      payload.status === false ||
+      payload.success === false ||
+      payload.ok === false ||
+      String(payload.status || '').toLowerCase() === 'error' ||
+      String(payload.status || '').toLowerCase() === 'fail';
+    const msg = payload.error || payload.message || payload.msg || payload.reason;
+    if ((explicitFail || (msg && !payload.data)) && typeof msg === 'string' && msg.trim()) {
+      const cleaned = secretKey ? msg.split(secretKey).join('***') : msg;
+      return cleaned.trim().slice(0, 220);
+    }
+    return null;
+  };
+
+  const summarizeDiamondShape = (payload: any, secretKey: string): string => {
+    if (payload === null || payload === undefined) return 'empty';
+    if (Array.isArray(payload)) return `array(${payload.length})`;
+    if (typeof payload === 'string') {
+      const clean = secretKey ? payload.split(secretKey).join('***') : payload;
+      return `string(${clean.slice(0, 80)})`;
+    }
+    if (typeof payload === 'object') {
+      const keys = Object.keys(payload).slice(0, 10);
+      const nested =
+        payload.data && typeof payload.data === 'object'
+          ? Array.isArray(payload.data)
+            ? ` data:array(${payload.data.length})`
+            : ` data:{${Object.keys(payload.data).slice(0, 8).join(',')}}`
+          : typeof payload.data === 'string'
+            ? ` data:str(${payload.data.length})`
+            : '';
+      return `{${keys.join(',')}}${nested}`;
+    }
+    return typeof payload;
+  };
+
   const extractDiamondEvents = (payload: any, filterEtid?: string): any[] => {
     const out: any[] = [];
     const visited = new Set<any>();
 
     const walk = (node: any, inheritedLeague?: string, inheritedEtid?: string, depth = 0) => {
-      if (!node || depth > 6) return;
+      if (!node || depth > 7) return;
+      if (typeof node === 'string') {
+        const trimmed = node.trim();
+        if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+          try {
+            walk(JSON.parse(trimmed), inheritedLeague, inheritedEtid, depth + 1);
+          } catch {
+            // ignore non-JSON string
+          }
+        }
+        return;
+      }
       if (typeof node !== 'object') return;
       if (visited.has(node)) return;
       visited.add(node);
@@ -9437,6 +9486,10 @@ async function startServer(): Promise<void> {
         Array.isArray(node.highlights) ||
         Array.isArray(node.highlight) ||
         Array.isArray(node.list) ||
+        Array.isArray(node.rows) ||
+        Array.isArray(node.items) ||
+        Array.isArray(node.fixtures) ||
+        Array.isArray(node.records) ||
         Array.isArray(node.result) ||
         Array.isArray(node.data);
 
@@ -9456,25 +9509,35 @@ async function startServer(): Promise<void> {
         'highlights',
         'highlight',
         'events',
+        'event',
         'matches',
         'games',
+        'live',
+        'upcoming',
+        'fixtures',
+        'rows',
+        'items',
+        'records',
         'children',
         'child',
         'list',
         'result',
         'data',
       ];
-      let walkedPriority = false;
+      let walkedNonEmpty = false;
       for (const k of priorityKeys) {
-        if (node[k] !== undefined && node[k] !== null && typeof node[k] === 'object') {
-          walkedPriority = true;
-          walk(node[k], nodeLeague, nodeEtid, depth + 1);
+        const val = node[k];
+        if (val === undefined || val === null) continue;
+        if (Array.isArray(val) && val.length === 0) continue;
+        if (typeof val === 'object' || (typeof val === 'string' && val.trim().length > 2)) {
+          walkedNonEmpty = true;
+          walk(val, nodeLeague, nodeEtid, depth + 1);
         }
       }
 
-      if (!walkedPriority) {
+      if (!walkedNonEmpty) {
         for (const [k, v] of Object.entries(node)) {
-          if (!v || typeof v !== 'object') continue;
+          if (!v || (typeof v !== 'object' && typeof v !== 'string')) continue;
           const nextEtid = /^\d+$/.test(k) ? k : nodeEtid;
           walk(v, nodeLeague || (/^\d+$/.test(k) ? undefined : k), nextEtid, depth + 1);
         }
@@ -9969,9 +10032,17 @@ async function startServer(): Promise<void> {
         const res = await diamondFetchJson('/api/v/highlighthomePrivate', { etid });
         let normalized: MatchMarket[] = [];
         if (res.ok) {
-          anyOk = true;
-          diamondHighlightsCache.set(etid, { data: res.data, fetchedAt: Date.now() });
-          normalized = normalizeDiamondHighlightsToMatches(res.data, sport, lockedMap);
+          const upstreamErr = extractUpstreamDiamondError(res.data, cfg.apiKey);
+          if (upstreamErr) {
+            errors.push(`${sport}: ${upstreamErr}`);
+          } else {
+            anyOk = true;
+            diamondHighlightsCache.set(etid, { data: res.data, fetchedAt: Date.now() });
+            normalized = normalizeDiamondHighlightsToMatches(res.data, sport, lockedMap);
+            if (normalized.length === 0) {
+              errors.push(`${sport} HTTP ${res.status} shape=${summarizeDiamondShape(res.data, cfg.apiKey)}`);
+            }
+          }
         } else {
           errors.push(`${sport} (HTTP ${res.status}): ${res.error || 'Highlights failed'}`);
         }
@@ -9980,10 +10051,17 @@ async function startServer(): Promise<void> {
           if (latestFallbackPayload === null) {
             const latestRes = await diamondFetchJson('/api/v/get_latest_events', {});
             if (latestRes.ok) {
-              anyOk = true;
-              latestFallbackPayload = latestRes.data;
-              diamondLatestCache.data = latestRes.data;
-              diamondLatestCache.fetchedAt = Date.now();
+              const latestErr = extractUpstreamDiamondError(latestRes.data, cfg.apiKey);
+              if (latestErr) {
+                errors.push(`latest: ${latestErr}`);
+              } else {
+                anyOk = true;
+                latestFallbackPayload = latestRes.data;
+                diamondLatestCache.data = latestRes.data;
+                diamondLatestCache.fetchedAt = Date.now();
+              }
+            } else {
+              errors.push(`latest (HTTP ${latestRes.status}): ${latestRes.error || 'Failed'}`);
             }
           }
           if (latestFallbackPayload) {
@@ -9995,10 +10073,17 @@ async function startServer(): Promise<void> {
           if (treeFallbackPayload === null) {
             const treeRes = await diamondFetchJson('/api/v/treedata', {});
             if (treeRes.ok) {
-              anyOk = true;
-              treeFallbackPayload = treeRes.data;
-              diamondTreeCache.data = treeRes.data;
-              diamondTreeCache.fetchedAt = Date.now();
+              const treeErr = extractUpstreamDiamondError(treeRes.data, cfg.apiKey);
+              if (treeErr) {
+                errors.push(`treedata: ${treeErr}`);
+              } else {
+                anyOk = true;
+                treeFallbackPayload = treeRes.data;
+                diamondTreeCache.data = treeRes.data;
+                diamondTreeCache.fetchedAt = Date.now();
+              }
+            } else {
+              errors.push(`treedata (HTTP ${treeRes.status}): ${treeRes.error || 'Failed'}`);
             }
           }
           if (treeFallbackPayload) {
@@ -10047,7 +10132,7 @@ async function startServer(): Promise<void> {
       } else {
         diamondLastSportsError =
           errors.length > 0
-            ? errors[0]
+            ? errors.slice(0, 2).join(' | ')
             : anyOk
               ? 'Provider returned 0 live Cricket/Football/Tennis matches.'
               : 'Unable to fetch matches from Diamond API.';

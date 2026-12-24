@@ -58,6 +58,7 @@ import type {
   BetRecord,
   ClientExchangeBootstrap,
   DepositWithdrawRequest,
+  DiamondCasinoGameItem,
   FancyLine,
   LedgerEntry,
   MatchMarket,
@@ -1050,6 +1051,20 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
   }, [bootstrap.matches, activeBottomTab, selectedSport]);
 
   const [refreshingSports, setRefreshingSports] = useState(false);
+  const [matchTvOpen, setMatchTvOpen] = useState(false);
+  const [matchTvLoading, setMatchTvLoading] = useState(false);
+  const [matchTvUrl, setMatchTvUrl] = useState<string | null>(null);
+  const [matchTvError, setMatchTvError] = useState('');
+  const [diamondCasinoGames, setDiamondCasinoGames] = useState<DiamondCasinoGameItem[]>([]);
+  const [diamondCasinoLoaded, setDiamondCasinoLoaded] = useState(false);
+  const [activeDiamondTable, setActiveDiamondTable] = useState<DiamondCasinoGameItem | null>(null);
+  const [diamondTableData, setDiamondTableData] = useState<{
+    mid?: string;
+    autotime?: string;
+    runners: { name: string; back: number; lay: number; status: string }[];
+    results: string[];
+    error?: string;
+  } | null>(null);
   const [diamondMatchOverlay, setDiamondMatchOverlay] = useState<{
     matchId: string;
     scoreText?: string;
@@ -1057,6 +1072,104 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
     bmRunners?: OddsRunner[];
     fancyLines?: FancyLine[];
   } | null>(null);
+
+  useEffect(() => {
+    setMatchTvOpen(false);
+    setMatchTvUrl(null);
+    setMatchTvError('');
+    setMatchTvLoading(false);
+  }, [selectedMatchId]);
+
+  useEffect(() => {
+    if (activeBottomTab !== 'casino' || diamondCasinoLoaded) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch('/api/diamond/casino/games');
+        const json = await res.json().catch(() => null);
+        if (!cancelled && json && Array.isArray(json.games)) {
+          setDiamondCasinoGames(json.games);
+        }
+      } catch {
+        // Ignore if Diamond casino isn't configured on this server
+      } finally {
+        if (!cancelled) setDiamondCasinoLoaded(true);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeBottomTab, diamondCasinoLoaded]);
+
+  useEffect(() => {
+    if (!activeDiamondTable) {
+      setDiamondTableData(null);
+      return;
+    }
+    let cancelled = false;
+    const gType = activeDiamondTable.gType;
+    const poll = async () => {
+      try {
+        const res = await fetch(`/api/diamond/casino/table/${encodeURIComponent(gType)}`);
+        const json = await res.json().catch(() => null);
+        if (cancelled) return;
+        if (!res.ok || !json) {
+          setDiamondTableData({
+            runners: [],
+            results: [],
+            error: json?.error || 'Live table feed unavailable right now.',
+          });
+          return;
+        }
+        const rawT1 = Array.isArray(json?.data?.t1)
+          ? json.data.t1
+          : Array.isArray(json?.t1)
+            ? json.t1
+            : [];
+        const rawT2 = Array.isArray(json?.data?.t2)
+          ? json.data.t2
+          : Array.isArray(json?.t2)
+            ? json.t2
+            : [];
+        const firstT1 = rawT1[0] || {};
+        const runners = rawT1.slice(0, 12).map((r: any, idx: number) => ({
+          name: String(r?.nat || r?.name || r?.runnerName || `Runner ${idx + 1}`),
+          back: Number(r?.b1 ?? r?.back ?? r?.rate ?? r?.odds ?? 0) || 0,
+          lay: Number(r?.l1 ?? r?.lay ?? 0) || 0,
+          status: String(r?.gstatus || r?.status || ''),
+        }));
+        const results = rawT2
+          .slice(0, 12)
+          .map((x: any) => String(x?.win || x?.result || x?.nat || '').trim())
+          .filter(Boolean);
+        setDiamondTableData({
+          mid: firstT1?.mid ? String(firstT1.mid) : json?.data?.mid ? String(json.data.mid) : undefined,
+          autotime:
+            firstT1?.autotime !== undefined
+              ? String(firstT1.autotime)
+              : json?.data?.autotime !== undefined
+                ? String(json.data.autotime)
+                : undefined,
+          runners,
+          results,
+        });
+      } catch {
+        if (!cancelled) {
+          setDiamondTableData({
+            runners: [],
+            results: [],
+            error: 'Network error loading live table odds.',
+          });
+        }
+      }
+    };
+    void poll();
+    const timer = setInterval(() => void poll(), 2500);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [activeDiamondTable]);
 
   const handleRefreshSports = async () => {
     setRefreshingSports(true);
@@ -3145,6 +3258,46 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                         </div>
                       </div>
                       <div className="flex items-center gap-2">
+                        {selectedMatch.id.startsWith('dm-') && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              if (matchTvOpen) {
+                                setMatchTvOpen(false);
+                                return;
+                              }
+                              setMatchTvOpen(true);
+                              if (matchTvUrl) return;
+                              const prefix = `dm-${selectedMatch.sport}-`;
+                              const gmid = selectedMatch.id.startsWith(prefix)
+                                ? selectedMatch.id.slice(prefix.length)
+                                : '';
+                              if (!gmid) {
+                                setMatchTvError('TV stream not available for this match.');
+                                return;
+                              }
+                              setMatchTvLoading(true);
+                              setMatchTvError('');
+                              try {
+                                const res = await fetch(`/api/diamond/sports/tv/${encodeURIComponent(gmid)}`);
+                                const json = await res.json().catch(() => null);
+                                const safeUrl = sanitizeExternalHref(json?.iframeUrl || json?.tvUrl, false);
+                                if (res.ok && safeUrl) {
+                                  setMatchTvUrl(safeUrl);
+                                } else {
+                                  setMatchTvError(json?.error || 'Live / Virtual TV stream unavailable right now.');
+                                }
+                              } catch {
+                                setMatchTvError('Unable to load TV player right now.');
+                              } finally {
+                                setMatchTvLoading(false);
+                              }
+                            }}
+                            className="px-2.5 py-1 rounded bg-[#f5cc2e] hover:bg-[#ffd94a] text-[#14120a] text-xs font-extrabold uppercase transition-colors"
+                          >
+                            {matchTvOpen ? 'Hide TV' : 'Live TV'}
+                          </button>
+                        )}
                         {selectedMatch.isLive && (
                           <span className="px-2.5 py-1 rounded bg-rose-600 text-white text-xs font-extrabold uppercase">
                             IN-PLAY LIVE
@@ -3158,6 +3311,26 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                         )}
                       </div>
                     </div>
+
+                    {matchTvOpen && (
+                      <div className="rounded-lg overflow-hidden bg-black border border-[#f5cc2e]/25">
+                        {matchTvLoading ? (
+                          <div className="py-10 text-center text-xs text-[#e5dec2]">Loading Live TV player...</div>
+                        ) : matchTvUrl ? (
+                          <iframe
+                            src={matchTvUrl}
+                            title={`${selectedMatch.title} TV`}
+                            className="w-full h-[260px] sm:h-[340px] border-0"
+                            allowFullScreen
+                            allow="autoplay; encrypted-media; fullscreen"
+                          />
+                        ) : (
+                          <div className="py-8 px-4 text-center text-xs text-amber-200">
+                            {matchTvError || 'Live / Virtual TV stream unavailable right now.'}
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
 
                   {/* 1. MATCH ODDS MARKET (3-Depth Exchange Ladder + Live Runner Book) */}
@@ -3487,7 +3660,9 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                     <div>
                       <h2 className="font-display italic font-extrabold text-xl tracking-wide text-white uppercase">
                         {selectedSport === 'all'
-                          ? 'TOP MATCHES'
+                          ? activeBottomTab === 'sportsbook'
+                            ? 'ALL SPORTS EXCHANGE'
+                            : 'TOP MATCHES'
                           : selectedSport === 'inplay'
                           ? 'IN-PLAY LIVE'
                           : `${SPORT_LABELS[selectedSport]} EXCHANGE`}
@@ -3510,7 +3685,23 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                         {bootstrap.sportsFeedStatus && !bootstrap.sportsFeedStatus.configured
                           ? 'Live Sports API feed is not active on this server yet. Connect the Diamond API key in server variables (Railway Variables) to load live Cricket, Football & Tennis matches.'
                           : bootstrap.sportsFeedStatus?.lastError
-                            ? 'Live sports feed could not sync right now. Tap Refresh Markets to try again.'
+                            ? (() => {
+                                const errLower = bootstrap.sportsFeedStatus.lastError.toLowerCase();
+                                if (
+                                  errLower.includes('401') ||
+                                  errLower.includes('403') ||
+                                  errLower.includes('ip') ||
+                                  errLower.includes('whitelist') ||
+                                  errLower.includes('unauthorized') ||
+                                  errLower.includes('license')
+                                ) {
+                                  return 'Live Sports API authorization failed. Please check your server IP whitelist / API license status with your provider.';
+                                }
+                                if (errLower.includes('timed out') || errLower.includes('unable to reach')) {
+                                  return 'Could not reach the live Sports API server right now. Tap Refresh Markets to try again.';
+                                }
+                                return 'Live sports feed could not sync right now. Check SDM → Game APIs & Casino for feed status, or tap Refresh Markets.';
+                              })()
                             : 'Live odds and upcoming fixtures sync automatically every 30 seconds.'}
                       </div>
                       <div>
@@ -3912,6 +4103,59 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                     </div>
                   </div>
 
+                  {/* Diamond Live Casino Master Tables (40 Tables + Live data2 Odds) */}
+                  {diamondCasinoGames.length > 0 && (
+                    <div className="space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <div>
+                          <h3 className="font-display italic font-extrabold text-sm sm:text-base text-white uppercase tracking-wide">
+                            Diamond Live Tables
+                          </h3>
+                          <div className="h-0.5 w-12 bg-[#f5cc2e] rounded-full mt-0.5" />
+                        </div>
+                        <span className="text-[11px] text-[#c7bfa2] tabular-nums">
+                          {diamondCasinoGames.length} live tables
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-2.5">
+                        {diamondCasinoGames.map((tbl) => (
+                          <button
+                            key={`dm-cas-${tbl.gType}-${tbl.gmid}`}
+                            type="button"
+                            onClick={() => setActiveDiamondTable(tbl)}
+                            className="rounded-xl bg-[#241f0c] hover:bg-[#332c11] border border-[#f5cc2e]/25 hover:border-[#f5cc2e] overflow-hidden text-left transition-all flex flex-col"
+                          >
+                            <div className="relative aspect-[4/3] w-full bg-[#14120a] overflow-hidden">
+                              {tbl.thumbnail ? (
+                                <img
+                                  src={tbl.thumbnail}
+                                  alt={tbl.name}
+                                  className="w-full h-full object-cover"
+                                  loading="lazy"
+                                />
+                              ) : (
+                                <div className="w-full h-full flex items-center justify-center text-[#f5cc2e]/60">
+                                  <Dice5 className="w-8 h-8" />
+                                </div>
+                              )}
+                              <span className="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded bg-rose-600 text-white text-[9px] font-extrabold uppercase">
+                                LIVE
+                              </span>
+                            </div>
+                            <div className="p-2 space-y-0.5">
+                              <div className="text-xs font-bold text-white truncate">{tbl.name}</div>
+                              <div className="text-[10px] text-[#c7bfa2] truncate">
+                                {tbl.minBet !== undefined && tbl.maxBet !== undefined
+                                  ? `₹${tbl.minBet} – ₹${tbl.maxBet}`
+                                  : tbl.provider || tbl.category || 'Live Table'}
+                              </div>
+                            </div>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
                   {/* Category Icon Tabs (Live Casino, Crash & Instant, Slots, Table & Cards, etc.) */}
                   <div className="flex items-center gap-2 overflow-x-auto pb-1">
                     <button
@@ -4242,7 +4486,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                     </div>
                   )}
                 </section>
-              ) : (
+              ) : activeBottomTab === 'home' && selectedSport === 'all' && !selectedMatch ? (
                 <>
                   {/* BETNEX Live Casino Category Preview Sections on Home */}
                   {betnexLaunchError && (
@@ -4460,7 +4704,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                     </div>
                   </section>
                 </>
-              )}
+              ) : null}
             </>
           )}
         </main>
@@ -4814,7 +5058,8 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
           type="button"
           onClick={() => {
             setActiveBottomTab('sportsbook');
-            if (selectedSport === 'inplay') setSelectedSport('all');
+            setSelectedSport('all');
+            setSelectedMatchId(null);
           }}
           className={`flex flex-col items-center justify-center h-full gap-0.5 ${
             activeBottomTab === 'sportsbook' ? 'text-[#38bdf8] border-t-2 border-[#f5cc2e]' : 'text-[#e5dec2]'
@@ -4828,6 +5073,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
           onClick={() => {
             setActiveBottomTab('inplay');
             setSelectedSport('inplay');
+            setSelectedMatchId(null);
           }}
           className={`flex flex-col items-center justify-center h-full gap-0.5 ${
             activeBottomTab === 'inplay' ? 'text-[#38bdf8] border-t-2 border-[#f5cc2e]' : 'text-[#e5dec2]'
@@ -4841,6 +5087,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
           onClick={() => {
             setActiveBottomTab('home');
             setSelectedSport('all');
+            setSelectedMatchId(null);
           }}
           className={`flex flex-col items-center justify-center h-full gap-0.5 ${
             activeBottomTab === 'home' ? 'text-[#38bdf8] border-t-2 border-[#f5cc2e]' : 'text-[#e5dec2]'
@@ -4851,7 +5098,10 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
         </button>
         <button
           type="button"
-          onClick={() => setActiveBottomTab('casino')}
+          onClick={() => {
+            setActiveBottomTab('casino');
+            setSelectedMatchId(null);
+          }}
           className={`flex flex-col items-center justify-center h-full gap-0.5 ${
             activeBottomTab === 'casino' ? 'text-[#38bdf8] border-t-2 border-[#f5cc2e]' : 'text-[#e5dec2]'
           }`}
@@ -6883,6 +7133,106 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
             }}
           />
         </>
+      )}
+      {activeDiamondTable && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+          <div
+            className="fixed inset-0 bg-black/75"
+            onClick={() => setActiveDiamondTable(null)}
+          />
+          <div className="relative z-10 w-full max-w-lg rounded-2xl bg-[#18150c] border border-[#f5cc2e]/40 shadow-2xl overflow-hidden">
+            <div className="px-4 py-3 bg-[#241f0c] border-b border-[#f5cc2e]/25 flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-sm font-extrabold text-white truncate">
+                  {activeDiamondTable.name}
+                </div>
+                <div className="text-[11px] text-[#e5dec2] flex items-center gap-2 tabular-nums">
+                  {diamondTableData?.mid && <span>Round #{diamondTableData.mid}</span>}
+                  {diamondTableData?.autotime !== undefined && (
+                    <span className="text-[#f5cc2e] font-bold">
+                      {diamondTableData.autotime}s
+                    </span>
+                  )}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveDiamondTable(null)}
+                className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white"
+                aria-label="Close live table"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 space-y-3 max-h-[75vh] overflow-y-auto">
+              {diamondTableData?.error ? (
+                <div className="p-4 rounded-xl bg-rose-500/15 border border-rose-500/35 text-xs text-rose-200 text-center">
+                  {diamondTableData.error}
+                </div>
+              ) : !diamondTableData ? (
+                <div className="py-8 text-center text-xs text-[#c7bfa2]">
+                  Loading live table odds...
+                </div>
+              ) : diamondTableData.runners.length === 0 ? (
+                <div className="py-6 text-center text-xs text-[#c7bfa2]">
+                  Waiting for next round runners...
+                </div>
+              ) : (
+                <div className="divide-y divide-white/10 rounded-xl bg-[#241f0c] border border-white/10 overflow-hidden">
+                  {diamondTableData.runners.map((r, idx) => (
+                    <div
+                      key={`${r.name}-${idx}`}
+                      className="px-3.5 py-2.5 flex items-center justify-between gap-2"
+                    >
+                      <span className="text-xs sm:text-sm font-bold text-white truncate">
+                        {r.name}
+                      </span>
+                      <div className="flex items-center gap-1.5 shrink-0 font-mono tabular-nums">
+                        {r.back > 0 ? (
+                          <span className="px-2.5 py-1 rounded bg-[#9ad4fc] text-[#111827] text-xs font-extrabold min-w-[50px] text-center">
+                            {r.back}
+                          </span>
+                        ) : (
+                          <span className="px-2.5 py-1 rounded bg-[#6d6a58]/55 text-white/60 inline-flex items-center justify-center min-w-[50px]">
+                            <Lock className="w-3.5 h-3.5" />
+                          </span>
+                        )}
+                        {r.lay > 0 ? (
+                          <span className="px-2.5 py-1 rounded bg-[#f8b3c7] text-[#111827] text-xs font-extrabold min-w-[50px] text-center">
+                            {r.lay}
+                          </span>
+                        ) : (
+                          <span className="px-2.5 py-1 rounded bg-[#7b6362]/55 text-white/60 inline-flex items-center justify-center min-w-[50px]">
+                            <Lock className="w-3.5 h-3.5" />
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {diamondTableData && diamondTableData.results.length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="text-[11px] font-bold uppercase tracking-wider text-[#f5cc2e]">
+                    Recent Results
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {diamondTableData.results.map((resStr, i) => (
+                      <span
+                        key={`${resStr}-${i}`}
+                        className="px-2.5 py-1 rounded-full bg-[#2f2912] border border-[#f5cc2e]/30 text-[10px] font-extrabold text-white"
+                      >
+                        {resStr}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );
