@@ -126,9 +126,10 @@ export default function App() {
   const [branchPaymentAccounts, setBranchPaymentAccounts] = useState<PaymentAccountDetails[]>([]);
   const [branchSupportContact, setBranchSupportContact] = useState<{ phone: string; whatsappUrl: string } | null>(null);
 
-  const fetchBootstrap = useCallback(async () => {
+  const fetchBootstrap = useCallback(async (forceRefresh = false) => {
     try {
-      const res = await fetch('/api/client/bootstrap');
+      const url = forceRefresh ? '/api/client/bootstrap?refresh=1' : '/api/client/bootstrap';
+      const res = await fetch(url);
       if (res.ok) {
         const data = (await res.json()) as ClientExchangeBootstrap;
         setBootstrap(data);
@@ -300,6 +301,7 @@ export default function App() {
       onRefreshClientData={async () => {
         if (authToken) await fetchClientMe(authToken);
       }}
+      onRefreshBootstrap={fetchBootstrap}
       onClientLogout={handleLogout}
     />
   );

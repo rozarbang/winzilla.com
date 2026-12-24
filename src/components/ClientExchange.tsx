@@ -58,6 +58,7 @@ import type {
   BetRecord,
   ClientExchangeBootstrap,
   DepositWithdrawRequest,
+  FancyLine,
   LedgerEntry,
   MatchMarket,
   OddsRunner,
@@ -99,6 +100,7 @@ interface ClientExchangeProps {
   onClientAuthSuccess: (token: string, account: AccountPublic) => void;
   onClientAccountPatched?: (account: AccountPublic) => void;
   onRefreshClientData: () => Promise<void>;
+  onRefreshBootstrap?: (forceRefresh?: boolean) => Promise<void> | void;
   onClientLogout: () => void;
   authToken: string | null;
   initialAuthModal?: 'login' | 'signup' | null;
@@ -139,6 +141,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
   onClientAuthSuccess,
   onClientAccountPatched,
   onRefreshClientData,
+  onRefreshBootstrap,
   onClientLogout,
   authToken,
   initialAuthModal = null,
@@ -1046,10 +1049,213 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
     return list;
   }, [bootstrap.matches, activeBottomTab, selectedSport]);
 
-  const selectedMatch = useMemo(
+  const [refreshingSports, setRefreshingSports] = useState(false);
+  const [diamondMatchOverlay, setDiamondMatchOverlay] = useState<{
+    matchId: string;
+    scoreText?: string;
+    runners?: OddsRunner[];
+    bmRunners?: OddsRunner[];
+    fancyLines?: FancyLine[];
+  } | null>(null);
+
+  const handleRefreshSports = async () => {
+    setRefreshingSports(true);
+    try {
+      if (onRefreshBootstrap) {
+        await onRefreshBootstrap(true);
+      } else {
+        await fetch('/api/client/bootstrap?refresh=1');
+      }
+    } finally {
+      setRefreshingSports(false);
+    }
+  };
+
+  const baseSelectedMatch = useMemo(
     () => bootstrap.matches.find((m) => m.id === selectedMatchId) || null,
     [bootstrap.matches, selectedMatchId]
   );
+
+  useEffect(() => {
+    if (!baseSelectedMatch || !baseSelectedMatch.id.startsWith('dm-')) {
+      setDiamondMatchOverlay(null);
+      return;
+    }
+    const sportToEtid: Record<string, string> = {
+      cricket: '4',
+      football: '1',
+      tennis: '2',
+      horserace: '7',
+      greyhound: '4339',
+      basketball: '7522',
+      baseball: '7511',
+    };
+    const etId = sportToEtid[baseSelectedMatch.sport];
+    const prefix = `dm-${baseSelectedMatch.sport}-`;
+    const gmid = baseSelectedMatch.id.startsWith(prefix)
+      ? baseSelectedMatch.id.slice(prefix.length)
+      : '';
+    if (!etId || !gmid) return;
+
+    let cancelled = false;
+    const matchId = baseSelectedMatch.id;
+
+    const extractScoreText = (payload: any): string | undefined => {
+      const root = payload?.data?.t1?.[0] || payload?.data?.t1 || payload?.data || payload;
+      if (!root || typeof root !== 'object') return undefined;
+      if (typeof root.score === 'string' && root.score.trim()) return root.score.trim();
+      if (typeof root.spnnation1 === 'string' || typeof root.score1 === 'string') {
+        const s1 = [root.spnnation1 || root.team1, root.score1].filter(Boolean).join(' ');
+        const s2 = [root.spnnation2 || root.team2, root.score2].filter(Boolean).join(' ');
+        const combined = [s1, s2, root.spnmessage].filter(Boolean).join(' · ');
+        if (combined.trim()) return combined.trim();
+      }
+      if (typeof root.status === 'string' && root.status.trim() && root.status.length < 80) {
+        return root.status.trim();
+      }
+      return undefined;
+    };
+
+    const formatOddsSize = (raw: unknown): string => {
+      const n = Number(raw);
+      if (!Number.isFinite(n) || n <= 0) {
+        const s = String(raw ?? '').trim();
+        return s && s !== '0' ? s : '';
+      }
+      if (n >= 1000) return `${n >= 100000 ? Math.round(n / 1000) : Math.round((n / 1000) * 10) / 10}K`;
+      return `${Math.round(n)}`;
+    };
+
+    const parseSections = (marketObj: any): OddsRunner[] | undefined => {
+      const secs = Array.isArray(marketObj?.section)
+        ? marketObj.section
+        : Array.isArray(marketObj?.runners)
+          ? marketObj.runners
+          : [];
+      if (secs.length === 0) return undefined;
+      return secs.slice(0, 4).map((sec: any, idx: number) => {
+        const st = String(sec?.gstatus || sec?.status || '').trim().toUpperCase();
+        const suspended = st === 'SUSPENDED' || st === 'BALL RUNNING' || st === 'BALL_RUNNING' || st === 'CLOSED';
+        const oddsList = Array.isArray(sec?.odds) ? sec.odds : [];
+        const backEntry =
+          oddsList.find((o: any) => String(o?.otype || o?.oname || '').toLowerCase().includes('back') && Number(o?.odds ?? 0) > 1) ||
+          oddsList.find((o: any) => String(o?.otype || '').toLowerCase() === 'back');
+        const layEntry =
+          oddsList.find((o: any) => String(o?.otype || o?.oname || '').toLowerCase().includes('lay') && Number(o?.odds ?? 0) > 1) ||
+          oddsList.find((o: any) => String(o?.otype || '').toLowerCase() === 'lay');
+        const rawBack = suspended ? 0 : Number(backEntry?.odds ?? sec?.backPrice ?? sec?.b1 ?? 0);
+        const rawLay = suspended ? 0 : Number(layEntry?.odds ?? sec?.layPrice ?? sec?.l1 ?? 0);
+        const backPrice = Number.isFinite(rawBack) && rawBack > 1 ? Math.round(rawBack * 100) / 100 : 0;
+        const layPrice = Number.isFinite(rawLay) && rawLay > 1 ? Math.round(rawLay * 100) / 100 : 0;
+        return {
+          name: String(sec?.nat || sec?.name || sec?.rname || `Runner ${idx + 1}`),
+          backPrice,
+          backSize: backPrice > 1 ? formatOddsSize(backEntry?.size ?? sec?.backSize ?? sec?.bs1) : '',
+          layPrice,
+          laySize: layPrice > 1 ? formatOddsSize(layEntry?.size ?? sec?.laySize ?? sec?.ls1) : '',
+        };
+      });
+    };
+
+    const fetchLiveOdds = async () => {
+      try {
+        const res = await fetch(
+          `/api/diamond/sports/gamedata/${encodeURIComponent(etId)}/${encodeURIComponent(gmid)}`
+        );
+        if (!res.ok || cancelled) return;
+        const json = await res.json();
+        const markets: any[] = Array.isArray(json?.data?.t1)
+          ? json.data.t1
+          : Array.isArray(json?.data)
+            ? json.data
+            : Array.isArray(json?.t1)
+              ? json.t1
+              : [];
+        const mo = markets.find((m) => String(m?.mname || '').toUpperCase().includes('MATCH_ODDS')) || markets[0];
+        const bm = markets.find((m) => String(m?.mname || '').toUpperCase().includes('BOOKMAKER'));
+        const fancyMarkets = markets.filter((m) => {
+          const mn = String(m?.mname || m?.gtype || '').toUpperCase();
+          return mn.includes('FANCY') || mn.includes('SESSION');
+        });
+        const fancyLines: FancyLine[] = [];
+        for (const fm of fancyMarkets) {
+          const secs = Array.isArray(fm?.section) ? fm.section : [];
+          for (let i = 0; i < Math.min(secs.length, 12); i += 1) {
+            const s = secs[i];
+            const oddsList = Array.isArray(s?.odds) ? s.odds : [];
+            const lay = oddsList.find((o: any) => String(o?.otype || '').toLowerCase() === 'lay');
+            const back = oddsList.find((o: any) => String(o?.otype || '').toLowerCase() === 'back');
+            fancyLines.push({
+              id: String(s?.sid || `dm-f-${fancyLines.length}`),
+              title: String(s?.nat || s?.name || `Session ${fancyLines.length + 1}`),
+              noRun: Number(lay?.odds ?? s?.noRun ?? 0) || 0,
+              noPrice: Number(lay?.size ?? s?.noPrice ?? 100) || 100,
+              yesRun: Number(back?.odds ?? s?.yesRun ?? 0) || 0,
+              yesPrice: Number(back?.size ?? s?.yesPrice ?? 100) || 100,
+              locked: String(s?.gstatus || '').toUpperCase() === 'SUSPENDED',
+            });
+          }
+        }
+        const runners = parseSections(mo);
+        const bmRunners = parseSections(bm);
+        if (!cancelled && (runners || bmRunners || fancyLines.length > 0)) {
+          setDiamondMatchOverlay((prev) => ({
+            matchId,
+            scoreText: prev?.matchId === matchId ? prev.scoreText : undefined,
+            runners: runners || (prev?.matchId === matchId ? prev.runners : undefined),
+            bmRunners: bmRunners || (prev?.matchId === matchId ? prev.bmRunners : undefined),
+            fancyLines: fancyLines.length > 0 ? fancyLines : prev?.matchId === matchId ? prev.fancyLines : undefined,
+          }));
+        }
+      } catch {
+        // Ignore transient live feed polling failures
+      }
+    };
+
+    const fetchLiveScore = async () => {
+      try {
+        const res = await fetch(`/api/diamond/sports/scoreboard/${encodeURIComponent(gmid)}`);
+        if (!res.ok || cancelled) return;
+        const json = await res.json();
+        const score = extractScoreText(json);
+        if (!cancelled && score) {
+          setDiamondMatchOverlay((prev) => ({
+            matchId,
+            scoreText: score,
+            runners: prev?.matchId === matchId ? prev.runners : undefined,
+            bmRunners: prev?.matchId === matchId ? prev.bmRunners : undefined,
+            fancyLines: prev?.matchId === matchId ? prev.fancyLines : undefined,
+          }));
+        }
+      } catch {
+        // Ignore transient scoreboard polling failures
+      }
+    };
+
+    void fetchLiveOdds();
+    void fetchLiveScore();
+    const oddsTimer = setInterval(() => void fetchLiveOdds(), 3500);
+    const scoreTimer = setInterval(() => void fetchLiveScore(), 6000);
+    return () => {
+      cancelled = true;
+      clearInterval(oddsTimer);
+      clearInterval(scoreTimer);
+    };
+  }, [baseSelectedMatch?.id, baseSelectedMatch?.sport]);
+
+  const selectedMatch = useMemo(() => {
+    if (!baseSelectedMatch) return null;
+    if (!diamondMatchOverlay || diamondMatchOverlay.matchId !== baseSelectedMatch.id) {
+      return baseSelectedMatch;
+    }
+    return {
+      ...baseSelectedMatch,
+      ...(diamondMatchOverlay.scoreText ? { scoreText: diamondMatchOverlay.scoreText } : {}),
+      ...(diamondMatchOverlay.runners ? { runners: diamondMatchOverlay.runners } : {}),
+      ...(diamondMatchOverlay.bmRunners ? { bmRunners: diamondMatchOverlay.bmRunners } : {}),
+      ...(diamondMatchOverlay.fancyLines ? { fancyLines: diamondMatchOverlay.fancyLines, hasFancy: true } : {}),
+    };
+  }, [baseSelectedMatch, diamondMatchOverlay]);
 
   const openMatchedBets = useMemo(
     () => clientBets.filter((b) => b.status === 'MATCHED'),
@@ -2790,7 +2996,8 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
               </div>
 
               {/* Popular Live Games right on Home above empty TOP MATCHES */}
-              {activeBottomTab !== 'casino' &&
+              {activeBottomTab === 'home' &&
+                selectedSport === 'all' &&
                 !selectedMatch &&
                 filteredMatches.length === 0 &&
                 betnexConfigured &&
@@ -3019,58 +3226,74 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
 
                                 {/* Back Ladder */}
                                 <div className="col-span-3 grid grid-cols-1 xl:grid-cols-3 gap-1">
-                                  <button
-                                    type="button"
-                                    onClick={() => handleSelectOdds(selectedMatch, runner, 'BACK', 'MO', b1)}
-                                    className="hidden xl:block py-1.5 rounded bg-[#a8d4f0]/45 hover:bg-[#a8d4f0]/75 text-white text-center font-mono tabular-nums"
-                                  >
-                                    <div className="text-xs font-bold">{b1}</div>
-                                    <div className="text-[9px] opacity-80">12K</div>
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleSelectOdds(selectedMatch, runner, 'BACK', 'MO', b2)}
-                                    className="hidden xl:block py-1.5 rounded bg-[#a8d4f0]/65 hover:bg-[#a8d4f0]/90 text-[#111827] text-center font-mono tabular-nums"
-                                  >
-                                    <div className="text-xs font-bold">{b2}</div>
-                                    <div className="text-[9px] opacity-80">18K</div>
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleSelectOdds(selectedMatch, runner, 'BACK', 'MO')}
-                                    className="py-1.5 px-1 rounded bg-[#72bbef] hover:bg-[#52acee] text-[#111827] text-center font-mono tabular-nums transition-colors"
-                                  >
-                                    <div className="text-xs font-extrabold">{runner.backPrice}</div>
-                                    <div className="text-[9px] font-semibold text-slate-800">{runner.backSize}</div>
-                                  </button>
+                                  {runner.backPrice > 1 ? (
+                                    <>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleSelectOdds(selectedMatch, runner, 'BACK', 'MO', b1)}
+                                        className="hidden xl:block py-1.5 rounded bg-[#a8d4f0]/45 hover:bg-[#a8d4f0]/75 text-white text-center font-mono tabular-nums"
+                                      >
+                                        <div className="text-xs font-bold">{b1}</div>
+                                        <div className="text-[9px] opacity-80">12K</div>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleSelectOdds(selectedMatch, runner, 'BACK', 'MO', b2)}
+                                        className="hidden xl:block py-1.5 rounded bg-[#a8d4f0]/65 hover:bg-[#a8d4f0]/90 text-[#111827] text-center font-mono tabular-nums"
+                                      >
+                                        <div className="text-xs font-bold">{b2}</div>
+                                        <div className="text-[9px] opacity-80">18K</div>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleSelectOdds(selectedMatch, runner, 'BACK', 'MO')}
+                                        className="py-1.5 px-1 rounded bg-[#9ad4fc] hover:bg-[#72bbef] text-[#111827] text-center font-mono tabular-nums transition-colors"
+                                      >
+                                        <div className="text-xs font-extrabold">{runner.backPrice}</div>
+                                        <div className="text-[9px] font-semibold text-slate-800">{runner.backSize || '—'}</div>
+                                      </button>
+                                    </>
+                                  ) : (
+                                    <div className="col-span-full py-2.5 px-1 rounded bg-[#6b6752]/55 text-white/55 flex items-center justify-center" title="Suspended">
+                                      <Lock className="w-3.5 h-3.5" />
+                                    </div>
+                                  )}
                                 </div>
 
                                 {/* Lay Ladder */}
                                 <div className="col-span-3 grid grid-cols-1 xl:grid-cols-3 gap-1">
-                                  <button
-                                    type="button"
-                                    onClick={() => handleSelectOdds(selectedMatch, runner, 'LAY', 'MO')}
-                                    className="py-1.5 px-1 rounded bg-[#faa9ba] hover:bg-[#f78da4] text-[#111827] text-center font-mono tabular-nums transition-colors"
-                                  >
-                                    <div className="text-xs font-extrabold">{runner.layPrice}</div>
-                                    <div className="text-[9px] font-semibold text-slate-800">{runner.laySize}</div>
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleSelectOdds(selectedMatch, runner, 'LAY', 'MO', l2)}
-                                    className="hidden xl:block py-1.5 rounded bg-[#f4c7d0]/70 hover:bg-[#f4c7d0]/95 text-[#111827] text-center font-mono tabular-nums"
-                                  >
-                                    <div className="text-xs font-bold">{l2}</div>
-                                    <div className="text-[9px] opacity-80">16K</div>
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleSelectOdds(selectedMatch, runner, 'LAY', 'MO', l3)}
-                                    className="hidden xl:block py-1.5 rounded bg-[#f4c7d0]/45 hover:bg-[#f4c7d0]/75 text-white text-center font-mono tabular-nums"
-                                  >
-                                    <div className="text-xs font-bold">{l3}</div>
-                                    <div className="text-[9px] opacity-80">11K</div>
-                                  </button>
+                                  {runner.layPrice > 1 ? (
+                                    <>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleSelectOdds(selectedMatch, runner, 'LAY', 'MO')}
+                                        className="py-1.5 px-1 rounded bg-[#f8b3c7] hover:bg-[#f597b3] text-[#111827] text-center font-mono tabular-nums transition-colors"
+                                      >
+                                        <div className="text-xs font-extrabold">{runner.layPrice}</div>
+                                        <div className="text-[9px] font-semibold text-slate-800">{runner.laySize || '—'}</div>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleSelectOdds(selectedMatch, runner, 'LAY', 'MO', l2)}
+                                        className="hidden xl:block py-1.5 rounded bg-[#f4c7d0]/70 hover:bg-[#f4c7d0]/95 text-[#111827] text-center font-mono tabular-nums"
+                                      >
+                                        <div className="text-xs font-bold">{l2}</div>
+                                        <div className="text-[9px] opacity-80">16K</div>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleSelectOdds(selectedMatch, runner, 'LAY', 'MO', l3)}
+                                        className="hidden xl:block py-1.5 rounded bg-[#f4c7d0]/45 hover:bg-[#f4c7d0]/75 text-white text-center font-mono tabular-nums"
+                                      >
+                                        <div className="text-xs font-bold">{l3}</div>
+                                        <div className="text-[9px] opacity-80">11K</div>
+                                      </button>
+                                    </>
+                                  ) : (
+                                    <div className="col-span-full py-2.5 px-1 rounded bg-[#7b6362]/55 text-white/55 flex items-center justify-center" title="Suspended">
+                                      <Lock className="w-3.5 h-3.5" />
+                                    </div>
+                                  )}
                                 </div>
                               </div>
                             );
@@ -3277,33 +3500,67 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                   </div>
 
                   {filteredMatches.length === 0 ? (
-                    <div className="rounded-xl bg-[#2a2511] border border-white/10 p-6 text-center text-sm text-[#c7bfa2]">
-                      No live markets currently listed in this category.
+                    <div className="rounded-xl bg-[#2a2511] border border-[#f5cc2e]/20 p-6 text-center space-y-3">
+                      <div className="text-sm font-bold text-white">
+                        {selectedSport === 'all' || selectedSport === 'inplay'
+                          ? 'No live sports markets currently listed.'
+                          : `No ${SPORT_LABELS[selectedSport]} matches are live right now.`}
+                      </div>
+                      <div className="text-xs text-[#c7bfa2] max-w-md mx-auto">
+                        {bootstrap.sportsFeedStatus && !bootstrap.sportsFeedStatus.configured
+                          ? 'Live Sports API feed is not active on this server yet. Connect the Diamond API key in server variables (Railway Variables) to load live Cricket, Football & Tennis matches.'
+                          : bootstrap.sportsFeedStatus?.lastError
+                            ? 'Live sports feed could not sync right now. Tap Refresh Markets to try again.'
+                            : 'Live odds and upcoming fixtures sync automatically every 30 seconds.'}
+                      </div>
+                      <div>
+                        <button
+                          type="button"
+                          onClick={() => void handleRefreshSports()}
+                          disabled={refreshingSports}
+                          className="px-4 py-2 rounded-lg bg-[#f5cc2e] hover:bg-[#ffd94a] text-[#14120a] text-xs font-extrabold disabled:opacity-60 transition-colors"
+                        >
+                          {refreshingSports ? 'Refreshing Markets...' : 'Refresh Markets'}
+                        </button>
+                      </div>
                     </div>
                   ) : (
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                    <div
+                      className={
+                        selectedSport === 'all' && activeBottomTab === 'home'
+                          ? 'flex gap-3 overflow-x-auto snap-x snap-mandatory pb-2 -mx-1 px-1'
+                          : 'grid grid-cols-1 md:grid-cols-2 gap-3.5'
+                      }
+                    >
                       {filteredMatches.map((match) => {
                         const isExpanded = expandedMatchId === match.id;
+                        const isCarousel = selectedSport === 'all' && activeBottomTab === 'home';
+                        const isVirt = `${match.title} ${match.league}`.toLowerCase().includes('virtual');
+                        const slotRunners: (OddsRunner | null)[] = [
+                          match.runners[0] || null,
+                          match.runners.length >= 3 ? match.runners[1] : null,
+                          match.runners.length >= 3 ? match.runners[2] : match.runners[1] || null,
+                        ];
                         return (
                           <div
                             key={match.id}
-                            className="rounded-xl bg-[#413914] border border-[#f5cc2e]/20 p-3.5 space-y-3"
+                            className={`rounded-2xl bg-[#413914] border border-[#f5cc2e]/25 p-3.5 space-y-3 ${
+                              isCarousel ? 'w-[86%] sm:w-[340px] md:w-[365px] shrink-0 snap-start' : ''
+                            }`}
                           >
+                            {/* Top Row: Sport Icon + Label + MO/BM/F Yellow Circles */}
                             <div className="flex items-center justify-between gap-2">
                               <button
                                 type="button"
                                 onClick={() => setSelectedMatchId(match.id)}
-                                className="flex items-center gap-2 text-left group"
+                                className="flex items-center gap-2 text-left group min-w-0"
                               >
-                                <span className="w-7 h-7 rounded-md bg-[#1f1b0a] text-[#f5cc2e] flex items-center justify-center shrink-0">
+                                <span className="w-7 h-7 rounded-lg bg-[#241f0b] border border-[#f5cc2e]/30 text-[#f5cc2e] flex items-center justify-center shrink-0">
                                   <Trophy className="w-4 h-4" />
                                 </span>
-                                <span className="text-xs font-extrabold uppercase tracking-wider text-white group-hover:text-[#f5cc2e] transition-colors">
+                                <span className="text-xs font-extrabold uppercase tracking-wider text-white group-hover:text-[#f5cc2e] transition-colors truncate">
                                   {SPORT_LABELS[match.sport]}
                                 </span>
-                                {match.source === 'api' && (
-                                  <span className="text-[10px] font-semibold text-emerald-300">· API Live</span>
-                                )}
                               </button>
 
                               <div className="flex items-center gap-1.5 shrink-0">
@@ -3311,7 +3568,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                   <button
                                     type="button"
                                     onClick={() => setSelectedMatchId(match.id)}
-                                    className="w-7 h-7 rounded-full bg-[#f5cc2e] text-[#14120a] text-[10px] font-extrabold flex items-center justify-center"
+                                    className="w-7 h-7 rounded-full bg-[#f5cc2e] text-[#14120a] text-[10px] font-extrabold flex items-center justify-center shadow-sm"
                                     title="Open Match Odds Arena"
                                   >
                                     MO
@@ -3321,7 +3578,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                   <button
                                     type="button"
                                     onClick={() => setSelectedMatchId(match.id)}
-                                    className="w-7 h-7 rounded-full bg-[#f5cc2e] text-[#14120a] text-[10px] font-extrabold flex items-center justify-center"
+                                    className="w-7 h-7 rounded-full bg-[#f5cc2e] text-[#14120a] text-[10px] font-extrabold flex items-center justify-center shadow-sm"
                                     title="Open Bookmaker Market"
                                   >
                                     BM
@@ -3331,7 +3588,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                   <button
                                     type="button"
                                     onClick={() => setSelectedMatchId(match.id)}
-                                    className="w-7 h-7 rounded-full bg-[#f5cc2e] text-[#14120a] text-[10px] font-extrabold flex items-center justify-center"
+                                    className="w-7 h-7 rounded-full bg-[#f5cc2e] text-[#14120a] text-[10px] font-extrabold flex items-center justify-center shadow-sm"
                                     title="Open Fancy / Session Market"
                                   >
                                     F
@@ -3340,82 +3597,134 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                               </div>
                             </div>
 
-                            <div className="flex items-start justify-between gap-2">
-                              <button
-                                type="button"
-                                onClick={() => setSelectedMatchId(match.id)}
-                                className="text-left group"
-                              >
-                                <div className="text-xs font-bold text-[#f5cc2e]">{match.league}</div>
-                                <div className="text-sm sm:text-base font-bold text-white leading-tight mt-0.5 group-hover:text-[#f5cc2e] transition-colors">
+                            {/* Middle Row: Gold League, White Title, Red LIVE Badge, Start Time */}
+                            <button
+                              type="button"
+                              onClick={() => setSelectedMatchId(match.id)}
+                              className="w-full text-left group space-y-1 block"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-xs font-bold text-[#f5cc2e] truncate">
+                                  {match.league}
+                                </span>
+                                {isVirt && (
+                                  <span className="text-[9px] font-bold uppercase tracking-wider text-amber-200/80 shrink-0">
+                                    Virtual
+                                  </span>
+                                )}
+                              </div>
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-sm sm:text-[15px] font-extrabold text-white leading-snug group-hover:text-[#f5cc2e] transition-colors truncate">
                                   {match.title}
-                                </div>
-                                <div className="text-[11px] text-[#e5dec2] mt-0.5">
-                                  {match.scoreText || match.startTime}
-                                </div>
-                              </button>
-                              <div className="flex flex-col items-end gap-1 shrink-0">
+                                </span>
                                 {match.isLive && (
-                                  <span className="px-2 py-0.5 rounded bg-rose-600 text-white text-[10px] font-extrabold tracking-wider uppercase">
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-600 text-white text-[10px] font-extrabold tracking-wider uppercase shrink-0">
+                                    <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
                                     LIVE
                                   </span>
                                 )}
+                              </div>
+                              <div className="text-[11px] text-[#e5dec2] tabular-nums truncate">
+                                {match.scoreText || match.startTime}
+                              </div>
+                            </button>
+
+                            {/* Bottom Row: 3-Slot Compact Pill Odds (6 Back/Lay boxes with Lock fallback) */}
+                            {match.betLocked ? (
+                              <div className="grid grid-cols-3 gap-2">
+                                {[0, 1, 2].map((slotIdx) => (
+                                  <div
+                                    key={slotIdx}
+                                    className="grid grid-cols-2 rounded-full overflow-hidden h-[38px] border border-black/20"
+                                  >
+                                    <div className="bg-[#6d6a58]/55 flex items-center justify-center text-white/60">
+                                      <Lock className="w-3.5 h-3.5" />
+                                    </div>
+                                    <div className="bg-[#7b6362]/55 flex items-center justify-center text-white/60 border-l border-black/15">
+                                      <Lock className="w-3.5 h-3.5" />
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+                            ) : (
+                              <div className="grid grid-cols-3 gap-2">
+                                {slotRunners.map((runner, slotIdx) => {
+                                  const canBack = Boolean(runner && runner.backPrice > 1);
+                                  const canLay = Boolean(runner && runner.layPrice > 1);
+                                  return (
+                                    <div
+                                      key={runner ? `${match.id}-${runner.name}-${slotIdx}` : `${match.id}-slot-${slotIdx}`}
+                                      className="grid grid-cols-2 rounded-full overflow-hidden h-[38px] border border-black/25 bg-[#2d2812]"
+                                    >
+                                      {canBack && runner ? (
+                                        <button
+                                          type="button"
+                                          onClick={() => handleSelectOdds(match, runner, 'BACK', 'MO')}
+                                          title={`Back ${runner.name}`}
+                                          className="bg-[#9ad4fc] hover:bg-[#72bbef] text-[#111827] flex flex-col items-center justify-center px-1 transition-colors"
+                                        >
+                                          <span className="text-[11px] font-extrabold font-mono tabular-nums leading-none">
+                                            {runner.backPrice}
+                                          </span>
+                                          {runner.backSize && (
+                                            <span className="text-[8.5px] font-semibold text-slate-800 tabular-nums leading-none mt-0.5 truncate max-w-full">
+                                              {runner.backSize}
+                                            </span>
+                                          )}
+                                        </button>
+                                      ) : (
+                                        <div
+                                          className="bg-[#6d6a58]/55 flex items-center justify-center text-white/60"
+                                          title="Suspended"
+                                        >
+                                          <Lock className="w-3.5 h-3.5" />
+                                        </div>
+                                      )}
+                                      {canLay && runner ? (
+                                        <button
+                                          type="button"
+                                          onClick={() => handleSelectOdds(match, runner, 'LAY', 'MO')}
+                                          title={`Lay ${runner.name}`}
+                                          className="bg-[#f8b3c7] hover:bg-[#f494b0] text-[#111827] flex flex-col items-center justify-center px-1 border-l border-black/15 transition-colors"
+                                        >
+                                          <span className="text-[11px] font-extrabold font-mono tabular-nums leading-none">
+                                            {runner.layPrice}
+                                          </span>
+                                          {runner.laySize && (
+                                            <span className="text-[8.5px] font-semibold text-slate-800 tabular-nums leading-none mt-0.5 truncate max-w-full">
+                                              {runner.laySize}
+                                            </span>
+                                          )}
+                                        </button>
+                                      ) : (
+                                        <div
+                                          className="bg-[#7b6362]/55 flex items-center justify-center text-white/60 border-l border-black/15"
+                                          title="Suspended"
+                                        >
+                                          <Lock className="w-3.5 h-3.5" />
+                                        </div>
+                                      )}
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            )}
+
+                            {!isCarousel && (
+                              <div className="flex items-center justify-end gap-3 pt-0.5">
+                                <button
+                                  type="button"
+                                  onClick={() => setExpandedMatchId(isExpanded ? null : match.id)}
+                                  className="text-[11px] font-bold text-[#e5dec2] hover:text-[#f5cc2e]"
+                                >
+                                  {isExpanded ? 'Hide Quick Odds' : 'Quick Odds'}
+                                </button>
                                 <button
                                   type="button"
                                   onClick={() => setSelectedMatchId(match.id)}
                                   className="text-[11px] font-bold text-[#f5cc2e] hover:underline"
                                 >
                                   All Markets →
-                                </button>
-                              </div>
-                            </div>
-
-                            {match.betLocked ? (
-                              <div className="flex items-center justify-center gap-2 py-2.5 rounded-lg bg-black/30 text-neutral-300 text-xs font-semibold">
-                                <Lock className="w-4 h-4" />
-                                Market Suspended / Bet Locked
-                              </div>
-                            ) : (
-                              <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
-                                {match.runners.map((runner) => (
-                                  <div
-                                    key={runner.name}
-                                    className="flex items-center rounded-full overflow-hidden shrink-0 border border-black/20"
-                                  >
-                                    <button
-                                      type="button"
-                                      onClick={() => handleSelectOdds(match, runner, 'BACK', 'MO')}
-                                      title={`Back ${runner.name}`}
-                                      className="bg-[#72bbef] hover:bg-[#52acee] text-[#111827] px-3 py-1.5 min-w-[60px] text-center transition-colors"
-                                    >
-                                      <div className="text-xs font-extrabold font-mono tabular-nums leading-none">
-                                        {runner.backPrice}
-                                      </div>
-                                      <div className="text-[9px] font-semibold text-slate-800 tabular-nums mt-0.5">
-                                        {runner.backSize}
-                                      </div>
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => handleSelectOdds(match, runner, 'LAY', 'MO')}
-                                      title={`Lay ${runner.name}`}
-                                      className="bg-[#faa9ba] hover:bg-[#f78da4] text-[#111827] px-3 py-1.5 min-w-[60px] text-center transition-colors"
-                                    >
-                                      <div className="text-xs font-extrabold font-mono tabular-nums leading-none">
-                                        {runner.layPrice}
-                                      </div>
-                                      <div className="text-[9px] font-semibold text-slate-800 tabular-nums mt-0.5">
-                                        {runner.laySize}
-                                      </div>
-                                    </button>
-                                  </div>
-                                ))}
-                                <button
-                                  type="button"
-                                  onClick={() => setExpandedMatchId(isExpanded ? null : match.id)}
-                                  className="px-2 py-1.5 rounded-lg bg-[#26210c] text-[10px] font-bold text-[#f5cc2e] shrink-0"
-                                >
-                                  {isExpanded ? 'Hide' : 'Quick'}
                                 </button>
                               </div>
                             )}
@@ -3430,20 +3739,32 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                     >
                                       <span className="font-semibold text-white">{runner.name}</span>
                                       <div className="flex items-center gap-1.5 tabular-nums font-mono">
-                                        <button
-                                          type="button"
-                                          onClick={() => handleSelectOdds(match, runner, 'BACK', 'MO')}
-                                          className="px-2.5 py-1 rounded bg-[#72bbef] text-[#111827] font-bold"
-                                        >
-                                          {runner.backPrice}
-                                        </button>
-                                        <button
-                                          type="button"
-                                          onClick={() => handleSelectOdds(match, runner, 'LAY', 'MO')}
-                                          className="px-2.5 py-1 rounded bg-[#faa9ba] text-[#111827] font-bold"
-                                        >
-                                          {runner.layPrice}
-                                        </button>
+                                        {runner.backPrice > 1 ? (
+                                          <button
+                                            type="button"
+                                            onClick={() => handleSelectOdds(match, runner, 'BACK', 'MO')}
+                                            className="px-2.5 py-1 rounded bg-[#9ad4fc] text-[#111827] font-bold"
+                                          >
+                                            {runner.backPrice}
+                                          </button>
+                                        ) : (
+                                          <span className="px-2.5 py-1 rounded bg-[#6d6a58]/55 text-white/60 inline-flex items-center">
+                                            <Lock className="w-3 h-3" />
+                                          </span>
+                                        )}
+                                        {runner.layPrice > 1 ? (
+                                          <button
+                                            type="button"
+                                            onClick={() => handleSelectOdds(match, runner, 'LAY', 'MO')}
+                                            className="px-2.5 py-1 rounded bg-[#f8b3c7] text-[#111827] font-bold"
+                                          >
+                                            {runner.layPrice}
+                                          </button>
+                                        ) : (
+                                          <span className="px-2.5 py-1 rounded bg-[#7b6362]/55 text-white/60 inline-flex items-center">
+                                            <Lock className="w-3 h-3" />
+                                          </span>
+                                        )}
                                       </div>
                                     </div>
                                   ))}

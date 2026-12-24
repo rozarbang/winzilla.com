@@ -345,6 +345,11 @@ export interface ClientExchangeBootstrap {
   }[];
   matches: MatchMarket[];
   casinoGames: CasinoGameItem[];
+  sportsFeedStatus?: {
+    configured: boolean;
+    lastSyncedAt: string | null;
+    lastError: string | null;
+  };
 }
 
 export interface DailyBranchPLEntry {
@@ -497,8 +502,14 @@ export interface DiamondIntegrationStatus {
   hasApiKey: boolean;
   cachedCasinoGamesCount: number;
   cachedSportsMatchesCount?: number;
+  sportsCounts?: {
+    cricket: number;
+    football: number;
+    tennis: number;
+  };
   lastSyncedAt: string | null;
   lastError?: string | null;
+  sportsError?: string | null;
   endpoints: {
     treedata: string;
     latestEvents: string;

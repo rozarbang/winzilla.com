@@ -7632,10 +7632,17 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                         });
                         const data = await res.json().catch(() => ({}));
                         if (!res.ok) {
-                          setDiamondActionMessage(data?.error || 'Failed to sync Diamond Sports & Casino.');
-                        } else {
                           setDiamondActionMessage(
-                            `Synced ${data?.sportsMatchesCount ?? 0} live sports matches & ${data?.count ?? 0} casino tables.`
+                            data?.sportsError || data?.error || 'Failed to sync Diamond Sports & Casino.'
+                          );
+                        } else {
+                          const bc = data?.bySport;
+                          const breakdown = bc
+                            ? ` (Cricket: ${bc.cricket ?? 0}, Football: ${bc.football ?? 0}, Tennis: ${bc.tennis ?? 0})`
+                            : '';
+                          const warn = data?.sportsError ? ` · Note: ${data.sportsError}` : '';
+                          setDiamondActionMessage(
+                            `Synced ${data?.sportsMatchesCount ?? 0} live sports matches${breakdown} & ${data?.count ?? 0} casino tables.${warn}`
                           );
                         }
                         const stRes = await fetch('/api/admin/diamond/status', {

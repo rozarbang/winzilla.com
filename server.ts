@@ -2399,8 +2399,23 @@ async function startServer(): Promise<void> {
   });
 
   // Public bootstrap for Client Exchange page (no admin info exposed)
-  app.get('/api/client/bootstrap', (_req, res) => {
+  app.get('/api/client/bootstrap', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
+    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    const dCfg = getDiamondConfig();
+    if (dCfg.configured) {
+      const now = Date.now();
+      const stale = now - diamondLastSportsAttemptAt > 15000;
+      if (forceRefresh && stale) {
+        try {
+          await syncDiamondSportsMatches();
+        } catch {
+          // Serve existing cached matches if upstream temporarily fails
+        }
+      } else if (db.matches.length === 0 && stale) {
+        void syncDiamondSportsMatches().catch(() => {});
+      }
+    }
     const enabledSports = new Set(db.gameApis.filter((g) => g.enabled).map((g) => g.sport));
     res.json({
       siteName: db.siteName,
@@ -2419,6 +2434,11 @@ async function startServer(): Promise<void> {
       })),
       matches: db.matches.filter((m) => enabledSports.has(m.sport)),
       casinoGames: [],
+      sportsFeedStatus: {
+        configured: dCfg.configured,
+        lastSyncedAt: diamondLastSyncedAt,
+        lastError: dCfg.configured ? diamondLastSportsError : null,
+      },
     });
   });
 
@@ -9161,6 +9181,8 @@ async function startServer(): Promise<void> {
   const diamondTvCache = new Map<string, { data: unknown; fetchedAt: number }>();
   const diamondTableCache = new Map<string, { data: unknown; fetchedAt: number }>();
   let diamondLastSyncedAt: string | null = null;
+  let diamondLastSportsAttemptAt = 0;
+  let diamondLastSportsError: string | null = null;
 
   const getDiamondConfig = () => {
     const rawBase = String(process.env.DIAMOND_API_BASE_URL || 'https://api.diamond-apikey.site').trim();
@@ -9191,6 +9213,13 @@ async function startServer(): Promise<void> {
     const s = String(val ?? '').trim();
     if (!s || s.length > maxLen) return null;
     if (!/^[a-zA-Z0-9_-]+$/.test(s)) return null;
+    return s;
+  };
+
+  const isValidDiamondGmid = (val: unknown, maxLen = 48): string | null => {
+    const s = String(val ?? '').trim();
+    if (!s || s.length > maxLen) return null;
+    if (s.includes('..') || !/^[a-zA-Z0-9._-]+$/.test(s)) return null;
     return s;
   };
 
@@ -9339,17 +9368,264 @@ async function startServer(): Promise<void> {
     '7511': 'baseball',
   };
 
-  const extractDiamondEvents = (payload: any): any[] => {
-    if (Array.isArray(payload)) return payload;
-    if (Array.isArray(payload?.data?.t1)) return payload.data.t1;
-    if (Array.isArray(payload?.data?.t2)) return payload.data.t2;
-    if (Array.isArray(payload?.data?.events)) return payload.data.events;
-    if (Array.isArray(payload?.data?.matches)) return payload.data.matches;
-    if (Array.isArray(payload?.data)) return payload.data;
-    if (Array.isArray(payload?.t1)) return payload.t1;
-    if (Array.isArray(payload?.events)) return payload.events;
-    if (Array.isArray(payload?.matches)) return payload.matches;
-    return [];
+  const isDiamondMatchLike = (obj: any): boolean => {
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return false;
+    return Boolean(
+      obj.gmid !== undefined ||
+        obj.eventId !== undefined ||
+        obj.event_id !== undefined ||
+        obj.matchId !== undefined ||
+        obj.match_id !== undefined ||
+        obj.ename !== undefined ||
+        obj.eventName !== undefined ||
+        obj.event_name !== undefined ||
+        obj.matchName !== undefined ||
+        obj.match_name !== undefined
+    );
+  };
+
+  const parseDiamondBool = (val: unknown): boolean => {
+    if (typeof val === 'boolean') return val;
+    if (typeof val === 'number') return val === 1;
+    if (typeof val === 'string') {
+      const lower = val.trim().toLowerCase();
+      return lower === 'true' || lower === '1' || lower === 'yes' || lower === 'live' || lower === 'inplay';
+    }
+    return false;
+  };
+
+  const extractDiamondEvents = (payload: any, filterEtid?: string): any[] => {
+    const out: any[] = [];
+    const visited = new Set<any>();
+
+    const walk = (node: any, inheritedLeague?: string, inheritedEtid?: string, depth = 0) => {
+      if (!node || depth > 6) return;
+      if (typeof node !== 'object') return;
+      if (visited.has(node)) return;
+      visited.add(node);
+
+      if (Array.isArray(node)) {
+        for (const item of node) {
+          walk(item, inheritedLeague, inheritedEtid, depth + 1);
+        }
+        return;
+      }
+
+      const nodeEtid =
+        node.etid !== undefined
+          ? String(node.etid)
+          : node.etId !== undefined
+            ? String(node.etId)
+            : node.sid !== undefined
+              ? String(node.sid)
+              : node.sportId !== undefined
+                ? String(node.sportId)
+                : inheritedEtid;
+
+      const nodeLeague = String(
+        node.cname || node.competition_name || node.series_name || node.series || node.league || inheritedLeague || ''
+      ).trim() || undefined;
+
+      const hasNestedCollection =
+        Array.isArray(node.t1) ||
+        Array.isArray(node.t2) ||
+        Array.isArray(node.events) ||
+        Array.isArray(node.matches) ||
+        Array.isArray(node.children) ||
+        Array.isArray(node.child) ||
+        Array.isArray(node.games) ||
+        Array.isArray(node.highlights) ||
+        Array.isArray(node.highlight) ||
+        Array.isArray(node.list) ||
+        Array.isArray(node.result) ||
+        Array.isArray(node.data);
+
+      if (isDiamondMatchLike(node) && !hasNestedCollection) {
+        if (filterEtid && nodeEtid && nodeEtid !== filterEtid) return;
+        out.push({
+          ...node,
+          ...(nodeLeague && !node.cname ? { cname: nodeLeague } : {}),
+          ...(nodeEtid && node.etid === undefined ? { etid: nodeEtid } : {}),
+        });
+        return;
+      }
+
+      const priorityKeys = [
+        't1',
+        't2',
+        'highlights',
+        'highlight',
+        'events',
+        'matches',
+        'games',
+        'children',
+        'child',
+        'list',
+        'result',
+        'data',
+      ];
+      let walkedPriority = false;
+      for (const k of priorityKeys) {
+        if (node[k] !== undefined && node[k] !== null && typeof node[k] === 'object') {
+          walkedPriority = true;
+          walk(node[k], nodeLeague, nodeEtid, depth + 1);
+        }
+      }
+
+      if (!walkedPriority) {
+        for (const [k, v] of Object.entries(node)) {
+          if (!v || typeof v !== 'object') continue;
+          const nextEtid = /^\d+$/.test(k) ? k : nodeEtid;
+          walk(v, nodeLeague || (/^\d+$/.test(k) ? undefined : k), nextEtid, depth + 1);
+        }
+      }
+    };
+
+    walk(payload);
+    return out;
+  };
+
+  const formatDiamondSize = (raw: unknown): string => {
+    const n = Number(raw);
+    if (!Number.isFinite(n) || n <= 0) {
+      const s = String(raw ?? '').trim();
+      return s && s !== '0' ? s : '';
+    }
+    if (n >= 1000000) return `${Math.round(n / 1000)}K`;
+    if (n >= 1000) {
+      const k = n / 1000;
+      return k >= 100 ? `${Math.round(k)}K` : `${Math.round(k * 10) / 10}K`;
+    }
+    return `${Math.round(n)}`;
+  };
+
+  const formatDiamondStartTime = (raw: unknown): string => {
+    const s = String(raw ?? '').trim();
+    if (!s) return 'Live';
+    const parsed = Date.parse(s);
+    if (!Number.isFinite(parsed)) return s;
+    const d = new Date(parsed);
+    const now = new Date();
+    const sameDay =
+      d.getFullYear() === now.getFullYear() &&
+      d.getMonth() === now.getMonth() &&
+      d.getDate() === now.getDate();
+    try {
+      const timeStr = d.toLocaleTimeString('en-IN', {
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: true,
+        timeZone: 'Asia/Kolkata',
+      }).toUpperCase();
+      if (sameDay) return `Today ${timeStr}`;
+      const dateStr = d.toLocaleDateString('en-IN', {
+        day: '2-digit',
+        month: 'short',
+        timeZone: 'Asia/Kolkata',
+      });
+      return `${dateStr} ${timeStr}`;
+    } catch {
+      return s;
+    }
+  };
+
+  const isVirtualDiamondMatch = (item: any, title: string, league: string): boolean => {
+    if (parseDiamondBool(item?.isVirtual ?? item?.is_virtual ?? item?.virtual)) return true;
+    const blob = `${title} ${league} ${String(item?.gtype || item?.mtype || '')}`.toLowerCase();
+    return (
+      blob.includes('virtual') ||
+      blob.includes('simulated') ||
+      blob.includes('srl ') ||
+      blob.includes(' v-cricket') ||
+      blob.includes('cyber ') ||
+      blob.includes('e-cricket') ||
+      blob.includes('esoccer') ||
+      blob.includes('e-football')
+    );
+  };
+
+  const extractBestPriceAndSize = (
+    sec: any,
+    side: 'back' | 'lay'
+  ): { price: number; size: string } => {
+    const status = String(sec?.gstatus || sec?.status || '').trim().toUpperCase();
+    if (status === 'SUSPENDED' || status === 'BALL RUNNING' || status === 'BALL_RUNNING' || status === 'CLOSED') {
+      return { price: 0, size: '' };
+    }
+
+    // 1. Diamond section.odds array (otype: 'back' | 'lay', oname: 'back1' | 'lay1', odds, size)
+    if (Array.isArray(sec?.odds) && sec.odds.length > 0) {
+      const sideEntries = sec.odds.filter((o: any) => {
+        const t = String(o?.otype || o?.oname || o?.type || '').toLowerCase();
+        return t.includes(side);
+      });
+      const ranked = sideEntries
+        .filter((o: any) => {
+          const on = String(o?.oname || '').toLowerCase();
+          return on.endsWith('1') || Number(o?.tno) === 0 || Number(o?.tno) === 1;
+        })
+        .concat(sideEntries);
+      const chosen = ranked.find((o: any) => Number(o?.odds ?? o?.price ?? 0) > 1);
+      if (chosen) {
+        const p = Number(chosen.odds ?? chosen.price ?? 0);
+        if (Number.isFinite(p) && p > 1) {
+          return {
+            price: Math.round(p * 100) / 100,
+            size: formatDiamondSize(chosen.size ?? chosen.sz ?? 0),
+          };
+        }
+      }
+      if (sideEntries.length > 0) {
+        return { price: 0, size: '' };
+      }
+    }
+
+    // 2. Betfair-style ex.availableToBack / availableToLay
+    const exArr = side === 'back' ? sec?.ex?.availableToBack : sec?.ex?.availableToLay;
+    if (Array.isArray(exArr) && exArr.length > 0) {
+      const first = exArr.find((o: any) => Number(o?.price ?? o?.odds ?? 0) > 1);
+      if (first) {
+        const p = Number(first.price ?? first.odds ?? 0);
+        return {
+          price: Math.round(p * 100) / 100,
+          size: formatDiamondSize(first.size ?? 0),
+        };
+      }
+      return { price: 0, size: '' };
+    }
+
+    // 3. Direct back / lay arrays
+    const dirArr = side === 'back' ? sec?.back : sec?.lay;
+    if (Array.isArray(dirArr) && dirArr.length > 0) {
+      const first = dirArr.find((o: any) => Number(o?.price ?? o?.odds ?? 0) > 1);
+      if (first) {
+        const p = Number(first.price ?? first.odds ?? 0);
+        return {
+          price: Math.round(p * 100) / 100,
+          size: formatDiamondSize(first.size ?? 0),
+        };
+      }
+      return { price: 0, size: '' };
+    }
+
+    // 4. Flat fields (b1/l1, backPrice/layPrice, back1/lay1)
+    const rawPrice =
+      side === 'back'
+        ? sec?.b1 ?? sec?.back1 ?? sec?.backPrice ?? sec?.back_price ?? (typeof sec?.back === 'number' || typeof sec?.back === 'string' ? sec.back : undefined)
+        : sec?.l1 ?? sec?.lay1 ?? sec?.layPrice ?? sec?.lay_price ?? (typeof sec?.lay === 'number' || typeof sec?.lay === 'string' ? sec.lay : undefined);
+    const rawSize =
+      side === 'back'
+        ? sec?.bs1 ?? sec?.backSize1 ?? sec?.backSize ?? sec?.back_size ?? ''
+        : sec?.ls1 ?? sec?.laySize1 ?? sec?.laySize ?? sec?.lay_size ?? '';
+
+    const numPrice = Number(rawPrice);
+    if (Number.isFinite(numPrice) && numPrice > 1) {
+      return {
+        price: Math.round(numPrice * 100) / 100,
+        size: formatDiamondSize(rawSize),
+      };
+    }
+    return { price: 0, size: '' };
   };
 
   const normalizeDiamondOddsRunners = (item: any, title: string): OddsRunner[] => {
@@ -9357,59 +9633,222 @@ async function startServer(): Promise<void> {
       ? item.section
       : Array.isArray(item?.runners)
         ? item.runners
-        : [];
+        : Array.isArray(item?.oddDatas)
+          ? item.oddDatas
+          : Array.isArray(item?.mdata)
+            ? item.mdata
+            : [];
     if (rawSections.length > 0) {
-      return rawSections.slice(0, 4).map((sec: any, idx: number) => {
-        const oddsList = Array.isArray(sec?.odds) ? sec.odds : [];
-        const backEntry = oddsList.find((o: any) => String(o?.otype || '').toLowerCase() === 'back') || oddsList[0];
-        const layEntry = oddsList.find((o: any) => String(o?.otype || '').toLowerCase() === 'lay') || oddsList[1];
-        const backPrice = Math.max(
-          1.01,
-          Number(backEntry?.odds ?? sec?.backPrice ?? sec?.back ?? sec?.b1 ?? 1.95) || 1.95
-        );
-        const layPrice = Math.max(
-          backPrice + 0.01,
-          Number(layEntry?.odds ?? sec?.layPrice ?? sec?.lay ?? sec?.l1 ?? (backPrice + 0.02).toFixed(2)) ||
-            Number((backPrice + 0.02).toFixed(2))
-        );
+      return rawSections.slice(0, 3).map((sec: any, idx: number) => {
+        const back = extractBestPriceAndSize(sec, 'back');
+        const lay = extractBestPriceAndSize(sec, 'lay');
         return {
-          name: String(sec?.nat || sec?.name || sec?.rname || `Runner ${idx + 1}`),
-          backPrice: Math.round(backPrice * 100) / 100,
-          backSize: String(backEntry?.size ?? sec?.backSize ?? sec?.bs1 ?? '25K'),
-          layPrice: Math.round(layPrice * 100) / 100,
-          laySize: String(layEntry?.size ?? sec?.laySize ?? sec?.ls1 ?? '25K'),
+          name: String(sec?.nat || sec?.name || sec?.rname || sec?.runnerName || `Runner ${idx + 1}`).trim(),
+          backPrice: back.price,
+          backSize: back.size,
+          layPrice: lay.price,
+          laySize: lay.size,
         };
       });
     }
+
+    // Flat top-level highlight odds (b1/l1, b2/l2, b3/l3)
+    const hasFlatOdds =
+      item?.b1 !== undefined ||
+      item?.l1 !== undefined ||
+      item?.b2 !== undefined ||
+      item?.l2 !== undefined ||
+      item?.back1 !== undefined;
     const split = title.split(/\s+v(?:s\.?)?\s+/i);
     const teamA = (split[0] || item?.team1 || 'Team A').trim();
     const teamB = (split[1] || item?.team2 || 'Team B').trim();
+
+    if (hasFlatOdds) {
+      const toNum = (v: unknown) => {
+        const n = Number(v);
+        return Number.isFinite(n) && n > 1 ? Math.round(n * 100) / 100 : 0;
+      };
+      const out: OddsRunner[] = [
+        {
+          name: teamA,
+          backPrice: toNum(item?.b1 ?? item?.back1),
+          backSize: formatDiamondSize(item?.bs1 ?? item?.backSize1),
+          layPrice: toNum(item?.l1 ?? item?.lay1),
+          laySize: formatDiamondSize(item?.ls1 ?? item?.laySize1),
+        },
+        {
+          name: 'The Draw',
+          backPrice: toNum(item?.b2 ?? item?.back2),
+          backSize: formatDiamondSize(item?.bs2 ?? item?.backSize2),
+          layPrice: toNum(item?.l2 ?? item?.lay2),
+          laySize: formatDiamondSize(item?.ls2 ?? item?.laySize2),
+        },
+        {
+          name: teamB,
+          backPrice: toNum(item?.b3 ?? item?.back3),
+          backSize: formatDiamondSize(item?.bs3 ?? item?.backSize3),
+          layPrice: toNum(item?.l3 ?? item?.lay3),
+          laySize: formatDiamondSize(item?.ls3 ?? item?.laySize3),
+        },
+      ];
+      return out;
+    }
+
+    // No odds in highlight response yet — emit locked (0) slots until gamedataPrivate fills real prices
     return [
-      { name: teamA, backPrice: 1.92, backSize: '25K', layPrice: 1.95, laySize: '20K' },
-      { name: teamB, backPrice: 2.02, backSize: '22K', layPrice: 2.05, laySize: '20K' },
+      { name: teamA, backPrice: 0, backSize: '', layPrice: 0, laySize: '' },
+      { name: 'The Draw', backPrice: 0, backSize: '', layPrice: 0, laySize: '' },
+      { name: teamB, backPrice: 0, backSize: '', layPrice: 0, laySize: '' },
     ];
+  };
+
+  const parseDiamondGameDataMarkets = (payload: any): {
+    runners?: OddsRunner[];
+    bmRunners?: OddsRunner[];
+    fancyLines?: FancyLine[];
+    hasMO?: boolean;
+    hasBM?: boolean;
+    hasFancy?: boolean;
+  } => {
+    const markets: any[] = Array.isArray(payload?.data?.t1)
+      ? payload.data.t1
+      : Array.isArray(payload?.data?.markets)
+        ? payload.data.markets
+        : Array.isArray(payload?.data)
+          ? payload.data
+          : Array.isArray(payload?.t1)
+            ? payload.t1
+            : [];
+    if (markets.length === 0) return {};
+
+    const mo =
+      markets.find((m) => {
+        const mn = String(m?.mname || m?.gtype || '').toUpperCase();
+        return mn.includes('MATCH_ODDS') || mn === 'MATCH ODDS' || mn === 'ODDS';
+      }) || markets[0];
+    const bm = markets.find((m) => {
+      const mn = String(m?.mname || m?.gtype || '').toUpperCase();
+      return mn.includes('BOOKMAKER');
+    });
+    const fancyMarkets = markets.filter((m) => {
+      const mn = String(m?.mname || m?.gtype || '').toUpperCase();
+      return mn.includes('FANCY') || mn.includes('SESSION');
+    });
+
+    const runners =
+      mo && Array.isArray(mo.section) && mo.section.length > 0
+        ? mo.section.slice(0, 3).map((sec: any, idx: number) => {
+            const back = extractBestPriceAndSize(sec, 'back');
+            const lay = extractBestPriceAndSize(sec, 'lay');
+            return {
+              name: String(sec?.nat || sec?.name || sec?.rname || `Runner ${idx + 1}`).trim(),
+              backPrice: back.price,
+              backSize: back.size,
+              layPrice: lay.price,
+              laySize: lay.size,
+            };
+          })
+        : undefined;
+
+    const bmRunners =
+      bm && Array.isArray(bm.section) && bm.section.length > 0
+        ? bm.section.slice(0, 4).map((sec: any, idx: number) => {
+            const back = extractBestPriceAndSize(sec, 'back');
+            const lay = extractBestPriceAndSize(sec, 'lay');
+            return {
+              name: String(sec?.nat || sec?.name || sec?.rname || `Runner ${idx + 1}`).trim(),
+              backPrice: back.price,
+              backSize: back.size,
+              layPrice: lay.price,
+              laySize: lay.size,
+            };
+          })
+        : undefined;
+
+    const fancyLines: FancyLine[] = [];
+    for (const fm of fancyMarkets) {
+      const secs = Array.isArray(fm?.section) ? fm.section : [];
+      for (let i = 0; i < Math.min(secs.length, 12); i += 1) {
+        const s = secs[i];
+        const oddsList = Array.isArray(s?.odds) ? s.odds : [];
+        const lay = oddsList.find((o: any) => String(o?.otype || '').toLowerCase() === 'lay');
+        const back = oddsList.find((o: any) => String(o?.otype || '').toLowerCase() === 'back');
+        fancyLines.push({
+          id: String(s?.sid || `dm-f-${fancyLines.length}`),
+          title: String(s?.nat || s?.name || `Session ${fancyLines.length + 1}`),
+          noRun: Number(lay?.odds ?? s?.noRun ?? 0) || 0,
+          noPrice: Number(lay?.size ?? s?.noPrice ?? 100) || 100,
+          yesRun: Number(back?.odds ?? s?.yesRun ?? 0) || 0,
+          yesPrice: Number(back?.size ?? s?.yesPrice ?? 100) || 100,
+          locked: String(s?.gstatus || '').toUpperCase() === 'SUSPENDED',
+        });
+      }
+    }
+
+    return {
+      runners,
+      bmRunners,
+      fancyLines: fancyLines.length > 0 ? fancyLines : undefined,
+      hasMO: Boolean(runners && runners.length > 0),
+      hasBM: Boolean(bmRunners && bmRunners.length > 0),
+      hasFancy: fancyLines.length > 0,
+    };
+  };
+
+  const sortDiamondMatchesPriority = (list: MatchMarket[]): MatchMarket[] => {
+    const score = (m: MatchMarket) => {
+      const isVert = isVirtualDiamondMatch(null, m.title, m.league);
+      if (!isVert && m.isLive) return 0;
+      if (!isVert && !m.isLive) return 1;
+      if (isVert && m.isLive) return 2;
+      return 3;
+    };
+    return [...list].sort((a, b) => score(a) - score(b));
   };
 
   const normalizeDiamondHighlightsToMatches = (
     payload: any,
     sport: SportKey,
-    lockedMap: Map<string, boolean>
+    lockedMap: Map<string, boolean>,
+    filterEtid?: string
   ): MatchMarket[] => {
-    const events = extractDiamondEvents(payload);
+    const events = extractDiamondEvents(payload, filterEtid);
     const out: MatchMarket[] = [];
     const seen = new Set<string>();
-    for (let i = 0; i < Math.min(events.length, 40); i += 1) {
+    for (let i = 0; i < Math.min(events.length, 60); i += 1) {
       const item = events[i];
       if (!item || typeof item !== 'object') continue;
-      const gmid = isValidDiamondId(item.gmid ?? item.eventId ?? item.matchId ?? item.id, 40);
+      const gmid = isValidDiamondGmid(
+        item.gmid ?? item.eventId ?? item.event_id ?? item.matchId ?? item.match_id ?? item.mid ?? item.id,
+        48
+      );
       if (!gmid) continue;
       const id = `dm-${sport}-${gmid}`;
       if (seen.has(id)) continue;
       seen.add(id);
-      const title = String(item.ename || item.eventName || item.name || item.title || `${sport.toUpperCase()} #${gmid}`).trim();
-      const league = String(item.cname || item.series || item.league || item.competition || 'Diamond Live Exchange').trim();
-      const isLive = Boolean(item.iplay ?? item.inplay ?? item.inPlay ?? item.isLive ?? false);
-      const startTime = String(item.stime || item.startTime || item.openDate || new Date().toISOString());
+      const fallbackTeams =
+        item.team1 && item.team2 ? `${String(item.team1).trim()} v ${String(item.team2).trim()}` : '';
+      const title = String(
+        item.ename ||
+          item.eventName ||
+          item.event_name ||
+          item.matchName ||
+          item.match_name ||
+          item.name ||
+          item.title ||
+          fallbackTeams ||
+          `${sport.toUpperCase()} #${gmid}`
+      ).trim();
+      const league = String(
+        item.cname || item.competition_name || item.series_name || item.series || item.league || item.competition || 'Diamond Live Exchange'
+      ).trim();
+      const isLive =
+        parseDiamondBool(item.iplay ?? item.inplay ?? item.inPlay ?? item.isLive ?? item.is_live) ||
+        String(item.status || '').toLowerCase() === 'live';
+      const startTime = formatDiamondStartTime(
+        item.stime || item.startTime || item.start_time || item.openDate || item.open_date
+      );
+      const isVert = isVirtualDiamondMatch(item, title, league);
       out.push({
         id,
         sport,
@@ -9417,65 +9856,203 @@ async function startServer(): Promise<void> {
         title,
         startTime,
         isLive,
-        hasMO: item.m === undefined ? true : Boolean(item.m),
-        hasBM: Boolean(item.bm ?? true),
-        hasFancy: sport === 'cricket' ? Boolean(item.f ?? true) : Boolean(item.f),
+        hasMO: item.m === undefined ? true : parseDiamondBool(item.m) || Boolean(item.m),
+        hasBM: item.bm === undefined ? sport === 'cricket' && !isVert : parseDiamondBool(item.bm),
+        hasFancy:
+          sport === 'cricket'
+            ? item.f === undefined
+              ? !isVert
+              : parseDiamondBool(item.f)
+            : parseDiamondBool(item.f),
         betLocked: lockedMap.get(id) ?? false,
         source: 'api',
         runners: normalizeDiamondOddsRunners(item, title),
       });
     }
-    return out;
+    return sortDiamondMatchesPriority(out);
+  };
+
+  const enrichDiamondMatchesWithLiveOdds = async (matches: MatchMarket[]): Promise<MatchMarket[]> => {
+    const sportToEtid: Record<string, string> = {
+      cricket: '4',
+      football: '1',
+      tennis: '2',
+    };
+    const prioritized = sortDiamondMatchesPriority(matches);
+    const targets = prioritized.slice(0, 12);
+    const batchSize = 4;
+
+    for (let i = 0; i < targets.length; i += batchSize) {
+      const batch = targets.slice(i, i + batchSize);
+      await Promise.all(
+        batch.map(async (m) => {
+          const etId = sportToEtid[m.sport];
+          const prefix = `dm-${m.sport}-`;
+          if (!etId || !m.id.startsWith(prefix)) return;
+          const gmid = m.id.slice(prefix.length);
+          const hasValidOdds = m.runners.some((r) => r.backPrice > 1 || r.layPrice > 1);
+          const cached = diamondGameDataCache.get(`${etId}:${gmid}`);
+          let gdPayload: any =
+            cached && Date.now() - cached.fetchedAt < 10000 ? cached.data : null;
+          if (!gdPayload) {
+            const gdRes = await diamondFetchJson('/api/v/gamedataPrivate', { etId, gmid });
+            if (gdRes.ok && gdRes.data) {
+              gdPayload = gdRes.data;
+              diamondGameDataCache.set(`${etId}:${gmid}`, { data: gdRes.data, fetchedAt: Date.now() });
+            }
+          }
+          if (!gdPayload) return;
+          const parsed = parseDiamondGameDataMarkets(gdPayload);
+          if (parsed.runners && (parsed.runners.some((r) => r.backPrice > 1 || r.layPrice > 1) || !hasValidOdds)) {
+            m.runners = parsed.runners;
+          }
+          if (parsed.bmRunners) {
+            m.bmRunners = parsed.bmRunners;
+            m.hasBM = true;
+          }
+          if (parsed.fancyLines) {
+            m.fancyLines = parsed.fancyLines;
+            m.hasFancy = true;
+          }
+          if (parsed.hasMO) m.hasMO = true;
+        })
+      );
+    }
+    return prioritized;
   };
 
   let diamondSportsSyncInFlight = false;
-  const syncDiamondSportsMatches = async (): Promise<{ ok: boolean; count: number; error: string | null }> => {
+  const syncDiamondSportsMatches = async (): Promise<{
+    ok: boolean;
+    count: number;
+    bySport: { cricket: number; football: number; tennis: number };
+    error: string | null;
+  }> => {
+    diamondLastSportsAttemptAt = Date.now();
     const cfg = getDiamondConfig();
     if (!cfg.configured) {
-      return { ok: false, count: 0, error: 'DIAMOND_API_KEY is not configured on server.' };
+      diamondLastSportsError = 'DIAMOND_API_KEY is not configured on server (add it in Railway Variables).';
+      return { ok: false, count: 0, bySport: { cricket: 0, football: 0, tennis: 0 }, error: diamondLastSportsError };
     }
     if (diamondSportsSyncInFlight) {
+      const dm = db.matches.filter((m) => m.id.startsWith('dm-'));
       return {
-        ok: true,
-        count: db.matches.filter((m) => m.id.startsWith('dm-')).length,
-        error: null,
+        ok: dm.length > 0,
+        count: dm.length,
+        bySport: {
+          cricket: dm.filter((m) => m.sport === 'cricket').length,
+          football: dm.filter((m) => m.sport === 'football').length,
+          tennis: dm.filter((m) => m.sport === 'tennis').length,
+        },
+        error: diamondLastSportsError,
       };
     }
     diamondSportsSyncInFlight = true;
     try {
       const lockedMap = new Map(db.matches.map((m) => [m.id, Boolean(m.betLocked)]));
+      const prevOddsMap = new Map(
+        db.matches
+          .filter((m) => m.id.startsWith('dm-') && m.runners.some((r) => r.backPrice > 1 || r.layPrice > 1))
+          .map((m) => [m.id, { runners: m.runners, bmRunners: m.bmRunners, fancyLines: m.fancyLines, scoreText: m.scoreText }])
+      );
       const targetEtids = ['4', '1', '2']; // Cricket, Football/Soccer, Tennis
       const collected: MatchMarket[] = [];
-      let lastErr: string | null = null;
+      const bySport = { cricket: 0, football: 0, tennis: 0 };
+      const errors: string[] = [];
       let anyOk = false;
+      let latestFallbackPayload: unknown = null;
+      let treeFallbackPayload: unknown = null;
 
       for (const etid of targetEtids) {
         const sport = DIAMOND_ETID_TO_SPORT[etid];
         if (!sport) continue;
         const res = await diamondFetchJson('/api/v/highlighthomePrivate', { etid });
-        if (!res.ok) {
-          lastErr = res.error || `Highlights failed for etid=${etid}`;
-          continue;
+        let normalized: MatchMarket[] = [];
+        if (res.ok) {
+          anyOk = true;
+          diamondHighlightsCache.set(etid, { data: res.data, fetchedAt: Date.now() });
+          normalized = normalizeDiamondHighlightsToMatches(res.data, sport, lockedMap);
+        } else {
+          errors.push(`${sport} (HTTP ${res.status}): ${res.error || 'Highlights failed'}`);
         }
-        anyOk = true;
-        diamondHighlightsCache.set(etid, { data: res.data, fetchedAt: Date.now() });
-        const normalized = normalizeDiamondHighlightsToMatches(res.data, sport, lockedMap);
+
+        if (normalized.length === 0) {
+          if (latestFallbackPayload === null) {
+            const latestRes = await diamondFetchJson('/api/v/get_latest_events', {});
+            if (latestRes.ok) {
+              anyOk = true;
+              latestFallbackPayload = latestRes.data;
+              diamondLatestCache.data = latestRes.data;
+              diamondLatestCache.fetchedAt = Date.now();
+            }
+          }
+          if (latestFallbackPayload) {
+            normalized = normalizeDiamondHighlightsToMatches(latestFallbackPayload, sport, lockedMap, etid);
+          }
+        }
+
+        if (normalized.length === 0) {
+          if (treeFallbackPayload === null) {
+            const treeRes = await diamondFetchJson('/api/v/treedata', {});
+            if (treeRes.ok) {
+              anyOk = true;
+              treeFallbackPayload = treeRes.data;
+              diamondTreeCache.data = treeRes.data;
+              diamondTreeCache.fetchedAt = Date.now();
+            }
+          }
+          if (treeFallbackPayload) {
+            normalized = normalizeDiamondHighlightsToMatches(treeFallbackPayload, sport, lockedMap, etid);
+          }
+        }
+
+        // Preserve last known real odds while waiting for gamedataPrivate refresh
+        for (const m of normalized) {
+          const prev = prevOddsMap.get(m.id);
+          if (prev && !m.runners.some((r) => r.backPrice > 1 || r.layPrice > 1)) {
+            m.runners = prev.runners;
+            if (prev.bmRunners) m.bmRunners = prev.bmRunners;
+            if (prev.fancyLines) m.fancyLines = prev.fancyLines;
+            if (prev.scoreText) m.scoreText = prev.scoreText;
+          }
+        }
+
         collected.push(...normalized);
+        if (sport === 'cricket' || sport === 'football' || sport === 'tennis') {
+          bySport[sport] = normalized.length;
+        }
         const apiCfg = db.gameApis.find((g) => g.sport === sport);
         if (apiCfg) {
           apiCfg.lastSyncAt = new Date().toISOString();
-          apiCfg.lastStatus = 'connected';
-          apiCfg.lastMessage = `Diamond API synced ${normalized.length} live/upcoming events.`;
+          if (normalized.length > 0) {
+            apiCfg.lastStatus = 'connected';
+            apiCfg.lastMessage = `Diamond API synced ${normalized.length} live/upcoming events.`;
+          } else if (res.ok) {
+            apiCfg.lastStatus = 'connected';
+            apiCfg.lastMessage = 'Connected · No live events currently returned by provider.';
+          } else {
+            apiCfg.lastStatus = 'error';
+            apiCfg.lastMessage = res.error || `Upstream HTTP ${res.status}`;
+          }
         }
       }
 
       if (anyOk && collected.length > 0) {
+        const enriched = await enrichDiamondMatchesWithLiveOdds(collected);
         const nonDiamond = db.matches.filter((m) => !m.id.startsWith('dm-'));
-        db.matches = [...collected, ...nonDiamond];
+        db.matches = [...enriched, ...nonDiamond];
         diamondLastSyncedAt = new Date().toISOString();
+        diamondLastSportsError = null;
         saveDatabase();
+      } else {
+        diamondLastSportsError =
+          errors.length > 0
+            ? errors[0]
+            : anyOk
+              ? 'Provider returned 0 live Cricket/Football/Tennis matches.'
+              : 'Unable to fetch matches from Diamond API.';
       }
-      return { ok: anyOk, count: collected.length, error: anyOk ? null : lastErr };
+      return { ok: anyOk, count: collected.length, bySport, error: diamondLastSportsError };
     } finally {
       diamondSportsSyncInFlight = false;
     }
@@ -9487,15 +10064,22 @@ async function startServer(): Promise<void> {
       return;
     }
     const cfg = getDiamondConfig();
+    const dm = db.matches.filter((m) => m.id.startsWith('dm-'));
     res.json({
       configured: cfg.configured,
       hasBaseUrl: cfg.hasBaseUrl,
       baseUrlHost: cfg.baseUrlHost,
       hasApiKey: cfg.hasApiKey,
       cachedCasinoGamesCount: diamondListCache.data.length,
-      cachedSportsMatchesCount: db.matches.filter((m) => m.id.startsWith('dm-')).length,
+      cachedSportsMatchesCount: dm.length,
+      sportsCounts: {
+        cricket: dm.filter((m) => m.sport === 'cricket').length,
+        football: dm.filter((m) => m.sport === 'football').length,
+        tennis: dm.filter((m) => m.sport === 'tennis').length,
+      },
       lastSyncedAt: diamondLastSyncedAt,
-      lastError: diamondListCache.error,
+      lastError: diamondLastSportsError || diamondListCache.error,
+      sportsError: diamondLastSportsError,
       endpoints: {
         treedata: '/api/diamond/sports/treedata',
         latestEvents: '/api/diamond/sports/latest',
@@ -9525,6 +10109,8 @@ async function startServer(): Promise<void> {
       ok,
       count: casinoRes.games.length,
       sportsMatchesCount: sportsRes.count,
+      bySport: sportsRes.bySport,
+      sportsError: sportsRes.error,
       lastSyncedAt: diamondLastSyncedAt,
       ...(casinoRes.error && !sportsRes.ok ? { error: casinoRes.error } : {}),
     });
@@ -9577,12 +10163,23 @@ async function startServer(): Promise<void> {
       return;
     }
     diamondHighlightsCache.set(etid, { data: result.data, fetchedAt: Date.now() });
+    const sport = DIAMOND_ETID_TO_SPORT[etid];
+    if (sport) {
+      const lockedMap = new Map(db.matches.map((m) => [m.id, Boolean(m.betLocked)]));
+      const normalized = normalizeDiamondHighlightsToMatches(result.data, sport, lockedMap);
+      if (normalized.length > 0) {
+        const others = db.matches.filter((m) => !m.id.startsWith(`dm-${sport}-`));
+        db.matches = [...normalized, ...others];
+        diamondLastSyncedAt = new Date().toISOString();
+        diamondLastSportsError = null;
+      }
+    }
     res.json(result.data);
   });
 
   app.get('/api/diamond/sports/gamedata/:etId/:gmid', async (req, res) => {
     const etId = isValidDiamondId(req.params.etId, 12);
-    const gmid = isValidDiamondId(req.params.gmid, 40);
+    const gmid = isValidDiamondGmid(req.params.gmid, 48);
     if (!etId || !/^\d+$/.test(etId) || !gmid) {
       res.status(400).json({ error: 'Invalid etId or match gmid.' });
       return;
@@ -9604,7 +10201,7 @@ async function startServer(): Promise<void> {
 
   app.get('/api/diamond/sports/result/:sid/:gmid', async (req, res) => {
     const sid = isValidDiamondId(req.params.sid, 12);
-    const gmid = isValidDiamondId(req.params.gmid, 40);
+    const gmid = isValidDiamondGmid(req.params.gmid, 48);
     if (!sid || !/^\d+$/.test(sid) || !gmid) {
       res.status(400).json({ error: 'Invalid sid or match gmid.' });
       return;
@@ -9625,7 +10222,7 @@ async function startServer(): Promise<void> {
   });
 
   app.get('/api/diamond/sports/scoreboard/:gmid', async (req, res) => {
-    const gmid = isValidDiamondId(req.params.gmid, 40);
+    const gmid = isValidDiamondGmid(req.params.gmid, 48);
     if (!gmid) {
       res.status(400).json({ error: 'Invalid match gmid.' });
       return;
@@ -9645,7 +10242,7 @@ async function startServer(): Promise<void> {
   });
 
   app.get('/api/diamond/sports/tv/:gmid', async (req, res) => {
-    const gmid = isValidDiamondId(req.params.gmid, 40);
+    const gmid = isValidDiamondGmid(req.params.gmid, 48);
     if (!gmid) {
       res.status(400).json({ error: 'Invalid match gmid.' });
       return;
