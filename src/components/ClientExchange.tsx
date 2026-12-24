@@ -34,6 +34,7 @@ import {
   MessageCircle,
   Phone,
   PiggyBank,
+  Pin,
   Plus,
   QrCode,
   Radio,
@@ -1047,6 +1048,10 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
   const [liveEventsExpanded, setLiveEventsExpanded] = useState(true);
   const [upcomingEventsExpanded, setUpcomingEventsExpanded] = useState(true);
   const [sportsbookFavOnly, setSportsbookFavOnly] = useState(false);
+  const [homeFilterMode, setHomeFilterMode] = useState<'ALL' | 'LIVE' | 'VIRTUAL' | 'PREMIUM'>('ALL');
+  const [homeSortBy, setHomeSortBy] = useState<'TIME' | 'COMPETITION'>('TIME');
+  const [homeSearchOpen, setHomeSearchOpen] = useState(false);
+  const [homeSearchQuery, setHomeSearchQuery] = useState('');
   const [favoriteMatchIds, setFavoriteMatchIds] = useState<string[]>(() => {
     if (typeof window === 'undefined') return [];
     try {
@@ -2276,33 +2281,39 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
         </section>
       ) : (
         <>
-          {/* Gold News Ticker */}
-          <div className="bg-[#f5cc2e] text-[#14120a] text-xs font-semibold py-1.5 overflow-hidden border-b border-black/15">
-            <div className="max-w-[1440px] mx-auto px-4 flex items-center gap-3">
-              <span className="inline-flex items-center gap-1 font-bold uppercase tracking-wide shrink-0 bg-[#14120a] text-[#f5cc2e] px-2 py-0.5 rounded">
-                News
-              </span>
-              <div className="overflow-hidden flex-1">
-                <div className="animate-ticker">
-                  <span className="pr-12">{bootstrap.newsTicker}</span>
-                  <span className="pr-12">{bootstrap.newsTicker}</span>
+          {/* Gold News Ticker (hidden on Home where cricbet99 brown-gold ticker + search bar renders) */}
+          {!(activeBottomTab === 'home' && selectedSport === 'all' && !selectedMatch) && (
+            <div className="bg-[#f5cc2e] text-[#14120a] text-xs font-semibold py-1.5 overflow-hidden border-b border-black/15">
+              <div className="max-w-[1440px] mx-auto px-4 flex items-center gap-3">
+                <span className="inline-flex items-center gap-1 font-bold uppercase tracking-wide shrink-0 bg-[#14120a] text-[#f5cc2e] px-2 py-0.5 rounded">
+                  News
+                </span>
+                <div className="overflow-hidden flex-1">
+                  <div className="animate-ticker">
+                    <span className="pr-12">{bootstrap.newsTicker}</span>
+                    <span className="pr-12">{bootstrap.newsTicker}</span>
+                  </div>
                 </div>
               </div>
             </div>
-          </div>
+          )}
 
-          {/* Prominent Full-Width DEPOSIT & WITHDRAW Bar when Client is Logged In */}
-          {clientAccount && (
-            <div className="max-w-[1440px] mx-auto px-3 sm:px-5 pt-3">
-              <div className="grid grid-cols-2 gap-2.5">
+          {/* Prominent Full-Width DEPOSIT (Green) & WITHDRAWAL (Red) Bar */}
+          {(clientAccount || (activeBottomTab === 'home' && selectedSport === 'all' && !selectedMatch)) && (
+            <div className="max-w-[1440px] mx-auto px-2 sm:px-4 pt-2">
+              <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
                   onClick={() => {
+                    if (!clientAccount) {
+                      setAuthModalMode('signup');
+                      return;
+                    }
                     setDwStatusMsg(null);
                     setDwSlipImage('');
                     setDwModalOpen('DEPOSIT');
                   }}
-                  className="py-2.5 px-4 rounded-lg bg-[#16a34a] hover:bg-[#15803d] text-white font-display font-black text-sm sm:text-base tracking-wider uppercase flex items-center justify-center gap-2 shadow-lg transition-colors"
+                  className="py-2 px-3 rounded-md bg-gradient-to-b from-[#1d9a2b] to-[#126b1b] hover:from-[#22ad32] hover:to-[#157c1f] border border-white/80 text-white font-display font-black text-sm sm:text-base tracking-wider uppercase flex items-center justify-center gap-2 shadow-md transition-colors"
                 >
                   <PiggyBank className="w-5 h-5" />
                   <span>DEPOSIT</span>
@@ -2310,23 +2321,26 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                 <button
                   type="button"
                   onClick={() => {
+                    if (!clientAccount) {
+                      setAuthModalMode('login');
+                      return;
+                    }
                     setDwStatusMsg(null);
                     setDwSlipImage('');
                     setDwModalOpen('WITHDRAW');
                   }}
-                  className="py-2.5 px-4 rounded-lg bg-[#f97316] hover:bg-[#ea580c] text-white font-display font-black text-sm sm:text-base tracking-wider uppercase flex items-center justify-center gap-2 shadow-lg transition-colors"
+                  className="py-2 px-3 rounded-md bg-gradient-to-b from-[#c41414] to-[#8f0808] hover:from-[#d91a1a] hover:to-[#a50b0b] border border-white/80 text-white font-display font-black text-sm sm:text-base tracking-wider uppercase flex items-center justify-center gap-2 shadow-md transition-colors"
                 >
                   <HandCoins className="w-5 h-5" />
-                  <span>WITHDRAW</span>
+                  <span>WITHDRAWAL</span>
                 </button>
               </div>
             </div>
           )}
 
-          {/* Main Content + Desktop Bet Slip Grid */}
-          <div className="max-w-[1440px] mx-auto px-3 sm:px-5 pt-4 grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-        {/* Left/Center Main Exchange Column */}
-        <main className="lg:col-span-8 xl:col-span-9 space-y-6">
+          {/* Full-Width Main Content Container (Permanent right Bet Slip sidebar removed) */}
+          <div className="max-w-[1440px] mx-auto px-2 sm:px-4 pt-2 pb-4">
+        <main className="w-full space-y-3">
           {activeBottomTab === 'preferences' ? (
             <section className="rounded-xl bg-[#252110] border border-[#f5cc2e]/20 p-5 space-y-5">
               <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-white/10">
@@ -2935,108 +2949,22 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
             </section>
           ) : (
             <>
-              {/* Hero Promo Cards + Check your Bonuses Strip (Matching Screenshot) */}
-              {activeBottomTab === 'home' && (
+              {/* Main Page Single-Line Bonus Bar + Cricbet99 Header Strip */}
+              {activeBottomTab === 'home' && selectedSport === 'all' && !selectedMatch && (
                 <>
-                  <section className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                    <div className="relative h-44 sm:h-48 rounded-xl overflow-hidden border border-[#f5cc2e]/25 group">
-                      <img
-                        src={PROMO_IMAGES.joiningBonus}
-                        alt={liveBonusConfig.enabled ? liveBonusConfig.title : 'Instant Deposit & Withdrawal'}
-                        referrerPolicy="no-referrer"
-                        className="w-full h-full object-cover object-center group-hover:scale-105 transition-transform duration-300"
-                      />
-                      <div className="absolute inset-0 bg-gradient-to-r from-black/85 via-black/45 to-transparent" />
-                      <div className="absolute inset-0 p-4 flex flex-col justify-between">
-                        <div>
-                          {liveBonusConfig.enabled ? (
-                            <>
-                              <p className="text-sm font-bold text-white leading-snug">
-                                Get{' '}
-                                <span className="text-[#f5cc2e]">
-                                  {liveBonusConfig.bonusMode === 'FIXED'
-                                    ? `${liveBonusConfig.fixedAmount.toLocaleString()} Chips`
-                                    : `${liveBonusConfig.bonusPercent}%`}
-                                </span>
-                                <br />
-                                {liveBonusConfig.title}
-                              </p>
-                              <p className="text-[11px] text-[#d6cfb4] mt-1">
-                                Code: <strong className="font-mono text-[#f5cc2e]">{liveBonusConfig.bonusCode}</strong> ·{' '}
-                                {liveBonusConfig.wagerMultiplier}x Real Bet Unlock
-                              </p>
-                            </>
-                          ) : (
-                            <>
-                              <p className="text-sm font-bold text-white leading-snug">
-                                Instant <span className="text-[#f5cc2e]">Deposit</span>
-                                <br />
-                                &amp; Fast Withdrawal
-                              </p>
-                              <p className="text-[11px] text-[#d6cfb4] mt-1">24x7 Automated Branch Desk</p>
-                            </>
-                          )}
-                        </div>
-                        <div className="flex justify-end">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (!clientAccount) {
-                                setAuthModalMode('signup');
-                              } else {
-                                setDwStatusMsg(null);
-                                setDwModalOpen('DEPOSIT');
-                              }
-                            }}
-                            className="px-4 py-1.5 rounded-full bg-white text-[#14120a] text-xs font-bold shadow hover:bg-[#f5cc2e] transition-colors"
-                          >
-                            Deposit Now
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="relative h-44 sm:h-48 rounded-xl overflow-hidden border border-[#f5cc2e]/25 group">
-                      <img
-                        src={PROMO_IMAGES.affiliateVip}
-                        alt="Join Our Affiliate Program"
-                        referrerPolicy="no-referrer"
-                        className="w-full h-full object-cover object-center group-hover:scale-105 transition-transform duration-300"
-                      />
-                      <div className="absolute inset-0 bg-gradient-to-r from-black/85 via-black/45 to-transparent" />
-                      <div className="absolute inset-0 p-4 flex flex-col justify-between">
-                        <div>
-                          <p className="text-sm font-bold text-white leading-snug">
-                            Join Our Affiliate Program
-                          </p>
-                          <p className="text-[11px] text-[#f5cc2e] mt-1">Earn daily commission</p>
-                        </div>
-                        <div className="flex justify-end">
-                          <button
-                            type="button"
-                            onClick={() => setAffiliateModalOpen(true)}
-                            className="px-4 py-1.5 rounded-full bg-white text-[#14120a] text-xs font-bold shadow hover:bg-[#f5cc2e] transition-colors"
-                          >
-                            Join Now
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-                  </section>
-
-                  {/* Check your Bonuses + Claim Now Strip */}
+                  {/* Single-Line Compact Bonus Strip */}
                   {(liveBonusConfig.enabled || (clientAccount?.bonusLocked ?? 0) > 0) && (
-                    <div className="rounded-xl bg-[#493e12] border border-[#f5cc2e]/40 px-4 py-2.5 flex items-center justify-between gap-3">
-                      <div className="flex items-center gap-2 text-sm font-semibold text-white min-w-0">
+                    <div className="rounded-lg bg-[#493e12] border border-[#f5cc2e]/45 px-3 py-1.5 flex flex-nowrap items-center justify-between gap-2 overflow-hidden">
+                      <div className="flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-white min-w-0 flex-1 whitespace-nowrap overflow-hidden">
                         <Gift className="w-4 h-4 text-[#f5cc2e] shrink-0" />
-                        <span className="truncate">
+                        <span className="truncate whitespace-nowrap">
                           {(clientAccount?.bonusLocked ?? 0) > 0
-                            ? `Locked Bonus ${(clientAccount?.bonusLocked ?? 0).toLocaleString()} · ${(clientAccount?.bonusWagerProgress ?? 0).toLocaleString()} / ${(clientAccount?.bonusWagerRequired ?? 0).toLocaleString()} Real Bets`
-                            : `Apply Code ${liveBonusConfig.bonusCode} · ${
+                            ? `Bonus ${(clientAccount?.bonusLocked ?? 0).toLocaleString()} · ${(clientAccount?.bonusWagerProgress ?? 0).toLocaleString()}/${(clientAccount?.bonusWagerRequired ?? 0).toLocaleString()}`
+                            : `${liveBonusConfig.bonusCode} · ${
                                 liveBonusConfig.bonusMode === 'FIXED'
                                   ? `${liveBonusConfig.fixedAmount.toLocaleString()} Bonus`
                                   : `${liveBonusConfig.bonusPercent}% Bonus`
-                              } (${liveBonusConfig.wagerMultiplier}x Real-Money Wager)`}
+                              }`}
                         </span>
                       </div>
                       <button
@@ -3046,184 +2974,168 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                           setCouponStatus(null);
                           setBonusModalOpen(true);
                         }}
-                        className="px-4 py-1.5 rounded-lg bg-[#f5cc2e] hover:bg-[#ffd94a] text-[#14120a] text-xs font-extrabold shadow transition-colors shrink-0"
+                        className="px-3 py-1 rounded bg-[#f5cc2e] hover:bg-[#ffd94a] text-[#14120a] text-[11px] font-extrabold whitespace-nowrap shrink-0 transition-colors"
                       >
                         {(clientAccount?.bonusLocked ?? 0) > 0 ? 'Track Bonus' : 'Claim Now'}
                       </button>
                     </div>
                   )}
-                </>
-              )}
 
-              {/* Interactive Sport Filter Strip (Home view only; Sportsbook/Sport tabs & Casino have dedicated top strips) */}
-              {activeBottomTab === 'home' && selectedSport === 'all' && !selectedMatch && (
-                <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSelectedSport('all');
-                      setActiveBottomTab('home');
-                      setSelectedMatchId(null);
-                    }}
-                    className="px-3.5 py-2 rounded-lg text-xs font-bold whitespace-nowrap shrink-0 transition-colors bg-[#f5cc2e] text-[#14120a]"
-                  >
-                    All Markets
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSportsbookFavOnly(false);
-                      setSelectedSport('inplay');
-                      setActiveBottomTab('inplay');
-                      setSelectedMatchId(null);
-                    }}
-                    className="px-3.5 py-2 rounded-lg text-xs font-bold whitespace-nowrap shrink-0 transition-colors bg-[#2a2511] text-[#d6cfb4] hover:bg-[#3a3317]"
-                  >
-                    In-Play Live
-                  </button>
-                  {enabledSports
-                    .filter((s) => s.sport !== 'casino' && s.sport !== 'fantasy')
-                    .map((s) => (
+                  {/* Cricbet99 Brown-Gold Ticker + Search Icon Bar */}
+                  <div className="rounded-t-md overflow-hidden border border-[#7c4d00]/50">
+                    <div className="bg-[#9a5e00] text-white px-2 py-1.5 flex items-center gap-2">
                       <button
-                        key={s.sport}
                         type="button"
-                        onClick={() => {
-                          setSportsbookFavOnly(false);
-                          setSelectedSport(s.sport);
-                          setActiveBottomTab('sportsbook');
-                          setSelectedMatchId(null);
-                        }}
-                        className="px-3.5 py-2 rounded-lg text-xs font-bold whitespace-nowrap shrink-0 transition-colors bg-[#2a2511] text-[#d6cfb4] hover:bg-[#3a3317]"
+                        onClick={() => setHomeSearchOpen((v) => !v)}
+                        aria-label="Search matches"
+                        className="w-7 h-7 rounded-full bg-white text-[#14120a] flex items-center justify-center shrink-0 shadow"
                       >
-                        {s.label}
+                        {homeSearchOpen ? <X className="w-4 h-4" /> : <Search className="w-4 h-4" />}
                       </button>
-                    ))}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setActiveBottomTab('casino');
-                      setSelectedMatchId(null);
-                    }}
-                    className="px-3.5 py-2 rounded-lg text-xs font-bold whitespace-nowrap shrink-0 transition-colors bg-[#2a2511] text-[#f5cc2e] hover:bg-[#3a3317]"
-                  >
-                    Live Casino
-                  </button>
-                </div>
-              )}
-
-              {/* Popular Live Games right on Home above empty TOP MATCHES */}
-              {activeBottomTab === 'home' &&
-                selectedSport === 'all' &&
-                !selectedMatch &&
-                filteredMatches.length === 0 &&
-                betnexConfigured &&
-                (popularHomeGames.length > 0 || featuredHomeLoading) && (
-                  <section className="space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <h2 className="font-display italic font-extrabold text-lg sm:text-xl tracking-wide text-white uppercase">
-                          Popular Live Games
-                        </h2>
-                        <div className="h-1 w-16 bg-[#f5cc2e] rounded-full mt-1" />
+                      <div className="overflow-hidden flex-1 text-xs font-extrabold tracking-wide uppercase">
+                        <div className="animate-ticker whitespace-nowrap">
+                          <span className="pr-12">{bootstrap.newsTicker}</span>
+                          <span className="pr-12">{bootstrap.newsTicker}</span>
+                        </div>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setBetnexSelectedProvider('ALL');
-                          setBetnexSelectedCategory('ALL');
-                          setBetnexSearch('');
-                          setActiveBottomTab('casino');
-                        }}
-                        className="text-xs font-bold text-[#f5cc2e] hover:underline"
-                      >
-                        View All {featuredTotalGames > 0 ? `(${featuredTotalGames})` : ''} →
-                      </button>
                     </div>
 
-                    <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
-                      {['Teen Patti', 'Dragon Tiger', 'Andar Bahar', 'Aviator', 'Lucky 7', 'Roulette', 'Baccarat', 'Blackjack', 'Mines'].map((label) => (
-                        <button
-                          key={`top-quick-${label}`}
-                          type="button"
-                          onClick={() => {
-                            setBetnexSelectedProvider('ALL');
-                            setBetnexSelectedCategory('ALL');
-                            setBetnexSearch(label);
-                            setBetnexVisibleCount(36);
-                            setActiveBottomTab('casino');
-                          }}
-                          className="px-3 py-1 rounded-full bg-[#241f0c] hover:bg-[#f5cc2e] text-[#f5cc2e] hover:text-[#14120a] border border-[#f5cc2e]/40 text-[11px] font-bold whitespace-nowrap transition-colors shrink-0"
-                        >
-                          {label}
-                        </button>
-                      ))}
-                    </div>
-
-                    {betnexLaunchError && (
-                      <div className="p-2.5 rounded-lg bg-rose-500/15 border border-rose-500/40 text-xs text-rose-200 flex items-center justify-between gap-2">
-                        <span>{betnexLaunchError}</span>
-                        <button
-                          type="button"
-                          onClick={() => setBetnexLaunchError('')}
-                          className="text-rose-200 hover:text-white shrink-0"
-                          aria-label="Dismiss error"
-                        >
-                          <X className="w-3.5 h-3.5" />
-                        </button>
+                    {homeSearchOpen && (
+                      <div className="bg-[#1b1608] px-2.5 py-2 border-t border-white/15">
+                        <input
+                          type="text"
+                          value={homeSearchQuery}
+                          onChange={(e) => setHomeSearchQuery(e.target.value)}
+                          placeholder="Search match or league..."
+                          className="w-full px-3 py-1.5 rounded bg-white text-[#14120a] text-xs font-semibold placeholder:text-gray-500 focus:outline-none"
+                        />
                       </div>
                     )}
 
-                    {popularHomeGames.length > 0 ? (
-                      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5">
-                        {popularHomeGames.map((game) => (
+                    {/* Teal Upcoming/Live Match Pill Strip */}
+                    {bootstrap.matches.length > 0 && (
+                      <div className="bg-[#0b6959] px-1.5 py-1.5 flex items-center gap-1.5 overflow-x-auto">
+                        {bootstrap.matches.slice(0, 8).map((m) => (
                           <button
-                            key={`top-pop-${game.provider}-${game.id}`}
+                            key={`pill-${m.id}`}
                             type="button"
-                            disabled={betnexLaunching}
-                            onClick={() => void handleLaunchBetnexGame(game)}
-                            className="group rounded-xl overflow-hidden bg-[#1e1a0d] border border-white/15 hover:border-[#f5cc2e] text-left transition-all flex flex-col"
+                            onClick={() => setSelectedMatchId(m.id)}
+                            className="flex items-center gap-1.5 bg-[#084f43] hover:bg-[#063f35] border border-white/15 rounded px-2 py-1 shrink-0 text-left transition-colors"
                           >
-                            <div className="relative aspect-[4/3] w-full bg-[#100e07] overflow-hidden">
-                              {game.img ? (
-                                <img
-                                  src={game.img}
-                                  alt={game.name}
-                                  loading="lazy"
-                                  className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                                />
-                              ) : (
-                                <div className="w-full h-full flex items-center justify-center text-[#f5cc2e]/40">
-                                  <Dice5 className="w-8 h-8" />
-                                </div>
-                              )}
-                              <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-black/75 text-[9px] font-bold text-[#f5cc2e] uppercase">
-                                {game.providerName || game.provider}
-                              </span>
-                              <span className="absolute bottom-1.5 right-1.5 px-2.5 py-0.5 rounded bg-[#f5cc2e] text-[#14120a] text-[10px] font-extrabold opacity-95 group-hover:opacity-100">
-                                PLAY NOW
-                              </span>
-                            </div>
-                            <div className="p-2 space-y-0.5">
-                              <div className="text-xs font-bold text-white truncate">{game.name}</div>
-                              <div className="text-[10px] text-[#c7bfa2] uppercase truncate">
-                                {game.category || game.type}
+                            <span className="w-5 h-5 rounded-full bg-white/90 text-[#0b6959] flex items-center justify-center shrink-0">
+                              <CircleDot className="w-3.5 h-3.5" />
+                            </span>
+                            <div className="leading-tight">
+                              <div className="text-[11px] font-bold text-white whitespace-nowrap max-w-[140px] truncate">
+                                {m.title}
+                              </div>
+                              <div className="inline-block mt-0.5 px-1.5 py-[1px] rounded bg-[#16a34a] text-white text-[9.5px] font-bold tabular-nums whitespace-nowrap">
+                                {m.startTime}
                               </div>
                             </div>
                           </button>
                         ))}
                       </div>
-                    ) : (
-                      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5">
-                        {Array.from({ length: 8 }).map((_, idx) => (
-                          <div
-                            key={`top-skel-${idx}`}
-                            className="rounded-xl bg-[#1e1a0d] border border-white/10 aspect-[4/3] animate-pulse"
-                          />
-                        ))}
-                      </div>
                     )}
-                  </section>
-                )}
+
+                    {/* Crimson Featured League Banner */}
+                    <div className="bg-[#b91c1c] text-white text-center py-1.5 px-2 text-xs sm:text-sm font-extrabold uppercase tracking-wider truncate">
+                      {bootstrap.matches.find((m) => m.isLive)?.league ||
+                        bootstrap.matches[0]?.league ||
+                        'LIVE SPORTS EXCHANGE'}
+                    </div>
+
+                    {/* Brown-Gold Primary Nav Strip (INPLAY | SPORTS | CASINO | SPORTS BOOK) */}
+                    <div className="bg-[#9a5e00] text-white flex items-center overflow-x-auto text-[11px] sm:text-xs font-extrabold uppercase tracking-wide">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSportsbookFavOnly(false);
+                          setSelectedSport('inplay');
+                          setActiveBottomTab('inplay');
+                          setSelectedMatchId(null);
+                        }}
+                        className="px-3.5 py-2 whitespace-nowrap shrink-0 border-r border-white/40 hover:bg-black/15 transition-colors border-t-2 border-t-white"
+                      >
+                        INPLAY
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSportsbookFavOnly(false);
+                          setSelectedSport('all');
+                          setActiveBottomTab('sportsbook');
+                          setSelectedMatchId(null);
+                        }}
+                        className="px-3.5 py-2 whitespace-nowrap shrink-0 border-r border-white/40 hover:bg-black/15 transition-colors"
+                      >
+                        SPORTS
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveBottomTab('casino');
+                          setSelectedMatchId(null);
+                        }}
+                        className="px-3.5 py-2 whitespace-nowrap shrink-0 border-r border-white/40 hover:bg-black/15 transition-colors"
+                      >
+                        CASINO
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSportsbookFavOnly(false);
+                          setSelectedSport('all');
+                          setActiveBottomTab('sportsbook');
+                          setSelectedMatchId(null);
+                        }}
+                        className="px-3.5 py-2 whitespace-nowrap shrink-0 hover:bg-black/15 transition-colors"
+                      >
+                        SPORTS BOOK
+                      </button>
+                    </div>
+
+                    {/* Dark Teal Secondary Sport Icon Bar */}
+                    <div className="bg-[#00685b] text-white flex items-center overflow-x-auto">
+                      {enabledSports
+                        .filter((s) => s.sport !== 'casino')
+                        .map((s, idx) => (
+                          <button
+                            key={`home-sp-${s.sport}`}
+                            type="button"
+                            onClick={() => {
+                              if (s.sport === 'fantasy') {
+                                setActiveBottomTab('casino');
+                                setSelectedMatchId(null);
+                                return;
+                              }
+                              setSportsbookFavOnly(false);
+                              setSelectedSport(s.sport);
+                              setActiveBottomTab('sportsbook');
+                              setSelectedMatchId(null);
+                            }}
+                            className={`min-w-[74px] px-2.5 py-2 flex flex-col items-center justify-center gap-1 shrink-0 transition-colors border-r border-white/10 ${
+                              idx === 0 ? 'bg-[#9a5e00]' : 'hover:bg-[#058272]'
+                            }`}
+                          >
+                            {s.sport === 'cricket' ? (
+                              <CircleDot className="w-5 h-5" />
+                            ) : s.sport === 'football' ? (
+                              <Trophy className="w-5 h-5" />
+                            ) : s.sport === 'tennis' ? (
+                              <Sparkles className="w-5 h-5" />
+                            ) : (
+                              <Zap className="w-5 h-5" />
+                            )}
+                            <span className="text-[10px] font-extrabold uppercase whitespace-nowrap leading-none">
+                              {s.label}
+                            </span>
+                          </button>
+                        ))}
+                    </div>
+                  </div>
+                </>
+              )}
 
               {/* TOP MATCHES / FULL EXCHANGE MARKET ARENA */}
               {activeBottomTab !== 'casino' && selectedMatch ? (
@@ -4007,375 +3919,204 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                   );
                 })()
               ) : activeBottomTab !== 'casino' && (
-                <section className="space-y-3">
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <h2 className="font-display italic font-extrabold text-xl tracking-wide text-white uppercase">
-                        TOP MATCHES
-                      </h2>
-                      <div className="h-1 w-14 bg-[#f5cc2e] rounded-full mt-1" />
-                    </div>
-                    <span className="text-xs text-[#c7bfa2] tabular-nums">
-                      {filteredMatches.length} active markets
-                    </span>
-                  </div>
-
-                  {filteredMatches.length === 0 ? (
-                    <div className="rounded-xl bg-[#2a2511] border border-[#f5cc2e]/20 p-6 text-center space-y-3">
-                      <div className="text-sm font-bold text-white">
-                        No live sports markets currently listed.
-                      </div>
-                      <div className="text-xs text-[#c7bfa2] max-w-md mx-auto">
-                        {bootstrap.sportsFeedStatus && !bootstrap.sportsFeedStatus.configured
-                          ? 'Live Sports API feed is not active on this server yet. Connect the Diamond API key in server variables (Railway Variables) to load live Cricket, Football & Tennis matches.'
-                          : bootstrap.sportsFeedStatus?.lastError
-                            ? (() => {
-                                const errLower = bootstrap.sportsFeedStatus.lastError.toLowerCase();
-                                if (
-                                  errLower.includes('401') ||
-                                  errLower.includes('403') ||
-                                  errLower.includes('ip') ||
-                                  errLower.includes('whitelist') ||
-                                  errLower.includes('unauthorized') ||
-                                  errLower.includes('license')
-                                ) {
-                                  return 'Live Sports API authorization failed. Please check your server IP whitelist / API license status with your provider.';
-                                }
-                                if (errLower.includes('timed out') || errLower.includes('unable to reach')) {
-                                  return 'Could not reach the live Sports API server right now. Tap Refresh Markets to try again.';
-                                }
-                                return 'Live sports feed could not sync right now. Check SDM → Game APIs & Casino for feed status, or tap Refresh Markets.';
-                              })()
-                            : 'Live odds and upcoming fixtures sync automatically every 30 seconds.'}
-                      </div>
-                      <div>
-                        <button
-                          type="button"
-                          onClick={() => void handleRefreshSports()}
-                          disabled={refreshingSports}
-                          className="px-4 py-2 rounded-lg bg-[#f5cc2e] hover:bg-[#ffd94a] text-[#14120a] text-xs font-extrabold disabled:opacity-60 transition-colors"
-                        >
-                          {refreshingSports ? 'Refreshing Markets...' : 'Refresh Markets'}
-                        </button>
-                      </div>
-                    </div>
-                  ) : (
-                    <div
-                      className={
-                        selectedSport === 'all' && activeBottomTab === 'home'
-                          ? 'flex gap-3 overflow-x-auto snap-x snap-mandatory pb-2 -mx-1 px-1'
-                          : 'grid grid-cols-1 md:grid-cols-2 gap-3.5'
-                      }
-                    >
-                      {filteredMatches.map((match) => {
-                        const isExpanded = expandedMatchId === match.id;
-                        const isCarousel = selectedSport === 'all' && activeBottomTab === 'home';
-                        const isVirt = `${match.title} ${match.league}`.toLowerCase().includes('virtual');
-                        const slotRunners: (OddsRunner | null)[] = [
-                          match.runners[0] || null,
-                          match.runners.length >= 3 ? match.runners[1] : null,
-                          match.runners.length >= 3 ? match.runners[2] : match.runners[1] || null,
-                        ];
-                        return (
-                          <div
-                            key={match.id}
-                            className={`rounded-2xl bg-[#413914] border border-[#f5cc2e]/25 p-3.5 space-y-3 ${
-                              isCarousel ? 'w-[86%] sm:w-[340px] md:w-[365px] shrink-0 snap-start' : ''
-                            }`}
-                          >
-                            {/* Top Row: Sport Icon + Label + MO/BM/F Yellow Circles */}
-                            <div className="flex items-center justify-between gap-2">
+                (() => {
+                  const q = homeSearchQuery.trim().toLowerCase();
+                  let list = [...filteredMatches];
+                  if (q) {
+                    list = list.filter(
+                      (m) =>
+                        m.title.toLowerCase().includes(q) ||
+                        m.league.toLowerCase().includes(q)
+                    );
+                  }
+                  if (homeFilterMode === 'LIVE') {
+                    list = list.filter((m) => m.isLive);
+                  } else if (homeFilterMode === 'VIRTUAL') {
+                    list = list.filter((m) =>
+                      `${m.title} ${m.league}`.toLowerCase().includes('virtual')
+                    );
+                  } else if (homeFilterMode === 'PREMIUM') {
+                    list = list.filter((m) => m.hasBM || m.hasFancy);
+                  }
+                  if (homeSortBy === 'COMPETITION') {
+                    list.sort((a, b) => a.league.localeCompare(b.league));
+                  }
+                  return (
+                    <section className="rounded-b-md overflow-hidden bg-white border border-gray-300 shadow-sm">
+                      {/* Filter Pills + View by: Sort Row */}
+                      <div className="bg-[#f7f7f7] border-b border-gray-300 px-2 py-2 flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 overflow-x-auto">
+                          {(['LIVE', 'VIRTUAL', 'PREMIUM'] as const).map((mode) => {
+                            const active = homeFilterMode === mode;
+                            return (
                               <button
+                                key={mode}
                                 type="button"
-                                onClick={() => setSelectedMatchId(match.id)}
-                                className="flex items-center gap-2 text-left group min-w-0"
+                                onClick={() => setHomeFilterMode(active ? 'ALL' : mode)}
+                                className={`px-2.5 py-1 rounded-full border text-[11px] font-extrabold uppercase whitespace-nowrap transition-colors ${
+                                  active
+                                    ? 'bg-[#9a5e00] border-[#9a5e00] text-white'
+                                    : 'bg-white border-[#9a5e00] text-[#3d2a08] hover:bg-amber-50'
+                                }`}
                               >
-                                <span className="w-7 h-7 rounded-lg bg-[#241f0b] border border-[#f5cc2e]/30 text-[#f5cc2e] flex items-center justify-center shrink-0">
-                                  <Trophy className="w-4 h-4" />
-                                </span>
-                                <span className="text-xs font-extrabold uppercase tracking-wider text-white group-hover:text-[#f5cc2e] transition-colors truncate">
-                                  {SPORT_LABELS[match.sport]}
-                                </span>
+                                - {mode}
                               </button>
+                            );
+                          })}
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <span className="text-xs font-bold text-gray-800">View by:</span>
+                          <select
+                            value={homeSortBy}
+                            onChange={(e) => setHomeSortBy(e.target.value as 'TIME' | 'COMPETITION')}
+                            className="px-2 py-1 rounded bg-[#9a5e00] text-white text-[11px] font-extrabold uppercase border border-[#7c4d00] focus:outline-none"
+                          >
+                            <option value="TIME">TIME</option>
+                            <option value="COMPETITION">COMPETITION</option>
+                          </select>
+                        </div>
+                      </div>
 
-                              <div className="flex items-center gap-1.5 shrink-0">
-                                {match.hasMO && (
+                      {/* Classic White Exchange Match Rows */}
+                      {list.length === 0 ? (
+                        <div className="bg-white p-5 text-center space-y-2.5 border-b border-gray-200">
+                          <div className="text-sm font-bold text-gray-900">
+                            No live sports markets currently listed.
+                          </div>
+                          <div className="text-xs text-gray-600 max-w-md mx-auto">
+                            {bootstrap.sportsFeedStatus && !bootstrap.sportsFeedStatus.configured
+                              ? 'Live Sports API feed is not active on this server yet.'
+                              : bootstrap.sportsFeedStatus?.lastError
+                                ? (() => {
+                                    const errLower = bootstrap.sportsFeedStatus.lastError.toLowerCase();
+                                    if (
+                                      errLower.includes('401') ||
+                                      errLower.includes('403') ||
+                                      errLower.includes('ip') ||
+                                      errLower.includes('whitelist') ||
+                                      errLower.includes('unauthorized') ||
+                                      errLower.includes('license')
+                                    ) {
+                                      return 'Live Sports API authorization failed. Please check your server IP whitelist / API license status with your provider.';
+                                    }
+                                    if (errLower.includes('timed out') || errLower.includes('unable to reach')) {
+                                      return 'Could not reach the live Sports API server right now. Tap Refresh Markets to try again.';
+                                    }
+                                    return 'Live sports feed could not sync right now. Tap Refresh Markets to try again.';
+                                  })()
+                                : 'Live odds and upcoming fixtures sync automatically every 30 seconds.'}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => void handleRefreshSports()}
+                            disabled={refreshingSports}
+                            className="px-4 py-1.5 rounded bg-[#9a5e00] hover:bg-[#7c4d00] text-white text-xs font-extrabold disabled:opacity-60 transition-colors"
+                          >
+                            {refreshingSports ? 'Refreshing Markets...' : 'Refresh Markets'}
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="divide-y divide-gray-300">
+                          {list.map((match) => {
+                            const isPinned = favoriteMatchIds.includes(match.id);
+                            const slotRunners: (OddsRunner | null)[] = [
+                              match.runners[0] || null,
+                              match.runners.length >= 3 ? match.runners[1] : null,
+                              match.runners.length >= 3 ? match.runners[2] : match.runners[1] || null,
+                            ];
+                            return (
+                              <div key={match.id} className="bg-white px-2 pt-2 pb-1.5 space-y-1">
+                                <div className="flex items-start justify-between gap-2">
                                   <button
                                     type="button"
                                     onClick={() => setSelectedMatchId(match.id)}
-                                    className="w-7 h-7 rounded-full bg-[#f5cc2e] text-[#14120a] text-[10px] font-extrabold flex items-center justify-center shadow-sm"
-                                    title="Open Match Odds Arena"
+                                    className="text-left min-w-0 flex-1"
                                   >
-                                    MO
-                                  </button>
-                                )}
-                                {match.hasBM && (
-                                  <button
-                                    type="button"
-                                    onClick={() => setSelectedMatchId(match.id)}
-                                    className="w-7 h-7 rounded-full bg-[#f5cc2e] text-[#14120a] text-[10px] font-extrabold flex items-center justify-center shadow-sm"
-                                    title="Open Bookmaker Market"
-                                  >
-                                    BM
-                                  </button>
-                                )}
-                                {match.hasFancy && (
-                                  <button
-                                    type="button"
-                                    onClick={() => setSelectedMatchId(match.id)}
-                                    className="w-7 h-7 rounded-full bg-[#f5cc2e] text-[#14120a] text-[10px] font-extrabold flex items-center justify-center shadow-sm"
-                                    title="Open Fancy / Session Market"
-                                  >
-                                    F
-                                  </button>
-                                )}
-                              </div>
-                            </div>
-
-                            {/* Middle Row: Gold League, White Title, Red LIVE Badge, Start Time */}
-                            <button
-                              type="button"
-                              onClick={() => setSelectedMatchId(match.id)}
-                              className="w-full text-left group space-y-1 block"
-                            >
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="text-xs font-bold text-[#f5cc2e] truncate">
-                                  {match.league}
-                                </span>
-                                {isVirt && (
-                                  <span className="text-[9px] font-bold uppercase tracking-wider text-amber-200/80 shrink-0">
-                                    Virtual
-                                  </span>
-                                )}
-                              </div>
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="text-sm sm:text-[15px] font-extrabold text-white leading-snug group-hover:text-[#f5cc2e] transition-colors truncate">
-                                  {match.title}
-                                </span>
-                                {match.isLive && (
-                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-600 text-white text-[10px] font-extrabold tracking-wider uppercase shrink-0">
-                                    <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
-                                    LIVE
-                                  </span>
-                                )}
-                              </div>
-                              <div className="text-[11px] text-[#e5dec2] tabular-nums truncate">
-                                {match.scoreText || match.startTime}
-                              </div>
-                            </button>
-
-                            {/* Bottom Row: 3-Slot Compact Pill Odds (6 Back/Lay boxes with Lock fallback) */}
-                            {match.betLocked ? (
-                              <div className="grid grid-cols-3 gap-2">
-                                {[0, 1, 2].map((slotIdx) => (
-                                  <div
-                                    key={slotIdx}
-                                    className="grid grid-cols-2 rounded-full overflow-hidden h-[38px] border border-black/20"
-                                  >
-                                    <div className="bg-[#6d6a58]/55 flex items-center justify-center text-white/60">
-                                      <Lock className="w-3.5 h-3.5" />
+                                    <div className="text-[13px] sm:text-sm font-extrabold text-gray-900 leading-tight truncate hover:text-[#9a5e00]">
+                                      {match.title}
                                     </div>
-                                    <div className="bg-[#7b6362]/55 flex items-center justify-center text-white/60 border-l border-black/15">
-                                      <Lock className="w-3.5 h-3.5" />
+                                    <div className="text-[11px] font-bold text-[#d93025] leading-tight mt-0.5 tabular-nums">
+                                      {match.startTime}
                                     </div>
+                                  </button>
+                                  <div className="flex items-center gap-2 shrink-0 pt-0.5 text-gray-800">
+                                    {match.isLive && (
+                                      <span className="w-3 h-3 rounded-full bg-[#84cc16] inline-block" title="Live In-Play" />
+                                    )}
+                                    {match.hasFancy && (
+                                      <span className="text-xs font-extrabold italic leading-none">f</span>
+                                    )}
+                                    {match.hasBM && (
+                                      <span className="text-[11px] font-extrabold leading-none">BM</span>
+                                    )}
+                                    {match.isLive && (
+                                      <span className="text-[11px] font-extrabold leading-none">T</span>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() => toggleFavoriteMatch(match.id)}
+                                      aria-label="Pin match"
+                                      className="p-0.5"
+                                    >
+                                      <Pin
+                                        className={`w-3.5 h-3.5 ${
+                                          isPinned ? 'text-[#9a5e00] fill-[#9a5e00]' : 'text-gray-600'
+                                        }`}
+                                      />
+                                    </button>
                                   </div>
-                                ))}
-                              </div>
-                            ) : (
-                              <div className="grid grid-cols-3 gap-2">
-                                {slotRunners.map((runner, slotIdx) => {
-                                  const canBack = Boolean(runner && runner.backPrice > 1);
-                                  const canLay = Boolean(runner && runner.layPrice > 1);
-                                  return (
-                                    <div
-                                      key={runner ? `${match.id}-${runner.name}-${slotIdx}` : `${match.id}-slot-${slotIdx}`}
-                                      className="grid grid-cols-2 rounded-full overflow-hidden h-[38px] border border-black/25 bg-[#2d2812]"
-                                    >
-                                      {canBack && runner ? (
-                                        <button
-                                          type="button"
-                                          onClick={() => handleSelectOdds(match, runner, 'BACK', 'MO')}
-                                          title={`Back ${runner.name}`}
-                                          className="bg-[#9ad4fc] hover:bg-[#72bbef] text-[#111827] flex flex-col items-center justify-center px-1 transition-colors"
-                                        >
-                                          <span className="text-[11px] font-extrabold font-mono tabular-nums leading-none">
-                                            {runner.backPrice}
-                                          </span>
-                                          {runner.backSize && (
-                                            <span className="text-[8.5px] font-semibold text-slate-800 tabular-nums leading-none mt-0.5 truncate max-w-full">
-                                              {runner.backSize}
-                                            </span>
-                                          )}
-                                        </button>
-                                      ) : (
-                                        <div
-                                          className="bg-[#6d6a58]/55 flex items-center justify-center text-white/60"
-                                          title="Suspended"
-                                        >
-                                          <Lock className="w-3.5 h-3.5" />
-                                        </div>
-                                      )}
-                                      {canLay && runner ? (
-                                        <button
-                                          type="button"
-                                          onClick={() => handleSelectOdds(match, runner, 'LAY', 'MO')}
-                                          title={`Lay ${runner.name}`}
-                                          className="bg-[#f8b3c7] hover:bg-[#f494b0] text-[#111827] flex flex-col items-center justify-center px-1 border-l border-black/15 transition-colors"
-                                        >
-                                          <span className="text-[11px] font-extrabold font-mono tabular-nums leading-none">
-                                            {runner.layPrice}
-                                          </span>
-                                          {runner.laySize && (
-                                            <span className="text-[8.5px] font-semibold text-slate-800 tabular-nums leading-none mt-0.5 truncate max-w-full">
-                                              {runner.laySize}
-                                            </span>
-                                          )}
-                                        </button>
-                                      ) : (
-                                        <div
-                                          className="bg-[#7b6362]/55 flex items-center justify-center text-white/60 border-l border-black/15"
-                                          title="Suspended"
-                                        >
-                                          <Lock className="w-3.5 h-3.5" />
-                                        </div>
-                                      )}
-                                    </div>
-                                  );
-                                })}
-                              </div>
-                            )}
+                                </div>
 
-                            {!isCarousel && (
-                              <div className="flex items-center justify-end gap-3 pt-0.5">
-                                <button
-                                  type="button"
-                                  onClick={() => setExpandedMatchId(isExpanded ? null : match.id)}
-                                  className="text-[11px] font-bold text-[#e5dec2] hover:text-[#f5cc2e]"
-                                >
-                                  {isExpanded ? 'Hide Quick Odds' : 'Quick Odds'}
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setSelectedMatchId(match.id)}
-                                  className="text-[11px] font-bold text-[#f5cc2e] hover:underline"
-                                >
-                                  All Markets →
-                                </button>
-                              </div>
-                            )}
+                                <div className="grid grid-cols-3 text-center text-[11px] font-extrabold text-gray-800">
+                                  <span>1</span>
+                                  <span>X</span>
+                                  <span>2</span>
+                                </div>
 
-                            {isExpanded && (
-                              <div className="pt-2 border-t border-white/10 space-y-2">
-                                <div className="space-y-1.5">
-                                  {match.runners.map((runner) => (
-                                    <div
-                                      key={runner.name}
-                                      className="flex items-center justify-between text-xs bg-[#26210c] px-3 py-2 rounded-lg"
-                                    >
-                                      <span className="font-semibold text-white">{runner.name}</span>
-                                      <div className="flex items-center gap-1.5 tabular-nums font-mono">
-                                        {runner.backPrice > 1 ? (
+                                <div className="grid grid-cols-6 gap-[2px]">
+                                  {slotRunners.map((runner, idx) => {
+                                    const backOk = Boolean(!match.betLocked && runner && runner.backPrice > 1);
+                                    const layOk = Boolean(!match.betLocked && runner && runner.layPrice > 1);
+                                    return (
+                                      <React.Fragment key={`${match.id}-cb-${idx}`}>
+                                        {backOk && runner ? (
                                           <button
                                             type="button"
                                             onClick={() => handleSelectOdds(match, runner, 'BACK', 'MO')}
-                                            className="px-2.5 py-1 rounded bg-[#9ad4fc] text-[#111827] font-bold"
+                                            className="h-8 bg-[#8ac4eb] hover:bg-[#6db3e3] text-gray-900 text-xs font-extrabold font-mono tabular-nums flex items-center justify-center transition-colors"
                                           >
                                             {runner.backPrice}
                                           </button>
                                         ) : (
-                                          <span className="px-2.5 py-1 rounded bg-[#6d6a58]/55 text-white/60 inline-flex items-center">
-                                            <Lock className="w-3 h-3" />
-                                          </span>
+                                          <div className="h-8 bg-[#8ac4eb]/75 text-gray-700 text-xs font-bold flex items-center justify-center">
+                                            -
+                                          </div>
                                         )}
-                                        {runner.layPrice > 1 ? (
+                                        {layOk && runner ? (
                                           <button
                                             type="button"
                                             onClick={() => handleSelectOdds(match, runner, 'LAY', 'MO')}
-                                            className="px-2.5 py-1 rounded bg-[#f8b3c7] text-[#111827] font-bold"
+                                            className="h-8 bg-[#f6b1c0] hover:bg-[#f093a8] text-gray-900 text-xs font-extrabold font-mono tabular-nums flex items-center justify-center transition-colors"
                                           >
                                             {runner.layPrice}
                                           </button>
                                         ) : (
-                                          <span className="px-2.5 py-1 rounded bg-[#7b6362]/55 text-white/60 inline-flex items-center">
-                                            <Lock className="w-3 h-3" />
-                                          </span>
-                                        )}
-                                      </div>
-                                    </div>
-                                  ))}
-                                </div>
-
-                                {match.fancyLines && match.fancyLines.length > 0 && (
-                                  <div className="space-y-1.5 pt-1">
-                                    <div className="text-[11px] font-bold text-[#f5cc2e] uppercase">
-                                      Fancy / Session Market
-                                    </div>
-                                    {match.fancyLines.map((fl) => {
-                                      const noOdds = Math.max(1.05, Math.round((1 + fl.noPrice / 100) * 100) / 100);
-                                      const yesOdds = Math.max(1.05, Math.round((1 + fl.yesPrice / 100) * 100) / 100);
-                                      return (
-                                        <div
-                                          key={fl.id}
-                                          className="flex items-center justify-between text-xs bg-[#1e1a09] px-3 py-2 rounded-lg"
-                                        >
-                                          <span className="text-[#e5dec2]">{fl.title}</span>
-                                          <div className="flex items-center gap-1.5 font-mono tabular-nums">
-                                            <button
-                                              type="button"
-                                              onClick={() =>
-                                                handleSelectOdds(
-                                                  match,
-                                                  {
-                                                    name: `${fl.title} (NO ${fl.noRun})`,
-                                                    backPrice: noOdds,
-                                                    backSize: String(fl.noPrice),
-                                                    layPrice: noOdds,
-                                                    laySize: String(fl.noPrice),
-                                                  },
-                                                  'LAY',
-                                                  'FANCY',
-                                                  noOdds
-                                                )
-                                              }
-                                              className="px-2.5 py-1 rounded bg-[#faa9ba] text-[#111827] font-bold"
-                                            >
-                                              {fl.noRun} / {fl.noPrice}
-                                            </button>
-                                            <button
-                                              type="button"
-                                              onClick={() =>
-                                                handleSelectOdds(
-                                                  match,
-                                                  {
-                                                    name: `${fl.title} (YES ${fl.yesRun})`,
-                                                    backPrice: yesOdds,
-                                                    backSize: String(fl.yesPrice),
-                                                    layPrice: yesOdds,
-                                                    laySize: String(fl.yesPrice),
-                                                  },
-                                                  'BACK',
-                                                  'FANCY',
-                                                  yesOdds
-                                                )
-                                              }
-                                              className="px-2.5 py-1 rounded bg-[#72bbef] text-[#111827] font-bold"
-                                            >
-                                              {fl.yesRun} / {fl.yesPrice}
-                                            </button>
+                                          <div className="h-8 bg-[#f6b1c0]/75 text-gray-700 text-xs font-bold flex items-center justify-center">
+                                            -
                                           </div>
-                                        </div>
-                                      );
-                                    })}
-                                  </div>
-                                )}
+                                        )}
+                                      </React.Fragment>
+                                    );
+                                  })}
+                                </div>
                               </div>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                </section>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </section>
+                  );
+                })()
               )}
 
               {/* CASINO LOBBY (Clean Search + Provider Strip + Category Icon Boxes + Poster Grid) */}
@@ -4749,36 +4490,40 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                       </button>
                     </div>
                   )}
-                  {betnexConfigured && filteredMatches.length > 0 && (featuredHomeLoading || betnexGamesLoading) && popularHomeGames.length === 0 && (
-                    <section className="space-y-2.5">
-                      <div className="flex items-center justify-between">
-                        <div>
-                          <h2 className="font-display italic font-extrabold text-lg sm:text-xl tracking-wide text-white uppercase">
-                            Popular Live Games
-                          </h2>
-                          <div className="h-1 w-14 bg-[#f5cc2e] rounded-full mt-1" />
-                        </div>
-                      </div>
-                      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5">
-                        {Array.from({ length: 8 }).map((_, idx) => (
-                          <div
-                            key={`home-skel-${idx}`}
-                            className="rounded-xl bg-[#1e1a0d] border border-white/10 aspect-[4/3] animate-pulse"
-                          />
+                  {betnexConfigured && popularHomeGames.length > 0 && (
+                    <section className="space-y-1">
+                      <div className="grid grid-cols-4 gap-0.5 sm:gap-1">
+                        {popularHomeGames.slice(0, 8).map((game) => (
+                          <button
+                            key={`home-tile-${game.provider}-${game.id}`}
+                            type="button"
+                            disabled={betnexLaunching}
+                            onClick={() => void handleLaunchBetnexGame(game)}
+                            className="group relative aspect-square overflow-hidden bg-[#1e1a0d]"
+                            title={game.name}
+                          >
+                            {game.img ? (
+                              <img
+                                src={game.img}
+                                alt={game.name}
+                                loading="lazy"
+                                className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                              />
+                            ) : (
+                              <div className="w-full h-full flex items-center justify-center text-[#f5cc2e]/60">
+                                <Dice5 className="w-6 h-6" />
+                              </div>
+                            )}
+                          </button>
                         ))}
                       </div>
                     </section>
                   )}
 
-                  {betnexConfigured && filteredMatches.length > 0 && popularHomeGames.length > 0 && (
-                    <section className="space-y-3">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div>
-                          <h2 className="font-display italic font-extrabold text-lg sm:text-xl tracking-wide text-white uppercase">
-                            Popular Live Games
-                          </h2>
-                          <div className="h-1 w-16 bg-[#f5cc2e] rounded-full mt-1" />
-                        </div>
+                  {betnexConfigured && popularHomeGames.length > 8 && (
+                    <section className="space-y-1">
+                      <div className="bg-[#00685b] text-white px-2.5 py-1.5 flex items-center justify-between">
+                        <span className="text-sm font-extrabold uppercase tracking-wide">NEW LAUNCH</span>
                         <button
                           type="button"
                           onClick={() => {
@@ -4787,41 +4532,22 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                             setBetnexSearch('');
                             setActiveBottomTab('casino');
                           }}
-                          className="text-xs font-bold text-[#f5cc2e] hover:underline"
+                          className="text-[11px] font-bold text-[#f5cc2e] hover:underline"
                         >
-                          View All {featuredTotalGames > 0 ? `(${featuredTotalGames})` : ''} →
+                          View All →
                         </button>
                       </div>
-
-                      <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
-                        {['Teen Patti', 'Dragon Tiger', 'Andar Bahar', 'Aviator', 'Lucky 7', 'Roulette', 'Baccarat', 'Blackjack', 'Mines'].map((label) => (
+                      <div className="grid grid-cols-4 gap-0.5 sm:gap-1">
+                        {popularHomeGames.slice(8, 16).map((game) => (
                           <button
-                            key={`quick-${label}`}
-                            type="button"
-                            onClick={() => {
-                              setBetnexSelectedProvider('ALL');
-                              setBetnexSelectedCategory('ALL');
-                              setBetnexSearch(label);
-                              setBetnexVisibleCount(36);
-                              setActiveBottomTab('casino');
-                            }}
-                            className="px-3 py-1 rounded-full bg-[#241f0c] hover:bg-[#f5cc2e] text-[#f5cc2e] hover:text-[#14120a] border border-[#f5cc2e]/40 text-[11px] font-bold whitespace-nowrap transition-colors shrink-0"
-                          >
-                            {label}
-                          </button>
-                        ))}
-                      </div>
-
-                      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5">
-                        {popularHomeGames.map((game) => (
-                          <button
-                            key={`home-pop-${game.provider}-${game.id}`}
+                            key={`home-new-${game.provider}-${game.id}`}
                             type="button"
                             disabled={betnexLaunching}
                             onClick={() => void handleLaunchBetnexGame(game)}
-                            className="group rounded-xl overflow-hidden bg-[#1e1a0d] border border-white/15 hover:border-[#f5cc2e] text-left transition-all flex flex-col"
+                            className="group flex flex-col overflow-hidden bg-[#1e1a0d]"
+                            title={game.name}
                           >
-                            <div className="relative aspect-[4/3] w-full bg-[#100e07] overflow-hidden">
+                            <div className="relative aspect-square w-full overflow-hidden">
                               {game.img ? (
                                 <img
                                   src={game.img}
@@ -4830,92 +4556,18 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                   className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                                 />
                               ) : (
-                                <div className="w-full h-full flex items-center justify-center text-[#f5cc2e]/40">
-                                  <Dice5 className="w-8 h-8" />
+                                <div className="w-full h-full flex items-center justify-center text-[#f5cc2e]/60">
+                                  <Dice5 className="w-6 h-6" />
                                 </div>
                               )}
-                              <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-black/75 text-[9px] font-bold text-[#f5cc2e] uppercase">
-                                {game.providerName || game.provider}
-                              </span>
-                              <span className="absolute bottom-1.5 right-1.5 px-2.5 py-0.5 rounded bg-[#f5cc2e] text-[#14120a] text-[10px] font-extrabold opacity-95 group-hover:opacity-100">
-                                PLAY NOW
-                              </span>
                             </div>
-                            <div className="p-2 space-y-0.5">
-                              <div className="text-xs font-bold text-white truncate">{game.name}</div>
-                              <div className="text-[10px] text-[#c7bfa2] uppercase truncate">
-                                {game.category || game.type}
-                              </div>
+                            <div className="bg-[#4b451f] text-white text-[9.5px] font-bold uppercase text-center px-1 py-1 truncate w-full">
+                              {game.name}
                             </div>
                           </button>
                         ))}
                       </div>
                     </section>
-                  )}
-
-                  {betnexConfigured && groupedBetnexCategories.length > 0 && (
-                    <div className="space-y-4">
-                      {groupedBetnexCategories.slice(0, 3).map((group) => (
-                        <section key={`home-${group.key}`} className="space-y-2.5">
-                          <div className="flex items-center justify-between">
-                            <div>
-                              <h2 className="font-display italic font-extrabold text-lg sm:text-xl tracking-wide text-white uppercase">
-                                {group.label}
-                              </h2>
-                              <div className="h-1 w-14 bg-[#f5cc2e] rounded-full mt-1" />
-                            </div>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setBetnexSelectedCategory(group.key);
-                                setActiveBottomTab('casino');
-                              }}
-                              className="text-xs font-bold text-[#f5cc2e] hover:underline"
-                            >
-                              View All →
-                            </button>
-                          </div>
-                          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                            {group.games.slice(0, 4).map((game) => (
-                              <button
-                                key={`home-${group.key}-${game.provider}-${game.id}`}
-                                type="button"
-                                disabled={betnexLaunching}
-                                onClick={() => void handleLaunchBetnexGame(game)}
-                                className="group rounded-xl overflow-hidden bg-[#1e1a0d] border border-white/15 hover:border-[#f5cc2e] text-left transition-all flex flex-col"
-                              >
-                                <div className="relative aspect-[4/3] w-full bg-[#100e07] overflow-hidden">
-                                  {game.img ? (
-                                    <img
-                                      src={game.img}
-                                      alt={game.name}
-                                      loading="lazy"
-                                      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                                    />
-                                  ) : (
-                                    <div className="w-full h-full flex items-center justify-center text-[#f5cc2e]/40">
-                                      <Dice5 className="w-8 h-8" />
-                                    </div>
-                                  )}
-                                  <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-black/75 text-[9px] font-bold text-[#f5cc2e] uppercase">
-                                    {game.providerName || game.provider}
-                                  </span>
-                                  <span className="absolute bottom-1.5 right-1.5 px-2.5 py-0.5 rounded bg-[#f5cc2e] text-[#14120a] text-[10px] font-extrabold opacity-95 group-hover:opacity-100">
-                                    PLAY NOW
-                                  </span>
-                                </div>
-                                <div className="p-2 space-y-0.5">
-                                  <div className="text-xs font-bold text-white truncate">{game.name}</div>
-                                  <div className="text-[10px] text-[#c7bfa2] uppercase truncate">
-                                    {game.category || game.type}
-                                  </div>
-                                </div>
-                              </button>
-                            ))}
-                          </div>
-                        </section>
-                      ))}
-                    </div>
                   )}
 
                   {/* Support WhatsApp Banner + 100% Safe SSL Footer (Matching image_6489ec29.png) */}
@@ -4955,280 +4607,13 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
             </>
           )}
         </main>
-
-        {/* Desktop Right Column: Bet Slip + Open Bets + 1-Click Mode + Player Wallet */}
-        <aside className="hidden lg:block lg:col-span-4 xl:col-span-3 sticky top-20 space-y-4">
-          <div className="rounded-xl bg-[#252110] border border-[#f5cc2e]/25 overflow-hidden">
-            {/* Tabs: Bet Slip | Open Bets */}
-            <div className="bg-[#14120a] border-b border-[#f5cc2e]/20 grid grid-cols-2 text-xs font-bold">
-              <button
-                type="button"
-                onClick={() => setSidebarTab('betslip')}
-                className={`py-3 text-center transition-colors ${
-                  sidebarTab === 'betslip'
-                    ? 'bg-[#252110] text-[#f5cc2e] border-b-2 border-[#f5cc2e]'
-                    : 'text-[#c7bfa2] hover:text-white'
-                }`}
-              >
-                Bet Slip
-              </button>
-              <button
-                type="button"
-                onClick={() => setSidebarTab('openbets')}
-                className={`py-3 text-center transition-colors tabular-nums ${
-                  sidebarTab === 'openbets'
-                    ? 'bg-[#252110] text-[#f5cc2e] border-b-2 border-[#f5cc2e]'
-                    : 'text-[#c7bfa2] hover:text-white'
-                }`}
-              >
-                Open Bets ({openMatchedBets.length})
-              </button>
-            </div>
-
-            {/* One-Click Bet Strip */}
-            <div className="px-3.5 py-2 bg-[#1a170c] border-b border-white/10 flex items-center justify-between gap-2 text-[11px]">
-              <label className="inline-flex items-center gap-1.5 font-semibold text-[#e5dec2] cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={oneClickEnabled}
-                  onChange={(e) => setOneClickEnabled(e.target.checked)}
-                  className="rounded border-white/30 accent-[#f5cc2e]"
-                />
-                <span>1-Click Bet</span>
-              </label>
-              {oneClickEnabled && (
-                <select
-                  value={oneClickStake}
-                  onChange={(e) => setOneClickStake(Number(e.target.value))}
-                  className="px-2 py-0.5 rounded bg-[#252110] border border-[#f5cc2e]/40 text-[#f5cc2e] font-mono font-bold"
-                >
-                  {effectiveButtonValues.map((v) => (
-                    <option key={v} value={v}>
-                      {v >= 1000 ? `${v / 1000}K` : v}
-                    </option>
-                  ))}
-                </select>
-              )}
-            </div>
-
-            {sidebarTab === 'openbets' ? (
-              <div className="p-3.5 space-y-2.5 max-h-[420px] overflow-y-auto">
-                {openMatchedBets.length === 0 ? (
-                  <p className="text-xs text-[#c7bfa2] text-center py-4">
-                    No active matched bets right now.
-                  </p>
-                ) : (
-                  openMatchedBets.map((b) => {
-                    const canCashout = b.marketType === 'MO' || b.marketType === 'BM';
-                    const estPnl = canCashout ? estimateCashoutPnl(b) : 0;
-                    return (
-                      <div
-                        key={b.id}
-                        className="p-2.5 rounded-lg bg-[#18150b] border border-white/10 space-y-1.5 text-xs"
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="font-bold text-white truncate">{b.runnerName}</span>
-                          <span
-                            className={`font-extrabold shrink-0 ${
-                              b.side === 'BACK' ? 'text-sky-300' : 'text-rose-300'
-                            }`}
-                          >
-                            {b.side} @ {b.odds}
-                          </span>
-                        </div>
-                        <div className="text-[11px] text-[#b9b092] truncate">{b.matchTitle}</div>
-                        <div className="flex items-center justify-between gap-2 pt-1 tabular-nums">
-                          <span className="font-mono text-[11px] text-[#e5dec2]">
-                            Stake: {b.stake.toLocaleString()}
-                          </span>
-                          {canCashout && (
-                            <button
-                              type="button"
-                              disabled={cashoutBusyId === b.id}
-                              onClick={() => handleCashOutBet(b.id)}
-                              className="px-2 py-1 rounded bg-[#f5cc2e] hover:bg-[#ffd94a] text-[#14120a] font-bold text-[10px]"
-                            >
-                              {cashoutBusyId === b.id
-                                ? '...'
-                                : `Cash Out (${estPnl >= 0 ? `+${estPnl}` : estPnl})`}
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })
-                )}
-              </div>
-            ) : betSlip ? (
-              <div className="p-4 space-y-3">
-                <div
-                  className={`p-3 rounded-lg border ${
-                    betSlip.side === 'BACK'
-                      ? 'bg-[#72bbef]/15 border-[#72bbef]/50'
-                      : 'bg-[#faa9ba]/15 border-[#faa9ba]/50'
-                  }`}
-                >
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-bold text-white">{betSlip.runner.name}</span>
-                    <button
-                      type="button"
-                      onClick={() => setBetSlip(null)}
-                      className="text-[11px] text-[#c7bfa2] hover:text-white"
-                    >
-                      Clear
-                    </button>
-                  </div>
-                  <div className="flex items-center justify-between text-[11px] text-[#d6cfb4] mt-1">
-                    <span className="truncate">{betSlip.match.title}</span>
-                    <span
-                      className={`font-extrabold shrink-0 ml-2 ${
-                        betSlip.side === 'BACK' ? 'text-sky-300' : 'text-rose-300'
-                      }`}
-                    >
-                      {betSlip.marketType} · {betSlip.side}
-                    </span>
-                  </div>
-                </div>
-
-                {/* Odds Stepper & Stake */}
-                <div className="grid grid-cols-2 gap-2.5">
-                  <div>
-                    <label className="block text-[11px] text-[#d6cfb4] mb-1">Odds</label>
-                    <div className="flex items-center rounded-lg bg-[#14120a] border border-white/15 overflow-hidden">
-                      <button
-                        type="button"
-                        disabled={betSlip.marketType === 'FANCY'}
-                        onClick={() =>
-                          setBetSlip((prev) =>
-                            prev
-                              ? { ...prev, odds: Math.max(1.02, Math.round((prev.odds - 0.01) * 100) / 100) }
-                              : null
-                          )
-                        }
-                        className="px-2 py-2 text-xs font-bold text-[#f5cc2e] hover:bg-white/10 disabled:opacity-40"
-                      >
-                        -
-                      </button>
-                      <input
-                        type="number"
-                        step={0.01}
-                        min={1.02}
-                        readOnly={betSlip.marketType === 'FANCY'}
-                        value={betSlip.odds}
-                        onChange={(e) => {
-                          const v = Number(e.target.value);
-                          if (Number.isFinite(v) && v >= 1.02) {
-                            setBetSlip((prev) => (prev ? { ...prev, odds: Math.round(v * 100) / 100 } : null));
-                          }
-                        }}
-                        className="w-full text-center bg-transparent text-white font-mono text-xs font-bold tabular-nums focus:outline-none"
-                      />
-                      <button
-                        type="button"
-                        disabled={betSlip.marketType === 'FANCY'}
-                        onClick={() =>
-                          setBetSlip((prev) =>
-                            prev ? { ...prev, odds: Math.round((prev.odds + 0.01) * 100) / 100 } : null
-                          )
-                        }
-                        className="px-2 py-2 text-xs font-bold text-[#f5cc2e] hover:bg-white/10 disabled:opacity-40"
-                      >
-                        +
-                      </button>
-                    </div>
-                  </div>
-                  <div>
-                    <label className="block text-[11px] text-[#d6cfb4] mb-1">Stake</label>
-                    <input
-                      type="number"
-                      min={100}
-                      step={100}
-                      value={stake}
-                      onChange={(e) => setStake(Math.max(0, Number(e.target.value)))}
-                      className="w-full px-3 py-2 rounded-lg bg-[#14120a] border border-white/15 text-white font-mono text-xs font-bold tabular-nums focus:border-[#f5cc2e] focus:outline-none"
-                    />
-                  </div>
-                </div>
-
-                {/* Quick Stake Setters */}
-                <div className="grid grid-cols-4 gap-1.5">
-                  {effectiveButtonValues.map((amt) => (
-                    <button
-                      key={amt}
-                      type="button"
-                      onClick={() => setStake(amt)}
-                      className={`py-1.5 rounded text-[11px] font-mono font-bold transition-colors ${
-                        stake === amt
-                          ? 'bg-[#f5cc2e] text-[#14120a]'
-                          : 'bg-[#362f14] hover:bg-[#f5cc2e] hover:text-[#14120a]'
-                      }`}
-                    >
-                      {amt >= 1000 ? `${amt / 1000}K` : amt}
-                    </button>
-                  ))}
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setStake(
-                        clientAccount
-                          ? Math.max(100, Math.floor(clientAccount.chips / (betSlip.side === 'LAY' ? Math.max(0.1, betSlip.odds - 1) : 1)))
-                          : 5000
-                      )
-                    }
-                    className="py-1.5 rounded bg-emerald-600/80 hover:bg-emerald-500 text-white text-[11px] font-bold"
-                  >
-                    MAX
-                  </button>
-                </div>
-
-                <div className="grid grid-cols-2 gap-2 text-xs pt-2 border-t border-white/10 tabular-nums">
-                  <div>
-                    <span className="text-[#b9b092]">Profit:</span>
-                    <div className="font-mono font-bold text-emerald-400">+{potentialProfit.toLocaleString()}</div>
-                  </div>
-                  <div className="text-right">
-                    <span className="text-[#b9b092]">Liability / Exp:</span>
-                    <div className="font-mono font-bold text-rose-400">-{liability.toLocaleString()}</div>
-                  </div>
-                </div>
-
-                {betFeedback && (
-                  <div
-                    className={`p-2.5 rounded-lg text-xs font-medium ${
-                      betFeedback.type === 'ok'
-                        ? 'bg-emerald-500/20 text-emerald-200 border border-emerald-500/30'
-                        : 'bg-rose-500/20 text-rose-200 border border-rose-500/30'
-                    }`}
-                  >
-                    {betFeedback.text}
-                  </div>
-                )}
-
-                <button
-                  type="button"
-                  disabled={betSubmitting}
-                  onClick={handlePlaceBet}
-                  className="w-full py-2.5 rounded-lg bg-[#f5cc2e] text-[#14120a] font-bold text-sm hover:bg-[#ffd94a] disabled:opacity-60 transition-colors"
-                >
-                  {betSubmitting ? 'Placing Bet...' : clientAccount ? 'Place Bet' : 'Login to Place Bet'}
-                </button>
-              </div>
-            ) : (
-              <div className="p-5 text-center space-y-2">
-                <p className="text-xs text-[#c7bfa2]">
-                  Click any blue Back or pink Lay odds button on a match to load your Bet Slip.
-                </p>
-              </div>
-            )}
-          </div>
-        </aside>
       </div>
       </>
       )}
 
-      {/* Mobile & Tablet Bet Slip Floating Drawer */}
+      {/* On-Demand Floating Bet Slip Drawer (Desktop, Tablet & Mobile — only visible when odds clicked) */}
       {betSlip && (
-        <div className="lg:hidden fixed inset-x-0 bottom-14 z-40 bg-[#252110] border-t-2 border-[#f5cc2e] p-3.5 md:px-6 shadow-2xl">
+        <div className="fixed inset-x-0 bottom-14 lg:bottom-4 lg:inset-x-auto lg:right-5 lg:w-[400px] lg:rounded-xl z-40 bg-[#252110] border-t-2 lg:border-2 border-[#f5cc2e] p-3.5 md:px-5 shadow-2xl">
           <div className="max-w-2xl mx-auto space-y-2.5">
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs md:text-sm font-bold text-white truncate">
@@ -5270,6 +4655,10 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
               >
                 MAX
               </button>
+            </div>
+            <div className="flex items-center justify-between text-[11px] font-mono tabular-nums px-0.5">
+              <span className="text-emerald-400 font-bold">Profit: +{potentialProfit.toLocaleString()}</span>
+              <span className="text-rose-400 font-bold">Liability: -{liability.toLocaleString()}</span>
             </div>
             <div className="flex items-center gap-2">
               <input
