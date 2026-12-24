@@ -19,6 +19,7 @@ import {
   Eye,
   EyeOff,
   FileText,
+  Gamepad2,
   Gift,
   HandCoins,
   History,
@@ -32,6 +33,7 @@ import {
   LogOut,
   Menu,
   MessageCircle,
+  Monitor,
   Phone,
   PiggyBank,
   Pin,
@@ -429,15 +431,19 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
   }, []);
 
   useEffect(() => {
-    if (!betnexConfigured || activeBottomTab !== 'casino') return;
-    if (betnexSelectedProvider === 'RECENT' || betnexSelectedProvider === 'DIAMOND_LIVE') {
+    if (!betnexConfigured) return;
+    if (activeBottomTab !== 'casino' && !(activeBottomTab === 'home' && betnexGames.length === 0)) {
+      return;
+    }
+    if (activeBottomTab === 'casino' && (betnexSelectedProvider === 'RECENT' || betnexSelectedProvider === 'DIAMOND_LIVE')) {
       setBetnexGamesLoading(false);
       return;
     }
     let active = true;
     setBetnexGamesLoading(true);
     setBetnexLaunchError('');
-    fetch(`/api/client/betnex/games?provider=${encodeURIComponent(betnexSelectedProvider || 'ALL')}`)
+    const targetProv = activeBottomTab === 'casino' ? (betnexSelectedProvider || 'ALL') : 'ALL';
+    fetch(`/api/client/betnex/games?provider=${encodeURIComponent(targetProv)}`)
       .then((r) => (r.ok ? r.json() : null))
       .then(
         (
@@ -567,6 +573,49 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
     }
     return picked;
   }, [featuredHomeGames, betnexGames]);
+
+  const homeCasinoShowcase = useMemo(() => {
+    const source = betnexGames.length > 0 ? betnexGames : featuredHomeGames;
+    if (source.length === 0) return [];
+    const scoreGame = (g: BetnexCatalogGame): number => {
+      const n = (g.name || '').toLowerCase();
+      const p = (g.providerName || g.provider || '').toLowerCase();
+      const c = (g.category || g.type || '').toLowerCase();
+      let s = 0;
+      if (p.includes('mac88') || p.includes('mac 88') || n.includes('mac88')) s += 100;
+      if (n.includes('teen patti') || n.includes('teenpatti') || n.includes('3 patti')) s += 80;
+      if (n.includes('dragon tiger') || n.includes('dragontiger') || n.includes('dtl')) s += 78;
+      if (n.includes('andar bahar') || n.includes('andarbahar')) s += 70;
+      if (n.includes('lucky 7') || n.includes('lucky7') || n.includes('7up')) s += 65;
+      if (n.includes('aviator') || n.includes('jetx') || n.includes('mines')) s += 60;
+      if (n.includes('roulette') || n.includes('baccarat') || n.includes('blackjack')) s += 55;
+      if (c.includes('live') || c.includes('table') || c.includes('card')) s += 20;
+      return s;
+    };
+    const seen = new Set<string>();
+    const deduped: BetnexCatalogGame[] = [];
+    for (const g of source) {
+      const key = `${g.provider}-${g.id}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      deduped.push(g);
+    }
+    return deduped.sort((a, b) => scoreGame(b) - scoreGame(a));
+  }, [betnexGames, featuredHomeGames]);
+
+  const isVirtualMatch = (m: MatchMarket): boolean => {
+    const hay = `${m.title} ${m.league}`.toLowerCase();
+    return (
+      hay.includes('virtual') ||
+      hay.includes(' srl') ||
+      hay.includes('simulated') ||
+      hay.includes('e-cricket') ||
+      hay.includes('efootball') ||
+      hay.includes('cyber') ||
+      /\bt10\s+vs\.?\s+/.test(hay) ||
+      /\bso\s+v\b/.test(hay)
+    );
+  };
 
   const getBetnexCategoryIcon = (catKey: string): React.ComponentType<{ className?: string }> => {
     const k = catKey.toLowerCase();
@@ -3096,7 +3145,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                     </div>
 
                     {/* Dark Teal Secondary Sport Icon Bar */}
-                    <div className="bg-[#00685b] text-white flex items-center overflow-x-auto">
+                    <div className="bg-[#00685b] text-white flex items-center overflow-x-auto [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden">
                       {enabledSports
                         .filter((s) => s.sport !== 'casino')
                         .map((s, idx) => (
@@ -3109,6 +3158,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                 setSelectedMatchId(null);
                                 return;
                               }
+                              setHomeFilterMode('ALL');
                               setSportsbookFavOnly(false);
                               setSelectedSport(s.sport);
                               setActiveBottomTab('sportsbook');
@@ -3132,6 +3182,22 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                             </span>
                           </button>
                         ))}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setHomeFilterMode('VIRTUAL');
+                          setSportsbookFavOnly(false);
+                          setSelectedSport('all');
+                          setActiveBottomTab('sportsbook');
+                          setSelectedMatchId(null);
+                        }}
+                        className="min-w-[74px] px-2.5 py-2 flex flex-col items-center justify-center gap-1 shrink-0 transition-colors border-r border-white/10 hover:bg-[#058272]"
+                      >
+                        <Gamepad2 className="w-5 h-5" />
+                        <span className="text-[10px] font-extrabold uppercase whitespace-nowrap leading-none">
+                          VIRTUAL
+                        </span>
+                      </button>
                     </div>
                   </div>
                 </>
@@ -3569,359 +3635,16 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                     </div>
                   )}
                 </section>
-              ) : activeBottomTab !== 'casino' && (activeBottomTab === 'sportsbook' || activeBottomTab === 'inplay' || selectedSport !== 'all') ? (
-                (() => {
-                  const sportCounts: Record<string, number> = {};
-                  let liveTotal = 0;
-                  for (const m of bootstrap.matches) {
-                    sportCounts[m.sport] = (sportCounts[m.sport] || 0) + 1;
-                    if (m.isLive) liveTotal += 1;
-                  }
-                  const sportsbookTabs = enabledSports.filter((s) => s.sport !== 'casino' && s.sport !== 'fantasy');
-                  const displayedMatches = sportsbookFavOnly
-                    ? bootstrap.matches.filter((m) => favoriteMatchIds.includes(m.id))
-                    : filteredMatches;
-                  const liveEvents = displayedMatches.filter((m) => m.isLive);
-                  const upcomingEvents = displayedMatches.filter((m) => !m.isLive);
-                  const renderSportGlyph = (sportKey: string, className = 'w-5 h-5') => {
-                    if (sportKey === 'cricket') {
-                      return (
-                        <svg viewBox="0 0 24 24" className={className} fill="currentColor" aria-hidden="true">
-                          <path d="M18.9 2.3a1.5 1.5 0 0 1 2.1 0l.7.7a1.5 1.5 0 0 1 0 2.1l-8.9 8.9-2.8-2.8 8.9-8.9ZM8.6 12.6l2.8 2.8-3.6 3.6c-.4.4-1 .4-1.4 0l-1.4-1.4a1 1 0 0 1 0-1.4l3.6-3.6ZM4 20a2 2 0 1 0 4 0 2 2 0 0 0-4 0Z" />
-                        </svg>
-                      );
-                    }
-                    if (sportKey === 'football') {
-                      return (
-                        <svg viewBox="0 0 24 24" className={className} fill="none" stroke="currentColor" strokeWidth="1.9" aria-hidden="true">
-                          <circle cx="12" cy="12" r="9.5" />
-                          <polygon points="12,7.2 15.8,10 14.3,14.5 9.7,14.5 8.2,10" fill="currentColor" stroke="none" />
-                        </svg>
-                      );
-                    }
-                    if (sportKey === 'tennis') {
-                      return (
-                        <svg viewBox="0 0 24 24" className={className} fill="none" stroke="currentColor" strokeWidth="1.9" aria-hidden="true">
-                          <circle cx="12" cy="12" r="9.5" />
-                          <path d="M4.8 6.8a9 9 0 0 1 0 10.4" />
-                          <path d="M19.2 6.8a9 9 0 0 0 0 10.4" />
-                        </svg>
-                      );
-                    }
-                    return <Trophy className={className} />;
-                  };
-                  const renderEventCard = (match: MatchMarket) => {
-                    const parts = match.title.split(/\s+(?:vs?\.?)\s+/i);
-                    const teamA = parts[0]?.trim() || match.title;
-                    const teamB = parts.slice(1).join(' vs ').trim();
-                    const isFav = favoriteMatchIds.includes(match.id);
-                    const slotRunners: (OddsRunner | null)[] = [
-                      match.runners[0] || null,
-                      match.runners.length >= 3 ? match.runners[1] : null,
-                      match.runners.length >= 3 ? match.runners[2] : match.runners[1] || null,
-                    ];
-                    return (
-                      <div
-                        key={match.id}
-                        className="rounded-md bg-[#15253a] border border-[#223650] p-3 space-y-2"
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-2 min-w-0">
-                            <span className="text-[13px] font-extrabold text-white tabular-nums truncate">
-                              {match.startTime}
-                            </span>
-                            {match.isLive && (
-                              <Radio className="w-4 h-4 text-rose-500 shrink-0" />
-                            )}
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => toggleFavoriteMatch(match.id)}
-                            aria-label="Favorite match"
-                            className="p-0.5 shrink-0"
-                          >
-                            <Star
-                              className={`w-4 h-4 ${
-                                isFav ? 'text-[#f5cc2e] fill-[#f5cc2e]' : 'text-[#4f647e]'
-                              }`}
-                            />
-                          </button>
-                        </div>
-
-                        <div className="text-xs text-[#9fb1c7] truncate">{match.league}</div>
-
-                        <button
-                          type="button"
-                          onClick={() => setSelectedMatchId(match.id)}
-                          className="w-full flex items-center justify-between gap-2 py-1 text-left group"
-                        >
-                          <div className="flex items-center gap-1.5 min-w-0 flex-1">
-                            <span className="text-emerald-400 shrink-0">
-                              {renderSportGlyph(match.sport, 'w-3.5 h-3.5')}
-                            </span>
-                            <span className="text-sm font-semibold text-white group-hover:text-[#00b5d8] transition-colors truncate">
-                              {teamA}
-                            </span>
-                          </div>
-                          <span className="w-7 h-7 rounded-full bg-[#0b1626] border border-[#273d5a] text-[10px] font-bold text-[#c5d3e3] flex items-center justify-center shrink-0">
-                            Vs
-                          </span>
-                          <div className="flex items-center justify-end gap-1.5 min-w-0 flex-1">
-                            <span className="text-sm font-semibold text-white group-hover:text-[#00b5d8] transition-colors truncate text-right">
-                              {teamB || '—'}
-                            </span>
-                            <span className="text-[#c87f7f] shrink-0">
-                              {renderSportGlyph(match.sport, 'w-3.5 h-3.5')}
-                            </span>
-                          </div>
-                        </button>
-
-                        <div className="flex items-end gap-2 pt-0.5">
-                          <div className="w-[78px] sm:w-[92px] shrink-0 space-y-1">
-                            <div className="text-[11px] font-medium text-[#c2d0df] text-center">Score</div>
-                            <button
-                              type="button"
-                              onClick={() => setSelectedMatchId(match.id)}
-                              className="w-full h-9 rounded bg-[#08111e] border border-[#1d2e45] px-1 flex items-center justify-center text-[11px] font-extrabold text-white tabular-nums truncate"
-                            >
-                              {match.scoreText || '-'}
-                            </button>
-                          </div>
-
-                          <div className="flex-1 min-w-0 space-y-1">
-                            <div className="text-[11px] font-medium text-[#c2d0df] text-center">1x2</div>
-                            <div className="grid grid-cols-3 gap-1.5">
-                              {slotRunners.map((runner, idx) => {
-                                const open = Boolean(!match.betLocked && runner && runner.backPrice > 1);
-                                if (!open || !runner) {
-                                  return (
-                                    <div
-                                      key={`${match.id}-1x2-lock-${idx}`}
-                                      className="h-9 rounded bg-[#7a8899] flex items-center justify-center text-[#1e2a38]"
-                                      title="Suspended"
-                                    >
-                                      <Lock className="w-3.5 h-3.5" />
-                                    </div>
-                                  );
-                                }
-                                return (
-                                  <button
-                                    key={`${match.id}-1x2-${runner.name}-${idx}`}
-                                    type="button"
-                                    onClick={() => handleSelectOdds(match, runner, 'BACK', 'MO')}
-                                    className="h-9 rounded bg-[#cad5df] hover:bg-[#e1e8ef] text-[#102030] text-xs font-extrabold font-mono tabular-nums flex items-center justify-center transition-colors"
-                                  >
-                                    {runner.backPrice.toFixed(2)}
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  };
-                  return (
-                    <section className="rounded-xl bg-[#0c1829] border border-[#1d314d] p-2.5 sm:p-3.5 space-y-3">
-                      {/* Top Square Sport Icon Tile Strip */}
-                      <div className="flex items-center gap-2 overflow-x-auto pb-1">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSportsbookFavOnly((v) => !v);
-                            setSelectedMatchId(null);
-                          }}
-                          className={`relative w-[64px] h-[64px] rounded-lg flex items-center justify-center shrink-0 transition-colors ${
-                            sportsbookFavOnly
-                              ? 'bg-[#00b5d8] text-white'
-                              : 'bg-[#1f2d3f] text-[#7c8ea3] hover:bg-[#27384e]'
-                          }`}
-                          title="Favorites"
-                        >
-                          <Star className={`w-6 h-6 ${sportsbookFavOnly ? 'fill-white' : 'fill-current'}`} />
-                          {favoriteMatchIds.length > 0 && (
-                            <span className="absolute top-1 right-1 px-1.5 py-[1px] rounded-full text-[10px] font-extrabold leading-tight bg-[#00b5d8] text-[#082030]">
-                              {favoriteMatchIds.length}
-                            </span>
-                          )}
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSportsbookFavOnly(false);
-                            setSelectedSport('inplay');
-                            setActiveBottomTab('inplay');
-                            setSelectedMatchId(null);
-                          }}
-                          className={`relative w-[64px] h-[64px] rounded-lg flex items-center justify-center shrink-0 transition-colors ${
-                            !sportsbookFavOnly && (activeBottomTab === 'inplay' || selectedSport === 'inplay')
-                              ? 'bg-[#00b5d8] text-white'
-                              : 'bg-[#1f2d3f] text-rose-500 hover:bg-[#27384e]'
-                          }`}
-                          title="Live In-Play"
-                        >
-                          <Radio className="w-6 h-6" />
-                          {liveTotal > 0 && (
-                            <span
-                              className={`absolute top-1 right-1 px-1.5 py-[1px] rounded-full text-[10px] font-extrabold leading-tight ${
-                                !sportsbookFavOnly && (activeBottomTab === 'inplay' || selectedSport === 'inplay')
-                                  ? 'bg-[#008fae] text-white'
-                                  : 'bg-[#00b5d8] text-[#082030]'
-                              }`}
-                            >
-                              {liveTotal}
-                            </span>
-                          )}
-                        </button>
-
-                        {sportsbookTabs.map((s) => {
-                          const isActive =
-                            !sportsbookFavOnly &&
-                            activeBottomTab !== 'inplay' &&
-                            selectedSport === s.sport;
-                          const count = sportCounts[s.sport] || 0;
-                          const shortLabel = s.sport === 'football' ? 'Soccer' : s.label;
-                          return (
-                            <button
-                              key={`sb-tile-${s.sport}`}
-                              type="button"
-                              onClick={() => {
-                                setSportsbookFavOnly(false);
-                                setSelectedSport(s.sport);
-                                setActiveBottomTab('sportsbook');
-                                setSelectedMatchId(null);
-                              }}
-                              className={`relative min-w-[74px] h-[64px] px-2 rounded-lg flex flex-col items-center justify-center gap-1 shrink-0 transition-colors ${
-                                isActive
-                                  ? 'bg-[#00b5d8] text-white'
-                                  : 'bg-[#1f2d3f] text-[#8fa2b7] hover:bg-[#27384e]'
-                              }`}
-                            >
-                              {count > 0 && (
-                                <span
-                                  className={`absolute top-1 right-1 px-1.5 py-[1px] rounded-full text-[10px] font-extrabold leading-tight tabular-nums ${
-                                    isActive
-                                      ? 'bg-[#0094b3] text-white'
-                                      : 'bg-[#00b5d8] text-[#082030]'
-                                  }`}
-                                >
-                                  {count}
-                                </span>
-                              )}
-                              {renderSportGlyph(s.sport, 'w-5 h-5')}
-                              <span className="text-[11px] font-bold leading-none whitespace-nowrap">
-                                {shortLabel}
-                              </span>
-                            </button>
-                          );
-                        })}
-                      </div>
-
-                      {displayedMatches.length === 0 ? (
-                        <div className="rounded-lg bg-[#15253a] border border-[#223650] p-6 text-center space-y-3">
-                          <div className="text-sm font-bold text-white">
-                            {sportsbookFavOnly
-                              ? 'No favorite matches saved yet.'
-                              : selectedSport === 'all' || selectedSport === 'inplay'
-                              ? 'No live sports markets currently listed.'
-                              : `No ${SPORT_LABELS[selectedSport]} matches are live right now.`}
-                          </div>
-                          {!sportsbookFavOnly && (
-                            <div className="text-xs text-[#9fb1c7] max-w-md mx-auto">
-                              {bootstrap.sportsFeedStatus && !bootstrap.sportsFeedStatus.configured
-                                ? 'Live Sports API feed is not active on this server yet.'
-                                : bootstrap.sportsFeedStatus?.lastError
-                                  ? (() => {
-                                      const errLower = bootstrap.sportsFeedStatus.lastError.toLowerCase();
-                                      if (
-                                        errLower.includes('401') ||
-                                        errLower.includes('403') ||
-                                        errLower.includes('ip') ||
-                                        errLower.includes('whitelist') ||
-                                        errLower.includes('unauthorized') ||
-                                        errLower.includes('license')
-                                      ) {
-                                        return 'Live Sports API authorization failed. Please check your server IP whitelist / API license status with your provider.';
-                                      }
-                                      if (errLower.includes('timed out') || errLower.includes('unable to reach')) {
-                                        return 'Could not reach the live Sports API server right now. Tap Refresh Markets to try again.';
-                                      }
-                                      return 'Live sports feed could not sync right now. Tap Refresh Markets to try again.';
-                                    })()
-                                  : 'Live odds and upcoming fixtures sync automatically every 30 seconds.'}
-                            </div>
-                          )}
-                          <div>
-                            <button
-                              type="button"
-                              onClick={() => void handleRefreshSports()}
-                              disabled={refreshingSports}
-                              className="px-4 py-2 rounded-lg bg-[#00b5d8] hover:bg-[#0bc5e6] text-[#082030] text-xs font-extrabold disabled:opacity-60 transition-colors"
-                            >
-                              {refreshingSports ? 'Refreshing Markets...' : 'Refresh Markets'}
-                            </button>
-                          </div>
-                        </div>
-                      ) : (
-                        <div className="space-y-3">
-                          {liveEvents.length > 0 && (
-                            <div className="space-y-2">
-                              <button
-                                type="button"
-                                onClick={() => setLiveEventsExpanded((v) => !v)}
-                                className="w-full flex items-center justify-between py-1 px-0.5 text-left"
-                              >
-                                <span className="flex items-center gap-2 text-sm sm:text-base font-bold uppercase tracking-wide text-white">
-                                  <Radio className="w-5 h-5 text-rose-500" />
-                                  LIVE EVENTS
-                                </span>
-                                {liveEventsExpanded ? (
-                                  <ChevronUp className="w-5 h-5 text-white" />
-                                ) : (
-                                  <ChevronDown className="w-5 h-5 text-white" />
-                                )}
-                              </button>
-                              {liveEventsExpanded && (
-                                <div className="space-y-2.5">
-                                  {liveEvents.map(renderEventCard)}
-                                </div>
-                              )}
-                            </div>
-                          )}
-
-                          {upcomingEvents.length > 0 && activeBottomTab !== 'inplay' && selectedSport !== 'inplay' && (
-                            <div className="space-y-2 pt-1">
-                              <button
-                                type="button"
-                                onClick={() => setUpcomingEventsExpanded((v) => !v)}
-                                className="w-full flex items-center justify-between py-1 px-0.5 text-left"
-                              >
-                                <span className="text-sm sm:text-base font-bold uppercase tracking-wide text-white">
-                                  UPCOMING EVENTS
-                                </span>
-                                {upcomingEventsExpanded ? (
-                                  <ChevronUp className="w-5 h-5 text-white" />
-                                ) : (
-                                  <ChevronDown className="w-5 h-5 text-white" />
-                                )}
-                              </button>
-                              {upcomingEventsExpanded && (
-                                <div className="space-y-2.5">
-                                  {upcomingEvents.map(renderEventCard)}
-                                </div>
-                              )}
-                            </div>
-                          )}
-                        </div>
-                      )}
-                    </section>
-                  );
-                })()
               ) : activeBottomTab !== 'casino' && (
                 (() => {
+                  const isHomeThreeRowView =
+                    activeBottomTab === 'home' && selectedSport === 'all';
                   const q = homeSearchQuery.trim().toLowerCase();
-                  let list = [...filteredMatches];
+                  let list = isHomeThreeRowView
+                    ? [...bootstrap.matches]
+                    : sportsbookFavOnly
+                    ? bootstrap.matches.filter((m) => favoriteMatchIds.includes(m.id))
+                    : [...filteredMatches];
                   if (q) {
                     list = list.filter(
                       (m) =>
@@ -3932,20 +3655,165 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                   if (homeFilterMode === 'LIVE') {
                     list = list.filter((m) => m.isLive);
                   } else if (homeFilterMode === 'VIRTUAL') {
-                    list = list.filter((m) =>
-                      `${m.title} ${m.league}`.toLowerCase().includes('virtual')
-                    );
+                    list = list.filter(isVirtualMatch);
                   } else if (homeFilterMode === 'PREMIUM') {
                     list = list.filter((m) => m.hasBM || m.hasFancy);
                   }
                   if (homeSortBy === 'COMPETITION') {
                     list.sort((a, b) => a.league.localeCompare(b.league));
                   }
+                  const sportsTabs = enabledSports.filter((s) => s.sport !== 'casino' && s.sport !== 'fantasy');
                   return (
                     <section className="rounded-b-md overflow-hidden bg-white border border-gray-300 shadow-sm">
+                      {/* Sports / In-Play / Sport Tab Header Strips matching classic white list view */}
+                      {!isHomeThreeRowView && (
+                        <>
+                          <div className="bg-[#9a5e00] text-white flex items-center overflow-x-auto [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden text-[11px] sm:text-xs font-extrabold uppercase tracking-wide">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setHomeFilterMode('ALL');
+                                setSportsbookFavOnly(false);
+                                setSelectedSport('inplay');
+                                setActiveBottomTab('inplay');
+                                setSelectedMatchId(null);
+                              }}
+                              className={`px-3.5 py-2 whitespace-nowrap shrink-0 border-r border-white/40 transition-colors ${
+                                activeBottomTab === 'inplay' || selectedSport === 'inplay'
+                                  ? 'bg-black/20 border-t-2 border-t-white'
+                                  : 'hover:bg-black/15'
+                              }`}
+                            >
+                              INPLAY
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setHomeFilterMode('ALL');
+                                setSportsbookFavOnly(false);
+                                setSelectedSport('all');
+                                setActiveBottomTab('sportsbook');
+                                setSelectedMatchId(null);
+                              }}
+                              className={`px-3.5 py-2 whitespace-nowrap shrink-0 border-r border-white/40 transition-colors ${
+                                activeBottomTab === 'sportsbook' && selectedSport === 'all' && homeFilterMode !== 'VIRTUAL'
+                                  ? 'bg-black/20 border-t-2 border-t-white'
+                                  : 'hover:bg-black/15'
+                              }`}
+                            >
+                              SPORTS
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setActiveBottomTab('casino');
+                                setSelectedMatchId(null);
+                              }}
+                              className="px-3.5 py-2 whitespace-nowrap shrink-0 border-r border-white/40 hover:bg-black/15 transition-colors"
+                            >
+                              CASINO
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setHomeFilterMode('VIRTUAL');
+                                setSportsbookFavOnly(false);
+                                setSelectedSport('all');
+                                setActiveBottomTab('sportsbook');
+                                setSelectedMatchId(null);
+                              }}
+                              className={`px-3.5 py-2 whitespace-nowrap shrink-0 transition-colors ${
+                                homeFilterMode === 'VIRTUAL'
+                                  ? 'bg-black/20 border-t-2 border-t-white'
+                                  : 'hover:bg-black/15'
+                              }`}
+                            >
+                              VIRTUAL
+                            </button>
+                          </div>
+
+                          <div className="bg-[#00685b] text-white flex items-center overflow-x-auto [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setHomeFilterMode('ALL');
+                                setSportsbookFavOnly(false);
+                                setSelectedSport('all');
+                                setActiveBottomTab('sportsbook');
+                                setSelectedMatchId(null);
+                              }}
+                              className={`min-w-[68px] px-2.5 py-2 flex flex-col items-center justify-center gap-1 shrink-0 transition-colors border-r border-white/10 ${
+                                !sportsbookFavOnly && selectedSport === 'all' && activeBottomTab === 'sportsbook' && homeFilterMode !== 'VIRTUAL'
+                                  ? 'bg-[#9a5e00]'
+                                  : 'hover:bg-[#058272]'
+                              }`}
+                            >
+                              <LayoutGrid className="w-5 h-5" />
+                              <span className="text-[10px] font-extrabold uppercase whitespace-nowrap leading-none">
+                                ALL
+                              </span>
+                            </button>
+                            {sportsTabs.map((s) => {
+                              const isActive =
+                                !sportsbookFavOnly &&
+                                homeFilterMode !== 'VIRTUAL' &&
+                                activeBottomTab !== 'inplay' &&
+                                selectedSport === s.sport;
+                              return (
+                                <button
+                                  key={`sb-icon-${s.sport}`}
+                                  type="button"
+                                  onClick={() => {
+                                    setHomeFilterMode('ALL');
+                                    setSportsbookFavOnly(false);
+                                    setSelectedSport(s.sport);
+                                    setActiveBottomTab('sportsbook');
+                                    setSelectedMatchId(null);
+                                  }}
+                                  className={`min-w-[74px] px-2.5 py-2 flex flex-col items-center justify-center gap-1 shrink-0 transition-colors border-r border-white/10 ${
+                                    isActive ? 'bg-[#9a5e00]' : 'hover:bg-[#058272]'
+                                  }`}
+                                >
+                                  {s.sport === 'cricket' ? (
+                                    <CircleDot className="w-5 h-5" />
+                                  ) : s.sport === 'football' ? (
+                                    <Trophy className="w-5 h-5" />
+                                  ) : s.sport === 'tennis' ? (
+                                    <Sparkles className="w-5 h-5" />
+                                  ) : (
+                                    <Zap className="w-5 h-5" />
+                                  )}
+                                  <span className="text-[10px] font-extrabold uppercase whitespace-nowrap leading-none">
+                                    {s.label}
+                                  </span>
+                                </button>
+                              );
+                            })}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setHomeFilterMode('VIRTUAL');
+                                setSportsbookFavOnly(false);
+                                setSelectedSport('all');
+                                setActiveBottomTab('sportsbook');
+                                setSelectedMatchId(null);
+                              }}
+                              className={`min-w-[74px] px-2.5 py-2 flex flex-col items-center justify-center gap-1 shrink-0 transition-colors border-r border-white/10 ${
+                                homeFilterMode === 'VIRTUAL' ? 'bg-[#9a5e00]' : 'hover:bg-[#058272]'
+                              }`}
+                            >
+                              <Gamepad2 className="w-5 h-5" />
+                              <span className="text-[10px] font-extrabold uppercase whitespace-nowrap leading-none">
+                                VIRTUAL
+                              </span>
+                            </button>
+                          </div>
+                        </>
+                      )}
+
                       {/* Filter Pills + View by: Sort Row */}
                       <div className="bg-[#f7f7f7] border-b border-gray-300 px-2 py-2 flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-center gap-1.5 overflow-x-auto">
+                        <div className="flex items-center gap-1.5 overflow-x-auto [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden">
                           {(['LIVE', 'VIRTUAL', 'PREMIUM'] as const).map((mode) => {
                             const active = homeFilterMode === mode;
                             return (
@@ -3969,7 +3837,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                           <select
                             value={homeSortBy}
                             onChange={(e) => setHomeSortBy(e.target.value as 'TIME' | 'COMPETITION')}
-                            className="px-2 py-1 rounded bg-[#9a5e00] text-white text-[11px] font-extrabold uppercase border border-[#7c4d00] focus:outline-none"
+                            className="px-2 py-1 rounded bg-[#14120a] text-white text-[11px] font-extrabold uppercase border border-[#7c4d00] focus:outline-none"
                           >
                             <option value="TIME">TIME</option>
                             <option value="COMPETITION">COMPETITION</option>
@@ -3977,11 +3845,15 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                         </div>
                       </div>
 
-                      {/* Classic White Exchange Match Rows */}
+                      {/* Classic White Exchange Match Rows (Home capped to 3 visible rows with hidden scrollbar; Sports view shows all) */}
                       {list.length === 0 ? (
                         <div className="bg-white p-5 text-center space-y-2.5 border-b border-gray-200">
                           <div className="text-sm font-bold text-gray-900">
-                            No live sports markets currently listed.
+                            {homeFilterMode === 'VIRTUAL'
+                              ? 'No virtual sports matches right now.'
+                              : selectedSport === 'all' || selectedSport === 'inplay'
+                              ? 'No live sports markets currently listed.'
+                              : `No ${SPORT_LABELS[selectedSport]} matches are live right now.`}
                           </div>
                           <div className="text-xs text-gray-600 max-w-md mx-auto">
                             {bootstrap.sportsFeedStatus && !bootstrap.sportsFeedStatus.configured
@@ -4016,9 +3888,16 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                           </button>
                         </div>
                       ) : (
-                        <div className="divide-y divide-gray-300">
+                        <div
+                          className={
+                            isHomeThreeRowView
+                              ? 'divide-y divide-gray-300 max-h-[296px] overflow-y-auto overscroll-contain [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden'
+                              : 'divide-y divide-gray-300'
+                          }
+                        >
                           {list.map((match) => {
                             const isPinned = favoriteMatchIds.includes(match.id);
+                            const isVirt = isVirtualMatch(match);
                             const slotRunners: (OddsRunner | null)[] = [
                               match.runners[0] || null,
                               match.runners.length >= 3 ? match.runners[1] : null,
@@ -4032,16 +3911,22 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                     onClick={() => setSelectedMatchId(match.id)}
                                     className="text-left min-w-0 flex-1"
                                   >
-                                    <div className="text-[13px] sm:text-sm font-extrabold text-gray-900 leading-tight truncate hover:text-[#9a5e00]">
-                                      {match.title}
+                                    <div className="flex items-center gap-1 text-[13px] sm:text-sm font-extrabold text-gray-900 leading-tight truncate hover:text-[#9a5e00]">
+                                      {isVirt && (
+                                        <Gamepad2 className="w-3.5 h-3.5 text-gray-700 shrink-0" />
+                                      )}
+                                      <span className="truncate">{match.title}</span>
                                     </div>
                                     <div className="text-[11px] font-bold text-[#d93025] leading-tight mt-0.5 tabular-nums">
                                       {match.startTime}
                                     </div>
                                   </button>
-                                  <div className="flex items-center gap-2 shrink-0 pt-0.5 text-gray-800">
+                                  <div className="flex items-center gap-1.5 shrink-0 pt-0.5 text-gray-800">
                                     {match.isLive && (
                                       <span className="w-3 h-3 rounded-full bg-[#84cc16] inline-block" title="Live In-Play" />
+                                    )}
+                                    {(match.isLive || isVirt) && (
+                                      <Monitor className="w-3.5 h-3.5 text-gray-800" />
                                     )}
                                     {match.hasFancy && (
                                       <span className="text-xs font-extrabold italic leading-none">f</span>
@@ -4049,7 +3934,15 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                     {match.hasBM && (
                                       <span className="text-[11px] font-extrabold leading-none">BM</span>
                                     )}
-                                    {match.isLive && (
+                                    {match.hasBM && match.hasFancy && (
+                                      <span className="px-1 py-[1px] rounded-sm bg-[#16a34a] text-white text-[9px] font-extrabold leading-none">
+                                        P
+                                      </span>
+                                    )}
+                                    {isVirt && (
+                                      <Gamepad2 className="w-3.5 h-3.5 text-gray-800" />
+                                    )}
+                                    {match.isLive && !match.hasBM && !isVirt && (
                                       <span className="text-[11px] font-extrabold leading-none">T</span>
                                     )}
                                     <button
@@ -4490,40 +4383,70 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                       </button>
                     </div>
                   )}
-                  {betnexConfigured && popularHomeGames.length > 0 && (
+                  {(diamondCasinoGames.length > 0 || (betnexConfigured && homeCasinoShowcase.length > 0)) && (
                     <section className="space-y-1">
                       <div className="grid grid-cols-4 gap-0.5 sm:gap-1">
-                        {popularHomeGames.slice(0, 8).map((game) => (
+                        {diamondCasinoGames.slice(0, 8).map((tbl) => (
                           <button
-                            key={`home-tile-${game.provider}-${game.id}`}
+                            key={`home-dm-${tbl.gType}-${tbl.gmid}`}
                             type="button"
-                            disabled={betnexLaunching}
-                            onClick={() => void handleLaunchBetnexGame(game)}
+                            onClick={() => setActiveDiamondTable(tbl)}
                             className="group relative aspect-square overflow-hidden bg-[#1e1a0d]"
-                            title={game.name}
+                            title={tbl.name}
                           >
-                            {game.img ? (
+                            {tbl.thumbnail ? (
                               <img
-                                src={game.img}
-                                alt={game.name}
+                                src={tbl.thumbnail}
+                                alt={tbl.name}
                                 loading="lazy"
                                 className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                               />
                             ) : (
-                              <div className="w-full h-full flex items-center justify-center text-[#f5cc2e]/60">
-                                <Dice5 className="w-6 h-6" />
+                              <div className="w-full h-full flex flex-col items-center justify-center p-1 text-center text-[#f5cc2e]/80">
+                                <Dice5 className="w-5 h-5" />
+                                <span className="text-[9px] font-bold text-white line-clamp-2 mt-0.5">{tbl.name}</span>
                               </div>
                             )}
+                            <span className="absolute top-1 right-1 px-1 py-[1px] rounded bg-rose-600 text-white text-[8px] font-extrabold uppercase">
+                              LIVE
+                            </span>
                           </button>
                         ))}
+                        {betnexConfigured &&
+                          homeCasinoShowcase.slice(0, 12).map((game) => (
+                            <button
+                              key={`home-tile-${game.provider}-${game.id}`}
+                              type="button"
+                              disabled={betnexLaunching}
+                              onClick={() => void handleLaunchBetnexGame(game)}
+                              className="group relative aspect-square overflow-hidden bg-[#1e1a0d]"
+                              title={game.name}
+                            >
+                              {game.img ? (
+                                <img
+                                  src={game.img}
+                                  alt={game.name}
+                                  loading="lazy"
+                                  className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                                />
+                              ) : (
+                                <div className="w-full h-full flex flex-col items-center justify-center p-1 text-center text-[#f5cc2e]/80">
+                                  <Dice5 className="w-5 h-5" />
+                                  <span className="text-[9px] font-bold text-white line-clamp-2 mt-0.5">{game.name}</span>
+                                </div>
+                              )}
+                            </button>
+                          ))}
                       </div>
                     </section>
                   )}
 
-                  {betnexConfigured && popularHomeGames.length > 8 && (
+                  {betnexConfigured && homeCasinoShowcase.length > 12 && (
                     <section className="space-y-1">
                       <div className="bg-[#00685b] text-white px-2.5 py-1.5 flex items-center justify-between">
-                        <span className="text-sm font-extrabold uppercase tracking-wide">NEW LAUNCH</span>
+                        <span className="text-sm font-extrabold uppercase tracking-wide">
+                          MAC88 &amp; LIVE CASINO
+                        </span>
                         <button
                           type="button"
                           onClick={() => {
@@ -4538,7 +4461,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                         </button>
                       </div>
                       <div className="grid grid-cols-4 gap-0.5 sm:gap-1">
-                        {popularHomeGames.slice(8, 16).map((game) => (
+                        {homeCasinoShowcase.slice(12, 48).map((game) => (
                           <button
                             key={`home-new-${game.provider}-${game.id}`}
                             type="button"
@@ -4563,6 +4486,59 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                             </div>
                             <div className="bg-[#4b451f] text-white text-[9.5px] font-bold uppercase text-center px-1 py-1 truncate w-full">
                               {game.name}
+                            </div>
+                          </button>
+                        ))}
+                      </div>
+                    </section>
+                  )}
+
+                  {diamondCasinoGames.length > 8 && (
+                    <section className="space-y-1">
+                      <div className="bg-[#00685b] text-white px-2.5 py-1.5 flex items-center justify-between">
+                        <span className="text-sm font-extrabold uppercase tracking-wide">
+                          LIVE TABLES
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setBetnexSelectedProvider('DIAMOND_LIVE');
+                            setBetnexSelectedCategory('ALL');
+                            setActiveBottomTab('casino');
+                          }}
+                          className="text-[11px] font-bold text-[#f5cc2e] hover:underline"
+                        >
+                          View All →
+                        </button>
+                      </div>
+                      <div className="grid grid-cols-4 gap-0.5 sm:gap-1">
+                        {diamondCasinoGames.slice(8).map((tbl) => (
+                          <button
+                            key={`home-dmmore-${tbl.gType}-${tbl.gmid}`}
+                            type="button"
+                            onClick={() => setActiveDiamondTable(tbl)}
+                            className="group flex flex-col overflow-hidden bg-[#1e1a0d]"
+                            title={tbl.name}
+                          >
+                            <div className="relative aspect-square w-full overflow-hidden">
+                              {tbl.thumbnail ? (
+                                <img
+                                  src={tbl.thumbnail}
+                                  alt={tbl.name}
+                                  loading="lazy"
+                                  className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                                />
+                              ) : (
+                                <div className="w-full h-full flex items-center justify-center text-[#f5cc2e]/60">
+                                  <Dice5 className="w-6 h-6" />
+                                </div>
+                              )}
+                              <span className="absolute top-1 right-1 px-1 py-[1px] rounded bg-rose-600 text-white text-[8px] font-extrabold uppercase">
+                                LIVE
+                              </span>
+                            </div>
+                            <div className="bg-[#4b451f] text-white text-[9.5px] font-bold uppercase text-center px-1 py-1 truncate w-full">
+                              {tbl.name}
                             </div>
                           </button>
                         ))}
