@@ -15,6 +15,13 @@ export type SportKey =
   | 'fantasy';
 
 export type SdmMultiPermission =
+  | 'dashboard'
+  | 'branch_dw_monitor'
+  | 'user_management'
+  | 'dw_queue'
+  | 'upline_downline'
+  | 'reports'
+  | 'risk_management'
   | 'deposit_withdraw'
   | 'password_reset'
   | 'settlement'
@@ -257,6 +264,7 @@ export interface DepositWithdrawRequest {
   removedAt?: string;
   slipImage?: string;
   paymentAccountId?: string;
+  chipsDeductedOnRequest?: boolean;
   status: 'PENDING' | 'APPROVED' | 'REJECTED';
   decisionReason?: string;
   processedBy?: string;

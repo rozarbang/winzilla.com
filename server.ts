@@ -104,6 +104,13 @@ interface StoredAccount extends AccountPublic {
 }
 
 const ALL_SDM_MULTI_PERMISSIONS: SdmMultiPermission[] = [
+  'dashboard',
+  'branch_dw_monitor',
+  'user_management',
+  'dw_queue',
+  'upline_downline',
+  'reports',
+  'risk_management',
   'deposit_withdraw',
   'password_reset',
   'settlement',
@@ -3182,8 +3189,10 @@ async function startServer(): Promise<void> {
     } else if (amount < 100) {
       res.status(400).json({ error: 'Minimum Withdraw amount is 100.' });
       return;
-    } else if (amount > acc.chips) {
-      res.status(400).json({ error: 'Withdraw amount exceeds available chip balance.' });
+    } else if (amount > Math.round((acc.chips - (acc.exposure || 0)) * 100) / 100) {
+      res.status(400).json({
+        error: 'Withdraw amount exceeds available chip balance (excluding active exposure).',
+      });
       return;
     }
 
@@ -3237,12 +3246,15 @@ async function startServer(): Promise<void> {
       return;
     }
 
-    if (type === 'WITHDRAW') {
+    const isUsingSavedBankAccount =
+      type === 'WITHDRAW' && method === 'BANK' && Boolean(String(req.body?.bankAccountId || '').trim());
+
+    if (type === 'WITHDRAW' && !isUsingSavedBankAccount) {
       const submittedWpw = String(req.body?.withdrawPassword || '');
       if (!acc.withdrawPasswordHash) {
         if (submittedWpw.length < 6) {
           res.status(400).json({
-            error: 'Please create a Withdraw Password (minimum 6 characters) first via Add Account.',
+            error: 'Please create a Withdraw Password (minimum 6 characters) when adding a new account.',
           });
           return;
         }
@@ -3264,6 +3276,7 @@ async function startServer(): Promise<void> {
     const owningMaster = findClientOwningMaster(acc);
     const connectedDash = owningMaster ? findConnectedDashboardsForMaster(owningMaster.id)[0] : undefined;
     const rawAccountDetails = typeof req.body?.accountDetails === 'string' ? req.body.accountDetails.trim() : '';
+    const nowIso = new Date().toISOString();
     const reqItem: DepositWithdrawRequest = {
       id: `dw-${Date.now()}`,
       userId: acc.id,
@@ -3275,15 +3288,34 @@ async function startServer(): Promise<void> {
       method,
       reference,
       ...(type === 'WITHDRAW'
-        ? { accountDetails: formattedBankAccountDetails || rawAccountDetails || reference }
+        ? {
+            accountDetails: formattedBankAccountDetails || rawAccountDetails || reference,
+            chipsDeductedOnRequest: true,
+          }
         : {}),
       sourceMode: 'CLIENT',
       addedBy: acc.username,
       ...(type === 'DEPOSIT' && rawSlip ? { slipImage: rawSlip } : {}),
       ...(type === 'DEPOSIT' && selectedPaymentAccount?.id ? { paymentAccountId: selectedPaymentAccount.id } : {}),
       status: 'PENDING',
-      createdAt: new Date().toISOString(),
+      createdAt: nowIso,
     };
+
+    if (type === 'WITHDRAW') {
+      acc.chips = Math.round((acc.chips - amount) * 100) / 100;
+      db.ledger.unshift({
+        id: `led-${Date.now()}-whold`,
+        accountId: acc.id,
+        username: acc.username,
+        type: 'WITHDRAW',
+        credit: 0,
+        debit: amount,
+        balanceAfter: acc.chips,
+        remark: `Withdraw Request Hold (${method} · ${reference}) · Pending Approval [${reqItem.id}]`,
+        counterparty: connectedDash?.username || owningMaster?.username || 'SYSTEM',
+        createdAt: nowIso,
+      });
+    }
 
     db.dwRequests.unshift(reqItem);
     db.history.unshift({
@@ -3291,7 +3323,7 @@ async function startServer(): Promise<void> {
       accountId: acc.id,
       username: acc.username,
       action: `${type}_REQUEST`,
-      detail: `${type} request of ${amount} via ${method} (${reference})${rawSlip ? ' · Slip attached' : ''}`,
+      detail: `${type} request of ${amount} via ${method} (${reference})${type === 'WITHDRAW' ? ' · Points deducted immediately on request' : ''}${rawSlip ? ' · Slip attached' : ''}`,
       ip: req.ip || '127.0.0.1',
       createdAt: reqItem.createdAt,
     });
@@ -3837,25 +3869,35 @@ async function startServer(): Promise<void> {
           createdAt: now,
         });
       } else {
-        if (client.chips < dwReq.amount) {
-          res.status(400).json({ error: 'Client no longer has sufficient available chips to withdraw.' });
-          return;
+        if (dwReq.chipsDeductedOnRequest) {
+          const holdEntry = db.ledger.find(
+            (l) => l.accountId === client.id && l.remark.includes(`[${dwReq.id}]`)
+          );
+          if (holdEntry) {
+            holdEntry.remark = `Withdraw Approved (${dwReq.method} · ${payoutUtr || dwReq.reference}) · ${resolvedReason}`;
+            holdEntry.counterparty = poolAccount.username;
+          }
+        } else {
+          if (client.chips < dwReq.amount) {
+            res.status(400).json({ error: 'Client no longer has sufficient available chips to withdraw.' });
+            return;
+          }
+          client.chips = Math.round((client.chips - dwReq.amount) * 100) / 100;
+          db.ledger.unshift({
+            id: `led-${Date.now()}`,
+            accountId: client.id,
+            username: client.username,
+            type: 'WITHDRAW',
+            credit: 0,
+            debit: dwReq.amount,
+            balanceAfter: client.chips,
+            remark: `Withdraw Approved (${dwReq.method} · ${payoutUtr || dwReq.reference}) · ${resolvedReason}`,
+            counterparty: poolAccount.username,
+            createdAt: now,
+          });
         }
-        client.chips = Math.round((client.chips - dwReq.amount) * 100) / 100;
         poolAccount.chips = Math.round((poolAccount.chips + dwReq.amount) * 100) / 100;
         if (payoutUtr) dwReq.payoutUtr = payoutUtr;
-        db.ledger.unshift({
-          id: `led-${Date.now()}`,
-          accountId: client.id,
-          username: client.username,
-          type: 'WITHDRAW',
-          credit: 0,
-          debit: dwReq.amount,
-          balanceAfter: client.chips,
-          remark: `Withdraw Approved (${dwReq.method} · ${payoutUtr || dwReq.reference}) · ${resolvedReason}`,
-          counterparty: poolAccount.username,
-          createdAt: now,
-        });
         db.ledger.unshift({
           id: `led-${Date.now()}-mwdr`,
           accountId: poolAccount.id,
@@ -3872,6 +3914,26 @@ async function startServer(): Promise<void> {
     } else if (dwReq.type === 'DEPOSIT') {
       dwReq.removedBy = caller.username;
       dwReq.removedAt = now;
+    } else if (dwReq.type === 'WITHDRAW' && dwReq.chipsDeductedOnRequest) {
+      client.chips = Math.round((client.chips + dwReq.amount) * 100) / 100;
+      const holdEntry = db.ledger.find(
+        (l) => l.accountId === client.id && l.remark.includes(`[${dwReq.id}]`)
+      );
+      if (holdEntry) {
+        holdEntry.remark = `Withdraw Request Rejected (${dwReq.method} · ${dwReq.reference}) · ${resolvedReason}`;
+      }
+      db.ledger.unshift({
+        id: `led-${Date.now()}-wref`,
+        accountId: client.id,
+        username: client.username,
+        type: 'WITHDRAW',
+        credit: dwReq.amount,
+        debit: 0,
+        balanceAfter: client.chips,
+        remark: `Withdraw Rejected Refund (${dwReq.method} · ${dwReq.reference}) · ${resolvedReason}`,
+        counterparty: poolAccount.username,
+        createdAt: now,
+      });
     }
 
     dwReq.status = decision;
@@ -5263,8 +5325,8 @@ async function startServer(): Promise<void> {
       return;
     }
     if (!requirePasswordChangeComplete(caller, res)) return;
-    if (caller.role === 'DASHBOARD') {
-      res.status(403).json({ error: 'Dashboard desk cannot modify customer support links. Use Master or SDM.' });
+    if (caller.role !== 'SDM') {
+      res.status(403).json({ error: 'Only Main Admin (SDM) can modify customer support links.' });
       return;
     }
 

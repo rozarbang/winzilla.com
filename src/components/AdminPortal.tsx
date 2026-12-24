@@ -144,6 +144,13 @@ const ROLE_LABEL: Record<UserRole, string> = {
 };
 
 const SDM_MULTI_PERMISSION_OPTIONS: { key: SdmMultiPermission; label: string }[] = [
+  { key: 'dashboard', label: 'Dashboard Page' },
+  { key: 'branch_dw_monitor', label: 'All Created Dashboards · Branch Deposit & Withdraw Monitor (View-Only)' },
+  { key: 'user_management', label: 'User Management' },
+  { key: 'dw_queue', label: 'Deposit / Withdraw Queue & Monitor (View Only)' },
+  { key: 'upline_downline', label: 'Upline / Downline Hierarchy' },
+  { key: 'reports', label: 'Reports (Bet List, Statements, P/L)' },
+  { key: 'risk_management', label: 'Risk Management (Market Analysis)' },
   { key: 'deposit_withdraw', label: 'Deposit / Withdraw (D/W)' },
   { key: 'password_reset', label: 'Password Reset (P)' },
   { key: 'settlement', label: 'Settling (S)' },
@@ -538,6 +545,56 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     return () => clearInterval(t);
   }, []);
 
+  const isViewAllowedForSdmMulti = (view: AdminView): boolean => {
+    if (!isAdminRoot || !isMultiLoginStaff) return true;
+    switch (view) {
+      case 'dashboard':
+        return hasSdmPerm('dashboard');
+      case 'user_management':
+        return hasSdmPerm('user_management');
+      case 'upline_tree':
+        return hasSdmPerm('upline_downline');
+      case 'dw_requests':
+        return hasSdmPerm('dw_queue') || hasSdmPerm('branch_dw_monitor');
+      case 'settlement_page':
+        return hasSdmPerm('settlement_page') || hasSdmPerm('settlement');
+      case 'settlement_report':
+        return hasSdmPerm('settlement_report') || hasSdmPerm('reports');
+      case 'bet_list':
+      case 'my_statement':
+      case 'user_history':
+      case 'admin_statement':
+      case 'user_statement':
+      case 'pl_statement':
+      case 'affiliate_report':
+        return hasSdmPerm('reports');
+      case 'market_analysis':
+        return hasSdmPerm('risk_management');
+      case 'branch_hierarchy':
+      case 'game_apis':
+        return isPrimarySdm;
+      default:
+        return false;
+    }
+  };
+
+  const firstAllowedSdmMultiView = useMemo<AdminView | null>(() => {
+    const order: AdminView[] = [
+      'dashboard',
+      'user_management',
+      'dw_requests',
+      'upline_tree',
+      'settlement_page',
+      'settlement_report',
+      'bet_list',
+      'market_analysis',
+    ];
+    for (const v of order) {
+      if (isViewAllowedForSdmMulti(v)) return v;
+    }
+    return null;
+  }, [account, isAdminRoot, isMultiLoginStaff, isPrimarySdm]);
+
   useEffect(() => {
     if (!account) return;
     if (isDashboardDesk) {
@@ -551,13 +608,11 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         setActiveView('dashboard');
       }
     } else if (isMultiLoginStaff) {
-      if (activeView === 'settlement_page' && !hasSdmPerm('settlement_page') && !hasSdmPerm('settlement')) {
-        setActiveView('dashboard');
-      } else if (activeView === 'settlement_report' && !hasSdmPerm('settlement_report')) {
-        setActiveView('dashboard');
+      if (!isViewAllowedForSdmMulti(activeView) && firstAllowedSdmMultiView && firstAllowedSdmMultiView !== activeView) {
+        setActiveView(firstAllowedSdmMultiView);
       }
     }
-  }, [account, isAdminRoot, isDashboardDesk, isMultiLoginStaff, activeView]);
+  }, [account, isAdminRoot, isDashboardDesk, isMultiLoginStaff, activeView, firstAllowedSdmMultiView]);
 
   useEffect(() => {
     if (!token) {
@@ -3385,20 +3440,22 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             )}
 
             <nav className="flex items-center gap-2 flex-wrap">
-              <button
-                type="button"
-                onClick={() => {
-                  setActiveView('dashboard');
-                  setOpenDropdown(null);
-                }}
-                className={`px-3.5 py-1.5 rounded-md border text-xs sm:text-sm font-bold transition-colors whitespace-nowrap shrink-0 ${
-                  activeView === 'dashboard'
-                    ? 'border-[#f5cc2e] bg-[#f5cc2e]/15 text-[#f5cc2e]'
-                    : 'border-[#f5cc2e]/50 text-white hover:border-[#f5cc2e]'
-                }`}
-              >
-                Dashboard
-              </button>
+              {(!isAdminRoot || !isMultiLoginStaff || hasSdmPerm('dashboard')) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveView('dashboard');
+                    setOpenDropdown(null);
+                  }}
+                  className={`px-3.5 py-1.5 rounded-md border text-xs sm:text-sm font-bold transition-colors whitespace-nowrap shrink-0 ${
+                    activeView === 'dashboard'
+                      ? 'border-[#f5cc2e] bg-[#f5cc2e]/15 text-[#f5cc2e]'
+                      : 'border-[#f5cc2e]/50 text-white hover:border-[#f5cc2e]'
+                  }`}
+                >
+                  Dashboard
+                </button>
+              )}
 
               {isDashboardDesk ? (
                 <button
@@ -3423,187 +3480,225 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               ) : (
                 <>
                   {/* User Management Dropdown */}
-                  <div className="relative">
-                    <button
-                      type="button"
-                      onClick={() => setOpenDropdown(openDropdown === 'user' ? null : 'user')}
-                      className={`px-3.5 py-1.5 rounded-md border text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
-                        [
-                          'user_management',
-                          'upline_tree',
-                          'branch_hierarchy',
-                          'dw_requests',
-                          'settlement_page',
-                          'settlement_report',
-                        ].includes(activeView)
-                          ? 'border-[#f5cc2e] bg-[#f5cc2e]/15 text-[#f5cc2e]'
-                          : 'border-[#f5cc2e]/50 text-white hover:border-[#f5cc2e]'
-                      }`}
-                    >
-                      <span>User Management</span>
-                      <ChevronDown className="w-3.5 h-3.5" />
-                    </button>
-                    {openDropdown === 'user' && (
-                      <div className="absolute left-0 mt-2 w-64 rounded-lg bg-white text-slate-900 shadow-xl border border-slate-200 py-1.5 z-40">
+                  {(() => {
+                    const showUserMgmt = !isAdminRoot || !isMultiLoginStaff || hasSdmPerm('user_management');
+                    const showUpline = !isAdminRoot || !isMultiLoginStaff || hasSdmPerm('upline_downline');
+                    const showBuckets = isPrimarySdm;
+                    const showDwQueue =
+                      isAdminRoot &&
+                      (!isMultiLoginStaff || hasSdmPerm('dw_queue') || hasSdmPerm('branch_dw_monitor'));
+                    const showSettlePage = isAdminRoot && (hasSdmPerm('settlement_page') || hasSdmPerm('settlement'));
+                    const showSettleReport = !isAdminRoot || hasSdmPerm('settlement_report');
+                    if (!showUserMgmt && !showUpline && !showBuckets && !showDwQueue && !showSettlePage && !showSettleReport) {
+                      return null;
+                    }
+                    return (
+                      <div className="relative">
                         <button
                           type="button"
-                          onClick={() => {
-                            setInspectParentId(null);
-                            setRoleFilter('ALL');
-                            setActiveView('user_management');
-                            setOpenDropdown(null);
-                          }}
-                          className="w-full text-left px-4 py-2.5 text-sm hover:bg-slate-100"
+                          onClick={() => setOpenDropdown(openDropdown === 'user' ? null : 'user')}
+                          className={`px-3.5 py-1.5 rounded-md border text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
+                            [
+                              'user_management',
+                              'upline_tree',
+                              'branch_hierarchy',
+                              'dw_requests',
+                              'settlement_page',
+                              'settlement_report',
+                            ].includes(activeView)
+                              ? 'border-[#f5cc2e] bg-[#f5cc2e]/15 text-[#f5cc2e]'
+                              : 'border-[#f5cc2e]/50 text-white hover:border-[#f5cc2e]'
+                          }`}
                         >
-                          {isAdminRoot ? 'User Management (Masters & Dashboards)' : 'User Management (Dashboards)'}
+                          <span>User Management</span>
+                          <ChevronDown className="w-3.5 h-3.5" />
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setActiveView('upline_tree');
-                            setOpenDropdown(null);
-                          }}
-                          className="w-full text-left px-4 py-2.5 text-sm font-semibold text-sky-800 hover:bg-sky-50"
-                        >
-                          Upline–Downline Hierarchy Tree
-                        </button>
-                        {isAdminRoot && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setActiveView('branch_hierarchy');
-                              setOpenDropdown(null);
-                            }}
-                            className="w-full text-left px-4 py-2.5 text-sm font-semibold text-amber-700 hover:bg-amber-50"
-                          >
-                            Branch Open / Closed Buckets
-                          </button>
-                        )}
-                        {isAdminRoot && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setActiveView('dw_requests');
-                              setOpenDropdown(null);
-                            }}
-                            className="w-full text-left px-4 py-2.5 text-sm hover:bg-slate-100 flex items-center justify-between"
-                          >
-                            <span>Deposit / Withdraw Queue</span>
-                            {pendingDwCount > 0 && (
-                              <span className="font-mono font-bold text-rose-600">{pendingDwCount}</span>
+                        {openDropdown === 'user' && (
+                          <div className="absolute left-0 mt-2 w-64 rounded-lg bg-white text-slate-900 shadow-xl border border-slate-200 py-1.5 z-40">
+                            {showUserMgmt && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setInspectParentId(null);
+                                  setRoleFilter('ALL');
+                                  setActiveView('user_management');
+                                  setOpenDropdown(null);
+                                }}
+                                className="w-full text-left px-4 py-2.5 text-sm hover:bg-slate-100"
+                              >
+                                {isAdminRoot ? 'User Management (Masters & Dashboards)' : 'User Management (Clients)'}
+                              </button>
                             )}
-                          </button>
-                        )}
-                        {isAdminRoot && (hasSdmPerm('settlement_page') || hasSdmPerm('settlement')) && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setActiveView('settlement_page');
-                              setOpenDropdown(null);
-                            }}
-                            className="w-full text-left px-4 py-2.5 text-sm hover:bg-slate-100"
-                          >
-                            Settlement Page
-                          </button>
-                        )}
-                        {(!isAdminRoot || hasSdmPerm('settlement_report')) && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setActiveView('settlement_report');
-                              setOpenDropdown(null);
-                            }}
-                            className="w-full text-left px-4 py-2.5 text-sm hover:bg-slate-100"
-                          >
-                            Settlement Report
-                          </button>
+                            {showUpline && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setActiveView('upline_tree');
+                                  setOpenDropdown(null);
+                                }}
+                                className="w-full text-left px-4 py-2.5 text-sm font-semibold text-sky-800 hover:bg-sky-50"
+                              >
+                                Upline–Downline Hierarchy Tree
+                              </button>
+                            )}
+                            {showBuckets && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setActiveView('branch_hierarchy');
+                                  setOpenDropdown(null);
+                                }}
+                                className="w-full text-left px-4 py-2.5 text-sm font-semibold text-amber-700 hover:bg-amber-50"
+                              >
+                                Branch Open / Closed Buckets
+                              </button>
+                            )}
+                            {showDwQueue && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setActiveView('dw_requests');
+                                  setOpenDropdown(null);
+                                }}
+                                className="w-full text-left px-4 py-2.5 text-sm hover:bg-slate-100 flex items-center justify-between"
+                              >
+                                <span>Deposit / Withdraw Queue (View Only)</span>
+                                {pendingDwCount > 0 && (
+                                  <span className="font-mono font-bold text-rose-600">{pendingDwCount}</span>
+                                )}
+                              </button>
+                            )}
+                            {showSettlePage && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setActiveView('settlement_page');
+                                  setOpenDropdown(null);
+                                }}
+                                className="w-full text-left px-4 py-2.5 text-sm hover:bg-slate-100"
+                              >
+                                Settlement Page
+                              </button>
+                            )}
+                            {showSettleReport && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setActiveView('settlement_report');
+                                  setOpenDropdown(null);
+                                }}
+                                className="w-full text-left px-4 py-2.5 text-sm hover:bg-slate-100"
+                              >
+                                Settlement Report
+                              </button>
+                            )}
+                          </div>
                         )}
                       </div>
-                    )}
-                  </div>
+                    );
+                  })()}
 
                   {/* Reports Dropdown */}
-                  <div className="relative">
-                    <button
-                      type="button"
-                      onClick={() => setOpenDropdown(openDropdown === 'reports' ? null : 'reports')}
-                      className={`px-3.5 py-1.5 rounded-md border text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
-                        [
-                          'bet_list',
-                          'my_statement',
-                          'user_history',
-                          'admin_statement',
-                          'user_statement',
-                          'pl_statement',
-                          'affiliate_report',
-                          'settlement_report',
-                        ].includes(activeView)
-                          ? 'border-[#f5cc2e] bg-[#f5cc2e]/15 text-[#f5cc2e]'
-                          : 'border-[#f5cc2e]/50 text-white hover:border-[#f5cc2e]'
-                      }`}
-                    >
-                      <span>Reports</span>
-                      <ChevronDown className="w-3.5 h-3.5" />
-                    </button>
-                    {openDropdown === 'reports' && (
-                      <div className="absolute left-0 mt-2 w-60 rounded-lg bg-white text-slate-900 shadow-xl border border-slate-200 py-1.5 z-40">
-                        {[
-                          { view: 'bet_list' as AdminView, label: 'Bet List' },
-                          { view: 'settlement_report' as AdminView, label: 'Settlement Report' },
-                          { view: 'my_statement' as AdminView, label: 'My Account Statement' },
-                          { view: 'user_history' as AdminView, label: 'User History' },
-                          { view: 'admin_statement' as AdminView, label: 'Admin Account Statement' },
-                          { view: 'user_statement' as AdminView, label: 'User Account Statement' },
-                          { view: 'pl_statement' as AdminView, label: 'P/L Statement' },
-                          { view: 'affiliate_report' as AdminView, label: 'Affiliate Daily Report' },
-                        ].map((item) => (
-                          <button
-                            key={item.view}
-                            type="button"
-                            onClick={() => {
-                              setActiveView(item.view);
-                              setOpenDropdown(null);
-                            }}
-                            className="w-full text-left px-4 py-2.5 text-sm font-bold hover:bg-slate-100"
-                          >
-                            {item.label}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Risk Management Dropdown */}
-                  <div className="relative">
-                    <button
-                      type="button"
-                      onClick={() => setOpenDropdown(openDropdown === 'risk' ? null : 'risk')}
-                      className={`px-3.5 py-1.5 rounded-md border text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
-                        activeView === 'market_analysis'
-                          ? 'border-[#f5cc2e] bg-[#f5cc2e]/15 text-[#f5cc2e]'
-                          : 'border-[#f5cc2e]/50 text-white hover:border-[#f5cc2e]'
-                      }`}
-                    >
-                      <span>Risk Management</span>
-                      <ChevronDown className="w-3.5 h-3.5" />
-                    </button>
-                    {openDropdown === 'risk' && (
-                      <div className="absolute left-0 mt-2 w-52 rounded-lg bg-white text-slate-900 shadow-xl border border-slate-200 py-1.5 z-40">
+                  {(() => {
+                    const showReportsGroup =
+                      !isAdminRoot || !isMultiLoginStaff || hasSdmPerm('reports') || hasSdmPerm('settlement_report');
+                    if (!showReportsGroup) return null;
+                    const reportItems = [
+                      ...(hasSdmPerm('reports') || !isAdminRoot
+                        ? [{ view: 'bet_list' as AdminView, label: 'Bet List' }]
+                        : []),
+                      ...(hasSdmPerm('settlement_report') || hasSdmPerm('reports') || !isAdminRoot
+                        ? [{ view: 'settlement_report' as AdminView, label: 'Settlement Report' }]
+                        : []),
+                      ...(hasSdmPerm('reports') || !isAdminRoot
+                        ? [
+                            { view: 'my_statement' as AdminView, label: 'My Account Statement' },
+                            { view: 'user_history' as AdminView, label: 'User History' },
+                            { view: 'admin_statement' as AdminView, label: 'Admin Account Statement' },
+                            { view: 'user_statement' as AdminView, label: 'User Account Statement' },
+                            { view: 'pl_statement' as AdminView, label: 'P/L Statement' },
+                            { view: 'affiliate_report' as AdminView, label: 'Affiliate Daily Report' },
+                          ]
+                        : []),
+                    ];
+                    if (reportItems.length === 0) return null;
+                    return (
+                      <div className="relative">
                         <button
                           type="button"
-                          onClick={() => {
-                            setActiveView('market_analysis');
-                            setOpenDropdown(null);
-                          }}
-                          className="w-full text-left px-4 py-2.5 text-sm hover:bg-slate-100"
+                          onClick={() => setOpenDropdown(openDropdown === 'reports' ? null : 'reports')}
+                          className={`px-3.5 py-1.5 rounded-md border text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
+                            [
+                              'bet_list',
+                              'my_statement',
+                              'user_history',
+                              'admin_statement',
+                              'user_statement',
+                              'pl_statement',
+                              'affiliate_report',
+                              'settlement_report',
+                            ].includes(activeView)
+                              ? 'border-[#f5cc2e] bg-[#f5cc2e]/15 text-[#f5cc2e]'
+                              : 'border-[#f5cc2e]/50 text-white hover:border-[#f5cc2e]'
+                          }`}
                         >
-                          Market Analysis
+                          <span>Reports</span>
+                          <ChevronDown className="w-3.5 h-3.5" />
                         </button>
+                        {openDropdown === 'reports' && (
+                          <div className="absolute left-0 mt-2 w-60 rounded-lg bg-white text-slate-900 shadow-xl border border-slate-200 py-1.5 z-40">
+                            {reportItems.map((item) => (
+                              <button
+                                key={item.view}
+                                type="button"
+                                onClick={() => {
+                                  setActiveView(item.view);
+                                  setOpenDropdown(null);
+                                }}
+                                className="w-full text-left px-4 py-2.5 text-sm font-bold hover:bg-slate-100"
+                              >
+                                {item.label}
+                              </button>
+                            ))}
+                          </div>
+                        )}
                       </div>
-                    )}
-                  </div>
+                    );
+                  })()}
 
-                  {isAdminRoot && (
+                  {/* Risk Management Dropdown */}
+                  {(!isAdminRoot || !isMultiLoginStaff || hasSdmPerm('risk_management')) && (
+                    <div className="relative">
+                      <button
+                        type="button"
+                        onClick={() => setOpenDropdown(openDropdown === 'risk' ? null : 'risk')}
+                        className={`px-3.5 py-1.5 rounded-md border text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
+                          activeView === 'market_analysis'
+                            ? 'border-[#f5cc2e] bg-[#f5cc2e]/15 text-[#f5cc2e]'
+                            : 'border-[#f5cc2e]/50 text-white hover:border-[#f5cc2e]'
+                        }`}
+                      >
+                        <span>Risk Management</span>
+                        <ChevronDown className="w-3.5 h-3.5" />
+                      </button>
+                      {openDropdown === 'risk' && (
+                        <div className="absolute left-0 mt-2 w-52 rounded-lg bg-white text-slate-900 shadow-xl border border-slate-200 py-1.5 z-40">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setActiveView('market_analysis');
+                              setOpenDropdown(null);
+                            }}
+                            className="w-full text-left px-4 py-2.5 text-sm hover:bg-slate-100"
+                          >
+                            Market Analysis
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {isPrimarySdm && (
                     <button
                       type="button"
                       onClick={() => {
@@ -3932,8 +4027,18 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             </button>
           </div>
         )}
+        {isAdminRoot && isMultiLoginStaff && !firstAllowedSdmMultiView && (
+          <div className="rounded-lg bg-white border border-slate-200 p-8 text-center space-y-2">
+            <div className="font-display font-bold text-lg text-slate-900">
+              No Modules Assigned
+            </div>
+            <p className="text-xs text-slate-500">
+              This Multi-Login account currently has no enabled pages. Contact Primary Main Admin (SDM) to update Access Permissions.
+            </p>
+          </div>
+        )}
         {/* 1. DASHBOARD VIEW */}
-        {activeView === 'dashboard' && (
+        {activeView === 'dashboard' && (!isAdminRoot || !isMultiLoginStaff || hasSdmPerm('dashboard')) && (
           <>
             {/* Top Summary Cards */}
             <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -4037,8 +4142,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               </div>
             </section>
 
-            {/* All Created Dashboards & Branches · Live Deposit / Withdraw Monitor (SDM View-Only — Approvals inside Dashboard Desk) */}
-            {isAdminRoot && (
+            {/* All Created Dashboards & Branches · Live Deposit / Withdraw Monitor (SDM ONLY · View-Only) */}
+            {isAdminRoot && (!isMultiLoginStaff || hasSdmPerm('branch_dw_monitor')) && (
             <>
             <section className="rounded-lg bg-white border border-slate-200 shadow-sm overflow-hidden">
               <div className="bg-[#0f172a] text-white px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
@@ -4047,7 +4152,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                     <Layers className="w-4 h-4" />
                     <span>All Created Dashboards · Branch Deposit &amp; Withdraw Monitor</span>
                     <span className="px-2 py-0.5 rounded bg-white/15 text-neutral-100 text-[10px] font-mono">
-                      VIEW ONLY · DESK APPROVES
+                      VIEW ONLY · NO APPROVE / REJECT
                     </span>
                   </h2>
                   <p className="text-[11px] text-slate-300 mt-0.5">
@@ -4064,19 +4169,21 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                   <span className="px-2.5 py-1 rounded bg-sky-600/85 font-mono">
                     App. Wdrl: <strong>{dashboardMonitorSummary.totals.approvedWdrlCount}</strong> ({dashboardMonitorSummary.totals.approvedWdrlAmount.toLocaleString()})
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSdm2faSearch('');
-                      setSdm2faFilter('DASHBOARDS');
-                      setSdmRemoveAllConfirm(null);
-                      setSdmPolicyOpen(true);
-                    }}
-                    className="px-2.5 py-1 rounded bg-amber-500 hover:bg-amber-600 text-[#14120a] font-bold inline-flex items-center gap-1"
-                  >
-                    <ShieldOff className="w-3.5 h-3.5" />
-                    <span>Dashboard 2FA Reset</span>
-                  </button>
+                  {isAdminRoot && hasSdmPerm('auth_remove') && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSdm2faSearch('');
+                        setSdm2faFilter('DASHBOARDS');
+                        setSdmRemoveAllConfirm(null);
+                        setSdmPolicyOpen(true);
+                      }}
+                      className="px-2.5 py-1 rounded bg-amber-500 hover:bg-amber-600 text-[#14120a] font-bold inline-flex items-center gap-1"
+                    >
+                      <ShieldOff className="w-3.5 h-3.5" />
+                      <span>Dashboard 2FA Reset</span>
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -4116,15 +4223,21 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                           <td className="px-4 py-2.5 text-center whitespace-nowrap">
                             {row.dash ? (
                               row.dash.twoFactorEnabled ? (
-                                <button
-                                  type="button"
-                                  onClick={() => row.dash && void handleSdmRemove2fa(row.dash)}
-                                  title={`Remove 2FA Authenticator from ${row.dash.username}`}
-                                  className="px-2 py-1 rounded bg-rose-600 hover:bg-rose-700 text-white font-bold text-[10px] inline-flex items-center gap-1"
-                                >
-                                  <ShieldOff className="w-3 h-3" />
-                                  <span>Remove 2FA</span>
-                                </button>
+                                isAdminRoot && hasSdmPerm('auth_remove') ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => row.dash && void handleSdmRemove2fa(row.dash)}
+                                    title={`Remove 2FA Authenticator from ${row.dash.username}`}
+                                    className="px-2 py-1 rounded bg-rose-600 hover:bg-rose-700 text-white font-bold text-[10px] inline-flex items-center gap-1"
+                                  >
+                                    <ShieldOff className="w-3 h-3" />
+                                    <span>Remove 2FA</span>
+                                  </button>
+                                ) : (
+                                  <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-bold">
+                                    2FA ON
+                                  </span>
+                                )
                               ) : (
                                 <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-500 text-[10px] font-bold">
                                   2FA OFF
@@ -4541,167 +4654,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                       </tbody>
                     </table>
                   </div>
-                </section>
-
-                {/* Connected Dashboard Desks & Multi-Login Operators (Created & Connected by SDM) */}
-                <section className="rounded-lg bg-white border border-indigo-200 shadow-sm overflow-hidden">
-                  <div className="bg-indigo-950 text-white px-5 py-3 flex flex-wrap items-center justify-between gap-3">
-                    <div>
-                      <h2 className="font-display font-bold text-base text-[#f5cc2e] flex items-center gap-2">
-                        <Layers className="w-4 h-4" />
-                        <span>Connected Dashboard Desks &amp; Multi-Login Operators</span>
-                        <span className="px-2 py-0.5 rounded bg-white/15 text-white text-[11px] font-mono">
-                          {myDashboardDesks.length} Desk(s)
-                        </span>
-                      </h2>
-                      <p className="text-[11px] text-indigo-200">
-                        Connected to your Master by SDM. Pending Deposit/Withdraw and Manual Client creation operate directly on the connected Dashboard desk.
-                      </p>
-                    </div>
-                  </div>
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-left text-xs border-collapse">
-                      <thead>
-                        <tr className="bg-slate-100 text-slate-800 border-b border-slate-200">
-                          <th className="px-4 py-2.5">Username</th>
-                          <th className="px-4 py-2.5">Desk Role</th>
-                          <th className="px-4 py-2.5">2FA Status</th>
-                          <th className="px-4 py-2.5">Status</th>
-                          <th className="px-4 py-2.5 text-center">Action</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-200">
-                        {myDashboardDesks.length === 0 ? (
-                          <tr>
-                            <td colSpan={5} className="py-5 text-center text-slate-500">
-                              No Dashboard desk connected to this Master yet. Ask SDM to create and connect a Dashboard desk.
-                            </td>
-                          </tr>
-                        ) : (
-                          myDashboardDesks.map((d) => (
-                            <tr key={d.id} className="hover:bg-slate-50">
-                              <td className="px-4 py-2.5 font-bold text-slate-900">
-                                {d.username}{' '}
-                                <span className="font-normal text-slate-500">({d.displayName})</span>
-                              </td>
-                              <td className="px-4 py-2.5">
-                                <span
-                                  className={`px-2 py-0.5 rounded font-bold text-[10px] ${
-                                    d.isMultiLogin
-                                      ? 'bg-purple-100 text-purple-800'
-                                      : 'bg-indigo-100 text-indigo-800'
-                                  }`}
-                                >
-                                  {d.isMultiLogin ? 'MULTI-LOGIN STAFF' : 'PRIMARY DASHBOARD'}
-                                </span>
-                              </td>
-                              <td className="px-4 py-2.5">
-                                <span
-                                  className={`px-2 py-0.5 rounded font-bold text-[10px] ${
-                                    d.twoFactorEnabled
-                                      ? 'bg-emerald-100 text-emerald-800'
-                                      : 'bg-slate-100 text-slate-500'
-                                  }`}
-                                >
-                                  {d.twoFactorEnabled ? '2FA ACTIVE' : '2FA OFF'}
-                                </span>
-                              </td>
-                              <td className="px-4 py-2.5">
-                                <span
-                                  className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                                    d.userLocked ? 'bg-rose-100 text-rose-800' : 'bg-emerald-100 text-emerald-800'
-                                  }`}
-                                >
-                                  {d.userLocked ? 'LOCKED' : 'ACTIVE'}
-                                </span>
-                              </td>
-                              <td className="px-4 py-2.5">
-                                <div className="flex items-center justify-center gap-2">
-                                  <button
-                                    type="button"
-                                    title="P - Reset Dashboard Password"
-                                    onClick={() => {
-                                      setResetPwTarget(d);
-                                      setResetPwValue('');
-                                      setResetPwCallerPw('');
-                                      setResetPwError('');
-                                    }}
-                                    className="px-2.5 h-7 rounded bg-[#0e7490] hover:bg-[#0891b2] text-white font-bold text-[10px] inline-flex items-center gap-1 whitespace-nowrap"
-                                  >
-                                    <KeyRound className="w-3 h-3" />
-                                    <span>Reset PW (P)</span>
-                                  </button>
-                                </div>
-                              </td>
-                            </tr>
-                          ))
-                        )}
-                      </tbody>
-                    </table>
-                  </div>
-                </section>
-
-                {/* Master Customer Support (Mobile Number / WhatsApp Link) */}
-                <section className="rounded-lg bg-white border border-emerald-200 shadow-sm overflow-hidden">
-                  <div className="bg-[#0e1914] text-white px-5 py-3 flex flex-wrap items-center justify-between gap-3">
-                    <div>
-                      <h2 className="font-display font-bold text-base text-[#f5cc2e] flex items-center gap-2">
-                        <MessageCircle className="w-4 h-4 text-emerald-400" />
-                        <span>Customer Support (Mobile / WhatsApp Link)</span>
-                      </h2>
-                      <p className="text-[11px] text-neutral-300">
-                        Enter your branch Mobile Number or WhatsApp chat link so your clients can contact support directly.
-                      </p>
-                    </div>
-                  </div>
-                  <form onSubmit={handleSaveSupportSettings} className="p-4 sm:p-5 grid grid-cols-1 md:grid-cols-3 gap-3 items-end text-xs">
-                    <div>
-                      <label className="block font-bold text-slate-700 mb-1 flex items-center gap-1.5">
-                        <Phone className="w-3.5 h-3.5 text-emerald-700" />
-                        Support Mobile Number
-                      </label>
-                      <input
-                        type="text"
-                        value={supportPhoneDraft}
-                        onChange={(e) => {
-                          setSupportDirty(true);
-                          setSupportPhoneDraft(e.target.value);
-                        }}
-                        placeholder="+919876543210"
-                        className="w-full px-3 py-2 rounded-md border border-slate-300 font-mono text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                      />
-                    </div>
-                    <div>
-                      <label className="block font-bold text-slate-700 mb-1 flex items-center gap-1.5">
-                        <MessageCircle className="w-3.5 h-3.5 text-emerald-700" />
-                        WhatsApp Link or Number
-                      </label>
-                      <input
-                        type="text"
-                        value={supportWhatsappDraft}
-                        onChange={(e) => {
-                          setSupportDirty(true);
-                          setSupportWhatsappDraft(e.target.value);
-                        }}
-                        placeholder="https://wa.me/919876543210 or 9876543210"
-                        className="w-full px-3 py-2 rounded-md border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                      />
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="submit"
-                        disabled={supportBusy}
-                        className="w-full md:w-auto px-5 py-2.5 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs shadow-sm disabled:opacity-60"
-                      >
-                        {supportBusy ? 'Saving...' : 'Update Support Link'}
-                      </button>
-                    </div>
-                    {supportError && (
-                      <div className="md:col-span-3 p-2.5 rounded bg-rose-50 border border-rose-200 text-rose-700 font-semibold">
-                        {supportError}
-                      </div>
-                    )}
-                  </form>
                 </section>
               </>
             )}
@@ -5846,7 +5798,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         )}
 
         {/* 1B. DEDICATED UPLINE–DOWNLINE HIERARCHY TREE VIEW */}
-        {activeView === 'upline_tree' && (
+        {activeView === 'upline_tree' && isViewAllowedForSdmMulti('upline_tree') && (
           <UplineDownlineTree
             accounts={accounts}
             currentAccountId={account.id}
@@ -5865,7 +5817,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         )}
 
         {/* 2A. USER MANAGEMENT (Screenshot layout: 5 Summary Cards + Full Downline Table with D / W / S / S / P) */}
-        {activeView === 'user_management' && (
+        {activeView === 'user_management' && isViewAllowedForSdmMulti('user_management') && (
           <div className="space-y-4">
             {/* Toolbar */}
             <div className="rounded-lg bg-white border border-slate-200 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
@@ -6933,9 +6885,92 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           </div>
         )}
 
-        {/* 3. DEPOSIT & WITHDRAW QUEUE */}
-        {activeView === 'dw_requests' && (
+        {/* 3. DEPOSIT & WITHDRAW QUEUE (SDM View-Only & Dashboard Desk) */}
+        {activeView === 'dw_requests' && (isDashboardDesk || (isAdminRoot && isViewAllowedForSdmMulti('dw_requests'))) && (
           <div className="space-y-4">
+            {isAdminRoot && (!isMultiLoginStaff || hasSdmPerm('branch_dw_monitor')) && (
+              <section className="rounded-lg bg-white border border-slate-200 shadow-sm overflow-hidden">
+                <div className="bg-[#0f172a] text-white px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 className="font-display font-bold text-base text-[#f5cc2e] flex flex-wrap items-center gap-2">
+                      <Layers className="w-4 h-4" />
+                      <span>All Created Dashboards · Branch Deposit &amp; Withdraw Monitor</span>
+                      <span className="px-2 py-0.5 rounded bg-white/15 text-neutral-100 text-[10px] font-mono">
+                        VIEW ONLY · NO APPROVE / REJECT
+                      </span>
+                    </h2>
+                    <p className="text-[11px] text-slate-300 mt-0.5">
+                      Live totals for every created Dashboard Desk &amp; Branch. Approvals &amp; rejections happen strictly inside each Dashboard Desk.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 text-xs tabular-nums">
+                    <span className="px-2.5 py-1 rounded bg-white/10 font-mono">
+                      Dashboards: <strong>{dashboardMonitorSummary.totalDashboards}</strong>
+                    </span>
+                    <span className="px-2.5 py-1 rounded bg-amber-600/85 font-mono">
+                      Pend. Dep: <strong>{dashboardMonitorSummary.totals.pendingDepCount}</strong>
+                    </span>
+                    <span className="px-2.5 py-1 rounded bg-orange-600/85 font-mono">
+                      Pend. Wdrl: <strong>{dashboardMonitorSummary.totals.pendingWdrlCount}</strong>
+                    </span>
+                  </div>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs border-collapse">
+                    <thead>
+                      <tr className="bg-slate-100 text-slate-800 border-b border-slate-200">
+                        <th className="px-4 py-2.5">Dashboard Desk</th>
+                        <th className="px-4 py-2.5">Branch / Master</th>
+                        <th className="px-4 py-2.5 text-right">Pool Chips</th>
+                        <th className="px-4 py-2.5 text-right text-amber-800">Pending Deposit</th>
+                        <th className="px-4 py-2.5 text-right text-emerald-800">Approved Deposit</th>
+                        <th className="px-4 py-2.5 text-right text-orange-800">Pending Withdraw</th>
+                        <th className="px-4 py-2.5 text-right text-sky-800">Approved Withdraw</th>
+                        <th className="px-4 py-2.5 text-right text-rose-700">Rejected</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200 tabular-nums">
+                      {dashboardMonitorSummary.rows.length === 0 ? (
+                        <tr>
+                          <td colSpan={8} className="py-5 text-center text-slate-500">
+                            No Dashboards or Branches created yet.
+                          </td>
+                        </tr>
+                      ) : (
+                        dashboardMonitorSummary.rows.map((row) => (
+                          <tr key={row.key} className="hover:bg-slate-50">
+                            <td className="px-4 py-2.5 font-bold text-slate-900">{row.label}</td>
+                            <td className="px-4 py-2.5 text-slate-700">{row.branchLabel}</td>
+                            <td className="px-4 py-2.5 text-right font-mono font-bold text-slate-900">
+                              {row.poolChips.toLocaleString()}
+                            </td>
+                            <td className="px-4 py-2.5 text-right font-mono">
+                              <span className="font-bold text-amber-700">{row.pendingDepCount}</span>
+                              <span className="text-slate-500"> · {row.pendingDepAmount.toLocaleString()}</span>
+                            </td>
+                            <td className="px-4 py-2.5 text-right font-mono">
+                              <span className="font-bold text-emerald-700">{row.approvedDepCount}</span>
+                              <span className="text-slate-500"> · {row.approvedDepAmount.toLocaleString()}</span>
+                            </td>
+                            <td className="px-4 py-2.5 text-right font-mono">
+                              <span className="font-bold text-orange-700">{row.pendingWdrlCount}</span>
+                              <span className="text-slate-500"> · {row.pendingWdrlAmount.toLocaleString()}</span>
+                            </td>
+                            <td className="px-4 py-2.5 text-right font-mono">
+                              <span className="font-bold text-sky-700">{row.approvedWdrlCount}</span>
+                              <span className="text-slate-500"> · {row.approvedWdrlAmount.toLocaleString()}</span>
+                            </td>
+                            <td className="px-4 py-2.5 text-right font-mono font-semibold text-rose-600">
+                              {row.rejectedCount}
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+            )}
             {/* Dashboard Payment Account Info Banner (Managed in Dashboard Desk Only) */}
             <section className="rounded-lg bg-[#0b0b0b] text-white border border-amber-400/30 p-5 flex flex-wrap items-center justify-between gap-4">
               <div className="space-y-1">
@@ -6955,11 +6990,11 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h2 className="font-display font-bold text-lg text-slate-900">
-                    All Branches Deposit &amp; Withdraw Queue {isAdminRoot ? '(View-Only Monitor)' : ''}
+                    All Branches Deposit &amp; Withdraw Queue {!isDashboardDesk ? '(View-Only Monitor)' : ''}
                   </h2>
                   <p className="text-xs text-slate-500">
-                    {isAdminRoot
-                      ? 'Monitor Pending, Approved, and Rejected requests across all Dashboards & Branches. Approvals happen strictly inside each connected Dashboard Desk.'
+                    {!isDashboardDesk
+                      ? 'Monitor Pending, Approved, and Rejected requests across Dashboards & Branches. Approvals & rejections happen strictly inside each connected Dashboard Desk.'
                       : 'Filter Pending / Approved / Rejected requests, check uploaded deposit slips, filter by date range, enter approval/rejection reason, or download CSV.'}
                   </p>
                 </div>
@@ -7056,7 +7091,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2 text-xs">
-                  {isAdminRoot && (
+                  {!isDashboardDesk && (
                     <select
                       value={dwBranchFilter}
                       onChange={(e) => setDwBranchFilter(e.target.value)}
@@ -7189,7 +7224,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                           </td>
                           <td className="px-3 py-2.5 text-right whitespace-nowrap">
                             {req.status === 'PENDING' ? (
-                              isAdminRoot ? (
+                              !isDashboardDesk ? (
                                 <span className="px-2.5 py-1 rounded bg-slate-100 text-slate-600 font-semibold text-[11px]">
                                   View Only · Desk Approves
                                 </span>
@@ -7228,7 +7263,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         )}
 
         {/* 4. SETTLEMENT PAGE (Green Receivable & Red Payable - MAIN ADMIN SDM ONLY) */}
-        {activeView === 'settlement_page' && isAdminRoot && (
+        {activeView === 'settlement_page' && isAdminRoot && isViewAllowedForSdmMulti('settlement_page') && (
           <div className="space-y-4">
             <section className="rounded-lg bg-white border border-slate-200 p-4 shadow-sm flex flex-wrap items-center justify-between gap-3">
               <div className="space-y-1">
@@ -7472,7 +7507,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         )}
 
         {/* 5. GAME APIS & FREE CASINO HUB */}
-        {activeView === 'game_apis' && isAdminRoot && (
+        {activeView === 'game_apis' && isPrimarySdm && (
           <div className="space-y-6">
             <section className="rounded-lg bg-white border border-slate-200 p-5 space-y-4">
               <div className="pb-3 border-b border-slate-200">
@@ -7848,7 +7883,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         )}
 
         {/* 6. BET LIST */}
-        {activeView === 'bet_list' && (
+        {activeView === 'bet_list' && isViewAllowedForSdmMulti('bet_list') && (
           <section className="rounded-lg bg-white border border-slate-200 p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <h2 className="font-display font-bold text-lg text-slate-900">Exchange & Casino Bet List</h2>
@@ -7947,7 +7982,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         )}
 
         {/* 7. SETTLEMENT REPORT */}
-        {activeView === 'settlement_report' && (() => {
+        {activeView === 'settlement_report' && isViewAllowedForSdmMulti('settlement_report') && (() => {
           const isAutoRecord = (s: SettlementRecord) =>
             s.transactionType === 'AUTO' ||
             s.method === 'AUTO' ||
@@ -8134,7 +8169,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         {/* 8. STATEMENTS */}
         {(activeView === 'my_statement' ||
           activeView === 'admin_statement' ||
-          activeView === 'user_statement') && (
+          activeView === 'user_statement') &&
+          isViewAllowedForSdmMulti('my_statement') && (
           <section className="rounded-lg bg-white border border-slate-200 p-5 space-y-4">
             <h2 className="font-display font-bold text-lg text-slate-900">
               {activeView === 'my_statement' && 'My Account Statement'}
@@ -8205,7 +8241,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         )}
 
         {/* 9. USER HISTORY */}
-        {activeView === 'user_history' && (
+        {activeView === 'user_history' && isViewAllowedForSdmMulti('user_history') && (
           <section className="rounded-lg bg-white border border-slate-200 p-5 space-y-4">
             <h2 className="font-display font-bold text-lg text-slate-900">User & Branch Audit History</h2>
             <div className="overflow-x-auto">
@@ -8236,7 +8272,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         )}
 
         {/* 10. P/L STATEMENT & AFFILIATE DAILY REPORT */}
-        {(activeView === 'pl_statement' || activeView === 'affiliate_report') && (
+        {(activeView === 'pl_statement' || activeView === 'affiliate_report') &&
+          isViewAllowedForSdmMulti('pl_statement') && (
           <div className="space-y-6">
             {activeView === 'pl_statement' && <BranchPLChart trends={plTrends30d} />}
             <section className="rounded-lg bg-white border border-slate-200 p-5 space-y-4">
@@ -8329,7 +8366,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         )}
 
         {/* 11. MARKET ANALYSIS */}
-        {activeView === 'market_analysis' && (
+        {activeView === 'market_analysis' && isViewAllowedForSdmMulti('market_analysis') && (
           <section className="rounded-lg bg-white border border-slate-200 p-5 space-y-4">
             <div>
               <h2 className="font-display font-bold text-lg text-slate-900">

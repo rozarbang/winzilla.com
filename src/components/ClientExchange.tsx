@@ -1467,7 +1467,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
         paymentAccountId: dwModalOpen === 'DEPOSIT' ? activePayment?.id : undefined,
       };
 
-      if (dwModalOpen === 'WITHDRAW') {
+      if (dwModalOpen === 'WITHDRAW' && !useSavedBank) {
         payload.withdrawPassword = clientAccount?.hasWithdrawPassword ? wdrSubmitPassword : wdrCreatePassword;
       }
 
@@ -1500,7 +1500,10 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
         }
         setDwStatusMsg({
           ok: true,
-          text: `${dwModalOpen} request of ${dwAmount.toLocaleString()} submitted (Pending Dashboard Desk approval).`,
+          text:
+            dwModalOpen === 'WITHDRAW'
+              ? `Withdraw request of ${dwAmount.toLocaleString()} submitted — points deducted immediately (auto-refunded if rejected).`
+              : `${dwModalOpen} request of ${dwAmount.toLocaleString()} submitted (Pending Dashboard Desk approval).`,
         });
         setDwReference('');
         setDwSlipImage('');
@@ -5646,8 +5649,9 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                 </div>
               )}
 
-              {dwModalOpen === 'WITHDRAW' && (
-                clientAccount?.hasWithdrawPassword ? (
+              {dwModalOpen === 'WITHDRAW' &&
+                !(dwMethod === 'BANK' && wdrBankFormMode === 'saved' && savedWithdrawAccounts.length > 0) &&
+                (clientAccount?.hasWithdrawPassword ? (
                   <div>
                     <label className="block text-[#f5cc2e] font-bold mb-1">
                       Withdraw Password
@@ -5672,7 +5676,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                     </div>
                   </div>
                 ) : (
-                  (dwMethod !== 'BANK' || wdrBankFormMode === 'saved') && (
+                  dwMethod !== 'BANK' && (
                     <div>
                       <label className="block text-[#f5cc2e] font-bold mb-1">
                         Create Withdraw Password (Min 6 chars)
@@ -5699,8 +5703,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                       </div>
                     </div>
                   )
-                )
-              )}
+                ))}
 
               {dwStatusMsg && (
                 <div
