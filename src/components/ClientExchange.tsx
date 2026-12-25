@@ -1346,40 +1346,168 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
         );
         if (!res.ok || cancelled) return;
         const json = await res.json();
-        const markets: any[] = Array.isArray(json?.data?.t1)
-          ? json.data.t1
-          : Array.isArray(json?.data)
-            ? json.data
-            : Array.isArray(json?.t1)
-              ? json.t1
-              : [];
-        const mo = markets.find((m) => String(m?.mname || '').toUpperCase().includes('MATCH_ODDS')) || markets[0];
-        const bm = markets.find((m) => String(m?.mname || '').toUpperCase().includes('BOOKMAKER'));
-        const fancyMarkets = markets.filter((m) => {
-          const mn = String(m?.mname || m?.gtype || '').toUpperCase();
-          return mn.includes('FANCY') || mn.includes('SESSION');
-        });
-        const fancyLines: FancyLine[] = [];
-        for (const fm of fancyMarkets) {
-          const secs = Array.isArray(fm?.section) ? fm.section : [];
-          for (let i = 0; i < Math.min(secs.length, 12); i += 1) {
-            const s = secs[i];
-            const oddsList = Array.isArray(s?.odds) ? s.odds : [];
-            const lay = oddsList.find((o: any) => String(o?.otype || '').toLowerCase() === 'lay');
-            const back = oddsList.find((o: any) => String(o?.otype || '').toLowerCase() === 'back');
-            fancyLines.push({
-              id: String(s?.sid || `dm-f-${fancyLines.length}`),
-              title: String(s?.nat || s?.name || `Session ${fancyLines.length + 1}`),
-              noRun: Number(lay?.odds ?? s?.noRun ?? 0) || 0,
-              noPrice: Number(lay?.size ?? s?.noPrice ?? 100) || 100,
-              yesRun: Number(back?.odds ?? s?.yesRun ?? 0) || 0,
-              yesPrice: Number(back?.size ?? s?.yesPrice ?? 100) || 100,
-              locked: String(s?.gstatus || '').toUpperCase() === 'SUSPENDED',
-            });
+
+        const serverParsed = json?._parsed && typeof json._parsed === 'object' ? json._parsed : null;
+        let runners: OddsRunner[] | undefined =
+          Array.isArray(serverParsed?.runners) && serverParsed.runners.length > 0
+            ? serverParsed.runners
+            : undefined;
+        let bmRunners: OddsRunner[] | undefined =
+          Array.isArray(serverParsed?.bmRunners) && serverParsed.bmRunners.length > 0
+            ? serverParsed.bmRunners
+            : undefined;
+        let fancyLines: FancyLine[] =
+          Array.isArray(serverParsed?.fancyLines) && serverParsed.fancyLines.length > 0
+            ? serverParsed.fancyLines
+            : [];
+
+        // Client fallback parser for cached/raw responses without _parsed
+        if (!runners || !bmRunners || fancyLines.length === 0) {
+          const toArr = (v: unknown): any[] => (Array.isArray(v) ? v : []);
+          const root =
+            (json?.data?.data && typeof json.data.data === 'object' ? json.data.data : null) ||
+            (json?.data && typeof json.data === 'object' ? json.data : null) ||
+            json ||
+            {};
+          const isFancyLabel = (raw: string): boolean => {
+            const mn = raw.toUpperCase();
+            return (
+              mn.includes('FANCY') ||
+              mn.includes('SESSION') ||
+              mn.includes('NORMAL') ||
+              mn.includes('METER') ||
+              mn.includes('ODD') ||
+              mn.includes('KHADO') ||
+              mn.includes('OVER') ||
+              mn.includes('BALL') ||
+              mn.includes('LINE') ||
+              mn.includes('WICKET') ||
+              mn.includes('RUN') ||
+              mn.includes('TOSS') ||
+              mn.includes('BOUNDARY') ||
+              mn.includes('INNINGS') ||
+              mn.includes('PARTNERSHIP') ||
+              mn.includes('PLAYER')
+            );
+          };
+          const markets: any[] = [
+            ...toArr(root?.t1),
+            ...toArr(root?.markets),
+            ...(Array.isArray(json?.data) ? json.data : []),
+            ...toArr(json?.t1),
+          ];
+          if (!runners) {
+            const mo =
+              markets.find((m) => String(m?.mname || '').toUpperCase().includes('MATCH_ODDS')) ||
+              markets[0];
+            runners = parseSections(mo);
+          }
+          if (!bmRunners) {
+            const bm =
+              markets.find((m) => String(m?.mname || '').toUpperCase().includes('BOOKMAKER')) ||
+              toArr(root?.t2)[0];
+            bmRunners = parseSections(bm);
+          }
+          if (fancyLines.length === 0) {
+            const collected: FancyLine[] = [];
+            const seen = new Set<string>();
+            const pushFancyRow = (s: any, fallbackCat: string) => {
+              if (!s || typeof s !== 'object' || collected.length >= 60) return;
+              const title = String(
+                s?.nat || s?.name || s?.RunnerName || s?.runnerName || s?.rname || s?.title || s?.mname || ''
+              ).trim();
+              if (!title) return;
+              const id = String(s?.sid || s?.mid || s?.SelectionId || `dm-f-${collected.length}`);
+              const key = `${id}:${title.toLowerCase()}`;
+              if (seen.has(key)) return;
+              seen.add(key);
+              const oddsList = Array.isArray(s?.odds) ? s.odds : [];
+              const pick = (side: 'back' | 'lay') => {
+                const match = oddsList.filter((o: any) =>
+                  String(o?.otype || o?.oname || '').toLowerCase().includes(side)
+                );
+                const best =
+                  match.find((o: any) => {
+                    const on = String(o?.oname || '').toLowerCase();
+                    return (on.endsWith('1') || Number(o?.tno) === 0) && Number(o?.odds ?? o?.price ?? 0) > 0;
+                  }) ||
+                  match.find((o: any) => Number(o?.odds ?? o?.price ?? 0) > 0) ||
+                  match[0];
+                if (best) {
+                  const run = Number(best?.odds ?? best?.price ?? 0);
+                  const rate = Number(best?.size ?? 100);
+                  return {
+                    run: Number.isFinite(run) && run > 0 ? run : 0,
+                    rate: Number.isFinite(rate) && rate > 0 ? rate : 100,
+                  };
+                }
+                const rawRun =
+                  side === 'back'
+                    ? s?.yesRun ?? s?.BackPrice1 ?? s?.b1 ?? s?.back1 ?? s?.b
+                    : s?.noRun ?? s?.LayPrice1 ?? s?.l1 ?? s?.lay1 ?? s?.l;
+                const rawRate =
+                  side === 'back'
+                    ? s?.yesPrice ?? s?.BackSize1 ?? s?.bs1 ?? s?.backSize ?? 100
+                    : s?.noPrice ?? s?.LaySize1 ?? s?.ls1 ?? s?.laySize ?? 100;
+                const run = Number(rawRun ?? 0);
+                const rate = Number(rawRate ?? 100);
+                return {
+                  run: Number.isFinite(run) && run > 0 ? run : 0,
+                  rate: Number.isFinite(rate) && rate > 0 ? rate : 100,
+                };
+              };
+              const lay = pick('lay');
+              const back = pick('back');
+              const st = String(s?.gstatus ?? s?.GameStatus ?? s?.status ?? '').trim().toUpperCase();
+              const isSusp = st.includes('SUSPEND') || st.includes('BALL') || st.includes('CLOSED') || st.includes('LOCK');
+              const cat = String(s?.gtype || s?.mname || fallbackCat || 'FANCY')
+                .replace(/_/g, ' ')
+                .trim()
+                .toUpperCase();
+              collected.push({
+                id,
+                title,
+                noRun: lay.run,
+                noPrice: lay.rate,
+                yesRun: back.run,
+                yesPrice: back.rate,
+                locked: isSusp || (lay.run <= 0 && back.run <= 0),
+                ...(cat && cat !== 'FANCY' ? { category: cat } : {}),
+                ...(isSusp ? { statusLabel: st.includes('BALL') ? 'BALL RUNNING' : 'SUSPENDED' } : {}),
+              });
+            };
+            const fancyContainers = [
+              ...markets.filter((m) => {
+                const mn = String(m?.mname || m?.gtype || '').toUpperCase();
+                return !mn.includes('BOOKMAKER') && !mn.includes('MATCH_ODDS') && isFancyLabel(mn);
+              }),
+              ...toArr(root?.t3),
+              ...toArr(root?.t4),
+              ...toArr(root?.fancy),
+              ...toArr(root?.fancy1),
+              ...toArr(root?.normal),
+              ...toArr(root?.sessions),
+              ...toArr(root?.session),
+              ...toArr(root?.meter),
+              ...toArr(root?.khado),
+              ...toArr(root?.oddeven),
+              ...toArr(json?.t3),
+              ...toArr(json?.fancy),
+            ];
+            for (const fc of fancyContainers) {
+              if (!fc || typeof fc !== 'object') continue;
+              const cat = String(fc?.mname || fc?.gtype || 'FANCY');
+              const secs = Array.isArray(fc?.section) ? fc.section : Array.isArray(fc?.runners) ? fc.runners : [];
+              if (secs.length > 0) {
+                for (const s of secs) pushFancyRow(s, cat);
+              } else {
+                pushFancyRow(fc, cat);
+              }
+            }
+            fancyLines = collected;
           }
         }
-        const runners = parseSections(mo);
-        const bmRunners = parseSections(bm);
+
         if (!cancelled && (runners || bmRunners || fancyLines.length > 0)) {
           setDiamondMatchOverlay((prev) => ({
             matchId,
@@ -1840,6 +1968,23 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
   const handleSubmitDwRequest = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!dwModalOpen || !authToken) return;
+    if (dwModalOpen === 'DEPOSIT') {
+      if (!Number.isFinite(dwAmount) || dwAmount <= 0) {
+        setDwStatusMsg({ ok: false, text: 'Please enter a valid deposit amount.' });
+        return;
+      }
+      if (!dwReference.trim()) {
+        setDwStatusMsg({ ok: false, text: 'Please enter UTR / Transaction Reference.' });
+        return;
+      }
+      if (!dwSlipImage) {
+        setDwStatusMsg({
+          ok: false,
+          text: 'Payment slip screenshot is mandatory. Please upload your payment slip to submit deposit.',
+        });
+        return;
+      }
+    }
     setDwSubmitting(true);
     setDwStatusMsg(null);
     try {
@@ -2671,26 +2816,69 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                             </button>
                           )}
                         </div>
-                        <div className="p-2.5 rounded-lg bg-white/5 border border-white/10 flex items-center justify-between gap-2">
-                          <div className="min-w-0">
-                            <div className="text-[10px] text-[#b9b092] uppercase">Bank Account No</div>
-                            <div className="font-mono font-bold text-white truncate">{activePayment.accountNumber || '-'}</div>
-                            <div className="text-[11px] text-[#c7bfa2] truncate">IFSC: {activePayment.ifscCode || '-'}</div>
+                        <div className="p-2.5 rounded-lg bg-white/5 border border-white/10 space-y-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="text-[10px] text-[#b9b092] uppercase">Bank Account No</div>
+                              <div className="font-mono font-bold text-white truncate">{activePayment.accountNumber || '-'}</div>
+                            </div>
+                            {activePayment.accountNumber && (
+                              <button
+                                type="button"
+                                onClick={() => copyPaymentField('wallet-acc', activePayment.accountNumber)}
+                                className="px-2 py-1 rounded bg-[#f5cc2e] text-[#14120a] font-bold text-[10px] shrink-0"
+                              >
+                                {copiedPaymentField === 'wallet-acc' ? 'Copied' : 'Copy'}
+                              </button>
+                            )}
                           </div>
-                          {activePayment.accountNumber && (
-                            <button
-                              type="button"
-                              onClick={() => copyPaymentField('wallet-acc', activePayment.accountNumber)}
-                              className="px-2 py-1 rounded bg-[#f5cc2e] text-[#14120a] font-bold text-[10px] shrink-0"
-                            >
-                              {copiedPaymentField === 'wallet-acc' ? 'Copied' : 'Copy'}
-                            </button>
-                          )}
+                          <div className="flex items-center justify-between gap-2 pt-1 border-t border-white/10">
+                            <div className="min-w-0">
+                              <div className="text-[10px] text-[#b9b092] uppercase">IFSC Code</div>
+                              <div className="font-mono font-bold text-[#f5cc2e] truncate">{activePayment.ifscCode || '-'}</div>
+                            </div>
+                            {activePayment.ifscCode && (
+                              <button
+                                type="button"
+                                onClick={() => copyPaymentField('wallet-ifsc', activePayment.ifscCode)}
+                                className="px-2 py-1 rounded bg-[#f5cc2e] text-[#14120a] font-bold text-[10px] shrink-0"
+                              >
+                                {copiedPaymentField === 'wallet-ifsc' ? 'Copied' : 'Copy'}
+                              </button>
+                            )}
+                          </div>
                         </div>
-                        <div className="p-2.5 rounded-lg bg-white/5 border border-white/10">
-                          <div className="text-[10px] text-[#b9b092] uppercase">Bank &amp; Holder</div>
-                          <div className="font-bold text-white truncate">{activePayment.bankName || '-'}</div>
-                          <div className="text-[11px] text-[#c7bfa2] truncate">{activePayment.accountHolder || '-'}</div>
+                        <div className="p-2.5 rounded-lg bg-white/5 border border-white/10 space-y-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="text-[10px] text-[#b9b092] uppercase">Bank Name</div>
+                              <div className="font-bold text-white truncate">{activePayment.bankName || '-'}</div>
+                            </div>
+                            {activePayment.bankName && (
+                              <button
+                                type="button"
+                                onClick={() => copyPaymentField('wallet-bank', activePayment.bankName)}
+                                className="px-2 py-1 rounded bg-[#f5cc2e] text-[#14120a] font-bold text-[10px] shrink-0"
+                              >
+                                {copiedPaymentField === 'wallet-bank' ? 'Copied' : 'Copy'}
+                              </button>
+                            )}
+                          </div>
+                          <div className="flex items-center justify-between gap-2 pt-1 border-t border-white/10">
+                            <div className="min-w-0">
+                              <div className="text-[10px] text-[#b9b092] uppercase">Account Holder Name</div>
+                              <div className="font-semibold text-[#e5dec2] truncate">{activePayment.accountHolder || '-'}</div>
+                            </div>
+                            {activePayment.accountHolder && (
+                              <button
+                                type="button"
+                                onClick={() => copyPaymentField('wallet-holder', activePayment.accountHolder)}
+                                className="px-2 py-1 rounded bg-[#f5cc2e] text-[#14120a] font-bold text-[10px] shrink-0"
+                              >
+                                {copiedPaymentField === 'wallet-holder' ? 'Copied' : 'Copy'}
+                              </button>
+                            )}
+                          </div>
                         </div>
                       </div>
                       {activePayment.note && (
@@ -3458,7 +3646,10 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                   </div>
 
                   {/* 2. BOOKMAKER MARKET (0% Commission Instant Market) */}
-                  {selectedMatch.hasBM && !selectedMatch.betLocked && (
+                  {selectedMatch.hasBM &&
+                    (!selectedMatch.id.startsWith('dm-') ||
+                      (selectedMatch.bmRunners && selectedMatch.bmRunners.length > 0)) &&
+                    !selectedMatch.betLocked && (
                     <div className="rounded-xl bg-[#252110] border border-[#f5cc2e]/25 overflow-hidden">
                       <div className="bg-[#14120a] px-4 py-2.5 border-b border-[#f5cc2e]/20 flex items-center justify-between">
                         <span className="font-display font-bold text-sm text-[#f5cc2e] uppercase">
@@ -3478,21 +3669,23 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                             <div className="col-span-3">
                               <button
                                 type="button"
+                                disabled={bmRunner.backPrice <= 1}
                                 onClick={() => handleSelectOdds(selectedMatch, bmRunner, 'BACK', 'BM')}
-                                className="w-full py-1.5 rounded bg-[#72bbef] hover:bg-[#52acee] text-[#111827] text-center font-mono tabular-nums"
+                                className="w-full py-1.5 rounded bg-[#72bbef] hover:bg-[#52acee] text-[#111827] text-center font-mono tabular-nums disabled:opacity-50 disabled:cursor-not-allowed"
                               >
-                                <div className="text-xs font-extrabold">{bmRunner.backPrice}</div>
-                                <div className="text-[9px] font-semibold text-slate-800">{bmRunner.backSize}</div>
+                                <div className="text-xs font-extrabold">{bmRunner.backPrice > 1 ? bmRunner.backPrice : '-'}</div>
+                                <div className="text-[9px] font-semibold text-slate-800">{bmRunner.backPrice > 1 ? bmRunner.backSize : ''}</div>
                               </button>
                             </div>
                             <div className="col-span-3">
                               <button
                                 type="button"
+                                disabled={bmRunner.layPrice <= 1}
                                 onClick={() => handleSelectOdds(selectedMatch, bmRunner, 'LAY', 'BM')}
-                                className="w-full py-1.5 rounded bg-[#faa9ba] hover:bg-[#f78da4] text-[#111827] text-center font-mono tabular-nums"
+                                className="w-full py-1.5 rounded bg-[#faa9ba] hover:bg-[#f78da4] text-[#111827] text-center font-mono tabular-nums disabled:opacity-50 disabled:cursor-not-allowed"
                               >
-                                <div className="text-xs font-extrabold">{bmRunner.layPrice}</div>
-                                <div className="text-[9px] font-semibold text-slate-800">{bmRunner.laySize}</div>
+                                <div className="text-xs font-extrabold">{bmRunner.layPrice > 1 ? bmRunner.layPrice : '-'}</div>
+                                <div className="text-[9px] font-semibold text-slate-800">{bmRunner.layPrice > 1 ? bmRunner.laySize : ''}</div>
                               </button>
                             </div>
                           </div>
@@ -3502,86 +3695,111 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                   )}
 
                   {/* 3. FANCY / SESSION MARKET */}
-                  {selectedMatch.hasFancy &&
-                    selectedMatch.fancyLines &&
-                    selectedMatch.fancyLines.length > 0 &&
-                    !selectedMatch.betLocked && (
-                      <div className="rounded-xl bg-[#252110] border border-[#f5cc2e]/25 overflow-hidden">
-                        <div className="bg-[#14120a] px-4 py-2.5 border-b border-[#f5cc2e]/20 flex items-center justify-between">
-                          <span className="font-display font-bold text-sm text-[#f5cc2e] uppercase">
-                            Fancy / Session Market
-                          </span>
-                          <span className="text-[11px] font-mono text-[#c7bfa2]">NO (Khao) · YES (Lagao)</span>
-                        </div>
+                  {selectedMatch.hasFancy && !selectedMatch.betLocked && (
+                    <div className="rounded-xl bg-[#252110] border border-[#f5cc2e]/25 overflow-hidden">
+                      <div className="bg-[#14120a] px-4 py-2.5 border-b border-[#f5cc2e]/20 flex items-center justify-between gap-2">
+                        <span className="font-display font-bold text-sm text-[#f5cc2e] uppercase">
+                          Fancy / Session Market
+                          {selectedMatch.fancyLines && selectedMatch.fancyLines.length > 0 && (
+                            <span className="ml-2 text-[11px] font-mono text-[#c7bfa2] normal-case">
+                              ({selectedMatch.fancyLines.length})
+                            </span>
+                          )}
+                        </span>
+                        <span className="text-[11px] font-mono text-[#c7bfa2]">NO (Khao) · YES (Lagao)</span>
+                      </div>
+                      {selectedMatch.fancyLines && selectedMatch.fancyLines.length > 0 ? (
                         <div className="divide-y divide-white/10">
                           {selectedMatch.fancyLines.map((fl) => {
                             const noOdds = Math.max(1.05, Math.round((1 + fl.noPrice / 100) * 100) / 100);
                             const yesOdds = Math.max(1.05, Math.round((1 + fl.yesPrice / 100) * 100) / 100);
+                            const noDisabled = Boolean(fl.locked) || fl.noRun <= 0;
+                            const yesDisabled = Boolean(fl.locked) || fl.yesRun <= 0;
                             return (
                               <div
                                 key={fl.id}
                                 className="px-4 py-2.5 grid grid-cols-12 items-center gap-2 hover:bg-white/5"
                               >
                                 <div className="col-span-6">
-                                  <div className="font-semibold text-xs sm:text-sm text-white">{fl.title}</div>
-                                  <div className="text-[10px] text-[#b9b092]">Min 100 · Max 50,000</div>
+                                  <div className="font-semibold text-xs sm:text-sm text-white leading-snug">{fl.title}</div>
+                                  <div className="text-[10px] text-[#b9b092] flex items-center gap-1.5 flex-wrap">
+                                    <span>Min 100 · Max 50,000</span>
+                                    {fl.category && (
+                                      <span className="text-[#f5cc2e]/85 font-semibold">{fl.category}</span>
+                                    )}
+                                  </div>
                                 </div>
-                                <div className="col-span-3">
-                                  <button
-                                    type="button"
-                                    disabled={fl.locked}
-                                    onClick={() =>
-                                      handleSelectOdds(
-                                        selectedMatch,
-                                        {
-                                          name: `${fl.title} (NO ${fl.noRun})`,
-                                          backPrice: noOdds,
-                                          backSize: String(fl.noPrice),
-                                          layPrice: noOdds,
-                                          laySize: String(fl.noPrice),
-                                        },
-                                        'LAY',
-                                        'FANCY',
-                                        noOdds
-                                      )
-                                    }
-                                    className="w-full py-1.5 rounded bg-[#faa9ba] hover:bg-[#f78da4] text-[#111827] text-center font-mono tabular-nums disabled:opacity-50"
-                                  >
-                                    <div className="text-xs font-extrabold">{fl.noRun}</div>
-                                    <div className="text-[9px] font-semibold text-slate-800">{fl.noPrice}</div>
-                                  </button>
-                                </div>
-                                <div className="col-span-3">
-                                  <button
-                                    type="button"
-                                    disabled={fl.locked}
-                                    onClick={() =>
-                                      handleSelectOdds(
-                                        selectedMatch,
-                                        {
-                                          name: `${fl.title} (YES ${fl.yesRun})`,
-                                          backPrice: yesOdds,
-                                          backSize: String(fl.yesPrice),
-                                          layPrice: yesOdds,
-                                          laySize: String(fl.yesPrice),
-                                        },
-                                        'BACK',
-                                        'FANCY',
-                                        yesOdds
-                                      )
-                                    }
-                                    className="w-full py-1.5 rounded bg-[#72bbef] hover:bg-[#52acee] text-[#111827] text-center font-mono tabular-nums disabled:opacity-50"
-                                  >
-                                    <div className="text-xs font-extrabold">{fl.yesRun}</div>
-                                    <div className="text-[9px] font-semibold text-slate-800">{fl.yesPrice}</div>
-                                  </button>
-                                </div>
+                                {fl.statusLabel ? (
+                                  <div className="col-span-6">
+                                    <div className="w-full py-2 rounded bg-white/10 border border-white/15 text-center text-[11px] font-bold tracking-wide text-amber-300 uppercase">
+                                      {fl.statusLabel}
+                                    </div>
+                                  </div>
+                                ) : (
+                                  <>
+                                    <div className="col-span-3">
+                                      <button
+                                        type="button"
+                                        disabled={noDisabled}
+                                        onClick={() =>
+                                          handleSelectOdds(
+                                            selectedMatch,
+                                            {
+                                              name: `${fl.title} (NO ${fl.noRun})`,
+                                              backPrice: noOdds,
+                                              backSize: String(fl.noPrice),
+                                              layPrice: noOdds,
+                                              laySize: String(fl.noPrice),
+                                            },
+                                            'LAY',
+                                            'FANCY',
+                                            noOdds
+                                          )
+                                        }
+                                        className="w-full py-1.5 rounded bg-[#faa9ba] hover:bg-[#f78da4] text-[#111827] text-center font-mono tabular-nums disabled:opacity-50 disabled:cursor-not-allowed"
+                                      >
+                                        <div className="text-xs font-extrabold">{fl.noRun > 0 ? fl.noRun : '-'}</div>
+                                        <div className="text-[9px] font-semibold text-slate-800">{fl.noRun > 0 ? fl.noPrice : ''}</div>
+                                      </button>
+                                    </div>
+                                    <div className="col-span-3">
+                                      <button
+                                        type="button"
+                                        disabled={yesDisabled}
+                                        onClick={() =>
+                                          handleSelectOdds(
+                                            selectedMatch,
+                                            {
+                                              name: `${fl.title} (YES ${fl.yesRun})`,
+                                              backPrice: yesOdds,
+                                              backSize: String(fl.yesPrice),
+                                              layPrice: yesOdds,
+                                              laySize: String(fl.yesPrice),
+                                            },
+                                            'BACK',
+                                            'FANCY',
+                                            yesOdds
+                                          )
+                                        }
+                                        className="w-full py-1.5 rounded bg-[#72bbef] hover:bg-[#52acee] text-[#111827] text-center font-mono tabular-nums disabled:opacity-50 disabled:cursor-not-allowed"
+                                      >
+                                        <div className="text-xs font-extrabold">{fl.yesRun > 0 ? fl.yesRun : '-'}</div>
+                                        <div className="text-[9px] font-semibold text-slate-800">{fl.yesRun > 0 ? fl.yesPrice : ''}</div>
+                                      </button>
+                                    </div>
+                                  </>
+                                )}
                               </div>
                             );
                           })}
                         </div>
-                      </div>
-                    )}
+                      ) : (
+                        <div className="px-4 py-4 text-center text-xs text-[#c7bfa2]">
+                          No live fancy sessions are currently open from provider for this match.
+                        </div>
+                      )}
+                    </div>
+                  )}
 
                   {/* 4. MATCH OPEN BETS & INSTANT CASH OUT */}
                   {clientAccount && openMatchedBets.some((b) => b.matchId === selectedMatch.id) && (
@@ -5467,25 +5685,68 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                           </button>
                         </div>
                       )}
-                      {(activePayment.accountNumber || activePayment.bankName || activePayment.accountHolder) && (
-                        <div className="flex items-center justify-between gap-2 bg-white/5 px-2.5 py-1.5 rounded">
-                          <div className="min-w-0">
-                            <div className="text-white font-semibold truncate">
-                              {activePayment.bankName || '-'} · {activePayment.accountHolder || '-'}
+                      {(activePayment.accountNumber || activePayment.ifscCode || activePayment.bankName || activePayment.accountHolder) && (
+                        <div className="space-y-1.5">
+                          <div className="flex items-center justify-between gap-2 bg-white/5 px-2.5 py-1.5 rounded">
+                            <div className="min-w-0">
+                              <span className="text-[#b9b092]">Account Number: </span>
+                              <strong className="font-mono text-[#f5cc2e] break-all">{activePayment.accountNumber || '-'}</strong>
                             </div>
-                            <div className="font-mono text-[#f5cc2e]">
-                              A/C: {activePayment.accountNumber || '-'} · IFSC: {activePayment.ifscCode || '-'}
-                            </div>
+                            {activePayment.accountNumber && (
+                              <button
+                                type="button"
+                                onClick={() => copyPaymentField('modal-acc', activePayment.accountNumber)}
+                                className="px-2 py-0.5 rounded bg-[#f5cc2e] text-[#14120a] font-bold text-[10px] shrink-0"
+                              >
+                                {copiedPaymentField === 'modal-acc' ? 'Copied' : 'Copy'}
+                              </button>
+                            )}
                           </div>
-                          {activePayment.accountNumber && (
-                            <button
-                              type="button"
-                              onClick={() => copyPaymentField('modal-acc', activePayment.accountNumber)}
-                              className="px-2 py-0.5 rounded bg-[#f5cc2e] text-[#14120a] font-bold text-[10px] shrink-0"
-                            >
-                              {copiedPaymentField === 'modal-acc' ? 'Copied' : 'Copy'}
-                            </button>
-                          )}
+                          <div className="flex items-center justify-between gap-2 bg-white/5 px-2.5 py-1.5 rounded">
+                            <div className="min-w-0">
+                              <span className="text-[#b9b092]">IFSC Code: </span>
+                              <strong className="font-mono text-[#f5cc2e] break-all">{activePayment.ifscCode || '-'}</strong>
+                            </div>
+                            {activePayment.ifscCode && (
+                              <button
+                                type="button"
+                                onClick={() => copyPaymentField('modal-ifsc', activePayment.ifscCode)}
+                                className="px-2 py-0.5 rounded bg-[#f5cc2e] text-[#14120a] font-bold text-[10px] shrink-0"
+                              >
+                                {copiedPaymentField === 'modal-ifsc' ? 'Copied' : 'Copy'}
+                              </button>
+                            )}
+                          </div>
+                          <div className="flex items-center justify-between gap-2 bg-white/5 px-2.5 py-1.5 rounded">
+                            <div className="min-w-0">
+                              <span className="text-[#b9b092]">Bank Name: </span>
+                              <strong className="text-white">{activePayment.bankName || '-'}</strong>
+                            </div>
+                            {activePayment.bankName && (
+                              <button
+                                type="button"
+                                onClick={() => copyPaymentField('modal-bank', activePayment.bankName)}
+                                className="px-2 py-0.5 rounded bg-[#f5cc2e] text-[#14120a] font-bold text-[10px] shrink-0"
+                              >
+                                {copiedPaymentField === 'modal-bank' ? 'Copied' : 'Copy'}
+                              </button>
+                            )}
+                          </div>
+                          <div className="flex items-center justify-between gap-2 bg-white/5 px-2.5 py-1.5 rounded">
+                            <div className="min-w-0">
+                              <span className="text-[#b9b092]">Holder Name: </span>
+                              <strong className="text-white">{activePayment.accountHolder || '-'}</strong>
+                            </div>
+                            {activePayment.accountHolder && (
+                              <button
+                                type="button"
+                                onClick={() => copyPaymentField('modal-holder', activePayment.accountHolder)}
+                                className="px-2 py-0.5 rounded bg-[#f5cc2e] text-[#14120a] font-bold text-[10px] shrink-0"
+                              >
+                                {copiedPaymentField === 'modal-holder' ? 'Copied' : 'Copy'}
+                              </button>
+                            )}
+                          </div>
                         </div>
                       )}
                       {activePayment.note && (
@@ -5779,18 +6040,31 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
               )}
 
               {dwModalOpen === 'DEPOSIT' && (
-                <div className="p-2.5 rounded-lg bg-[#121008] border border-white/15 space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[#d6cfb4] font-semibold">Attach Deposit Payment Slip (Screenshot)</span>
-                    {dwSlipImage && (
-                      <button
-                        type="button"
-                        onClick={() => setDwSlipImage('')}
-                        className="text-[11px] font-bold text-rose-400 hover:underline"
-                      >
-                        Remove Slip
-                      </button>
-                    )}
+                <div
+                  className={`p-2.5 rounded-lg bg-[#121008] border space-y-2 ${
+                    dwSlipImage ? 'border-emerald-500/45' : 'border-rose-500/45'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <span className="text-[#d6cfb4] font-semibold">
+                      Attach Deposit Payment Slip (Screenshot) <span className="text-rose-400 font-bold">*</span>
+                    </span>
+                    <div className="flex items-center gap-2">
+                      {!dwSlipImage && (
+                        <span className="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 text-[10px] font-bold uppercase tracking-wide">
+                          Mandatory
+                        </span>
+                      )}
+                      {dwSlipImage && (
+                        <button
+                          type="button"
+                          onClick={() => setDwSlipImage('')}
+                          className="text-[11px] font-bold text-rose-400 hover:underline"
+                        >
+                          Remove Slip
+                        </button>
+                      )}
+                    </div>
                   </div>
                   <div className="flex items-center gap-3">
                     <label className="px-3 py-1.5 rounded bg-[#f5cc2e] text-[#14120a] font-bold cursor-pointer inline-flex items-center gap-1.5 shrink-0">
@@ -5799,6 +6073,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                       <input
                         type="file"
                         accept="image/*"
+                        required={!dwSlipImage}
                         className="hidden"
                         onChange={async (e) => {
                           const file = e.target.files?.[0];
@@ -5824,8 +6099,8 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                         className="w-16 h-16 object-contain rounded border border-white/20 bg-white"
                       />
                     ) : (
-                      <span className="text-[11px] text-[#b9b092]">
-                        Attach payment screenshot for faster Master approval.
+                      <span className="text-[11px] text-rose-300/90 font-medium">
+                        Required: upload payment screenshot before submitting deposit.
                       </span>
                     )}
                   </div>

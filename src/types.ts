@@ -143,6 +143,8 @@ export interface FancyLine {
   yesRun: number;
   yesPrice: number;
   locked?: boolean;
+  category?: string;
+  statusLabel?: string;
 }
 
 export interface MatchMarket {

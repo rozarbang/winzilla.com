@@ -432,9 +432,44 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const [settleShowPw, setSettleShowPw] = useState(false);
   const [settleError, setSettleError] = useState('');
 
-  // Match-level settlement selection & feedback banner
+  // Match-level settlement selection & panel-isolated auto-hiding toast
   const [matchWinnerMap, setMatchWinnerMap] = useState<Record<string, string>>({});
-  const [adminToast, setAdminToast] = useState<string | null>(null);
+  const [maSportFilter, setMaSportFilter] = useState<'all' | SportKey>('all');
+  const [maSelectedMatchId, setMaSelectedMatchId] = useState<string | null>(null);
+  const [maDetailTab, setMaDetailTab] = useState<'BOOK' | 'BETS'>('BOOK');
+  const [maExpandedPanel, setMaExpandedPanel] = useState<
+    Record<string, 'USER_BOOK' | 'BOOK' | 'BETS' | null>
+  >({});
+  const [maStreamOpen, setMaStreamOpen] = useState(false);
+
+  const currentPanelScope: 'SDM' | 'MASTER' | 'DASHBOARD' =
+    account?.role === 'DASHBOARD' ? 'DASHBOARD' : account?.role === 'SDM' ? 'SDM' : 'MASTER';
+  const [scopedToast, setScopedToast] = useState<{
+    text: string;
+    scope: 'SDM' | 'MASTER' | 'DASHBOARD';
+    id: number;
+  } | null>(null);
+  const setAdminToast = (msg: string | null) => {
+    if (!msg) {
+      setScopedToast(null);
+      return;
+    }
+    setScopedToast({ text: msg, scope: currentPanelScope, id: Date.now() + Math.random() });
+  };
+  const adminToast =
+    scopedToast && scopedToast.scope === currentPanelScope ? scopedToast.text : null;
+
+  useEffect(() => {
+    if (!scopedToast) return;
+    const timer = setTimeout(() => {
+      setScopedToast((prev) => (prev && prev.id === scopedToast.id ? null : prev));
+    }, 2200);
+    return () => clearTimeout(timer);
+  }, [scopedToast]);
+
+  useEffect(() => {
+    setScopedToast(null);
+  }, [account?.id, currentPanelScope]);
 
   // History Modal for Settlement row
   const [historyModalUser, setHistoryModalUser] = useState<AccountPublic | null>(null);
@@ -1539,21 +1574,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     }
   };
 
-  const openManageSport = (sport: SportKey) => {
-    const cfg = gameApis.find((g) => g.sport === sport);
-    if (cfg) {
-      setApiForm({
-        enabled: cfg.enabled,
-        endpointUrl: cfg.endpointUrl,
-        authType: cfg.authType,
-        authHeaderName: cfg.authHeaderName || 'Authorization',
-        apiKey: '',
-        pollIntervalSec: cfg.pollIntervalSec || 5,
-        dataPath: cfg.dataPath || 'data',
-      });
-    }
-    setApiTestResult(null);
-    setManagingSport(sport);
+  const openManageSport = (_sport: SportKey) => {
+    // Manage modal is locked across SDM & Master panels
+    return;
   };
 
   const handleSaveGameApi = async () => {
@@ -3972,12 +3995,12 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
 
       <main className="max-w-[1440px] w-full mx-auto px-4 -mt-10 pb-12 space-y-6 flex-1">
         {adminToast && (
-          <div className="rounded-lg bg-emerald-950 text-emerald-100 border border-emerald-500/40 px-4 py-3 text-xs font-semibold flex items-center justify-between shadow-md">
-            <span>{adminToast}</span>
+          <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[120] max-w-md w-[calc(100%-2rem)] rounded-lg bg-emerald-950 text-emerald-100 border border-emerald-500/50 px-4 py-2.5 text-xs font-semibold flex items-center justify-between gap-3 shadow-xl pointer-events-auto">
+            <span className="truncate">{adminToast}</span>
             <button
               type="button"
               onClick={() => setAdminToast(null)}
-              className="p-1 rounded hover:bg-white/10"
+              className="p-1 rounded hover:bg-white/10 shrink-0"
             >
               <X className="w-3.5 h-3.5" />
             </button>
@@ -5635,10 +5658,13 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                     </div>
                     <button
                       type="button"
-                      onClick={() => openManageSport(item.sport)}
-                      className="w-full py-2.5 bg-[#f5cc2e] hover:bg-[#eab308] text-[#111827] text-sm font-bold transition-colors"
+                      disabled
+                      aria-disabled="true"
+                      title="Manage option is locked"
+                      className="w-full py-2.5 bg-[#f5cc2e]/60 text-[#111827]/70 text-sm font-bold cursor-not-allowed inline-flex items-center justify-center gap-1.5 select-none"
                     >
-                      Manage
+                      <Lock className="w-3.5 h-3.5" />
+                      <span>Manage</span>
                     </button>
                   </div>
                 );
@@ -7566,10 +7592,13 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                     </div>
                     <button
                       type="button"
-                      onClick={() => openManageSport(cfg.sport)}
-                      className="w-full py-2 rounded bg-[#f5cc2e] hover:bg-[#eab308] text-slate-900 text-xs font-bold"
+                      disabled
+                      aria-disabled="true"
+                      title="Manage option is locked"
+                      className="w-full py-2 rounded bg-[#f5cc2e]/60 text-slate-900/70 text-xs font-bold cursor-not-allowed inline-flex items-center justify-center gap-1.5 select-none"
                     >
-                      Configure & Test {cfg.label} API
+                      <Lock className="w-3.5 h-3.5" />
+                      <span>Manage Locked</span>
                     </button>
                   </div>
                 ))}
@@ -8472,120 +8501,612 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           </div>
         )}
 
-        {/* 11. MARKET ANALYSIS */}
-        {activeView === 'market_analysis' && isViewAllowedForSdmMulti('market_analysis') && (
-          <section className="rounded-lg bg-white border border-slate-200 p-5 space-y-4">
-            <div>
-              <h2 className="font-display font-bold text-lg text-slate-900">
-                Market Analysis, Exposure & Match Settlement
-              </h2>
-              <p className="text-xs text-slate-500">
-                Monitor matched volume across all branches, suspend betting, or declare winning runner to settle all open bets.
-              </p>
-            </div>
-            {matches.length === 0 ? (
-              <div className="rounded-lg border border-dashed border-slate-300 bg-slate-50 p-8 text-center space-y-2">
-                <div className="font-display font-bold text-base text-slate-800">
-                  No demo or live markets listed right now
-                </div>
-                <p className="text-xs text-slate-500">
-                  All demo games have been removed. Connect your live Game API in Game APIs &amp; Casino to publish real markets.
-                </p>
-              </div>
-            ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {matches.map((m) => {
-                const matchBets = bets.filter((b) => b.matchId === m.id);
-                const openBets = matchBets.filter((b) => b.status === 'MATCHED');
-                const totalExposure = openBets.reduce((s, b) => s + b.liability, 0);
-                const selectedWinner = matchWinnerMap[m.id] || m.runners[0]?.name || '__VOID__';
-                return (
-                  <div key={m.id} className="p-4 rounded-lg border border-slate-200 bg-slate-50 space-y-3">
-                    <div className="flex items-start justify-between gap-2">
-                      <div>
-                        <div className="text-[11px] font-bold uppercase text-amber-700">
-                          {m.sport} · {m.league}
-                        </div>
-                        <div className="font-display font-bold text-base text-slate-900">{m.title}</div>
-                      </div>
-                      <div className="flex items-center gap-1.5 shrink-0">
+        {/* 11. MARKET ANALYSIS (Read-Only for SDM & Master — Betting Disabled) */}
+        {activeView === 'market_analysis' && isViewAllowedForSdmMulti('market_analysis') && (() => {
+          const filteredMaMatches =
+            maSportFilter === 'all'
+              ? matches
+              : matches.filter((m) => m.sport === maSportFilter);
+          const detailMatch = maSelectedMatchId
+            ? matches.find((m) => m.id === maSelectedMatchId) || null
+            : null;
+
+          const togglePanel = (key: string, mode: 'USER_BOOK' | 'BOOK' | 'BETS') => {
+            setMaExpandedPanel((prev) => ({
+              ...prev,
+              [key]: prev[key] === mode ? null : mode,
+            }));
+          };
+
+          const computeRunnerExposure = (targetBets: BetRecord[], runnerName: string) => {
+            const matched = targetBets.filter(
+              (b) => b.status === 'MATCHED' && b.runnerName === runnerName
+            );
+            return matched.reduce((sum, b) => sum + (b.liability || 0), 0);
+          };
+
+          if (detailMatch) {
+            const matchBets = bets.filter((b) => b.matchId === detailMatch.id);
+            const openBets = matchBets.filter((b) => b.status === 'MATCHED');
+            const moBets = matchBets.filter((b) => b.marketType === 'MO');
+            const bmBets = matchBets.filter((b) => b.marketType === 'BM');
+            const fancyBets = matchBets.filter((b) => b.marketType === 'FANCY');
+
+            const renderMarketSection = (
+              sectionKey: string,
+              title: string,
+              marketBets: BetRecord[],
+              rows: Array<{
+                name: string;
+                backPrice?: number;
+                backSize?: string;
+                layPrice?: number;
+                laySize?: string;
+                exposure: number;
+                isFancy?: boolean;
+                locked?: boolean;
+              }>
+            ) => {
+              const expanded = maExpandedPanel[sectionKey] || null;
+              const openMarketBets = marketBets.filter((b) => b.status === 'MATCHED');
+              const byUser = new Map<string, { username: string; count: number; liability: number }>();
+              for (const b of openMarketBets) {
+                const prev = byUser.get(b.username) || { username: b.username, count: 0, liability: 0 };
+                prev.count += 1;
+                prev.liability += b.liability || 0;
+                byUser.set(b.username, prev);
+              }
+              return (
+                <div className="rounded-lg bg-white border border-slate-200 shadow-sm overflow-hidden">
+                  <div className="bg-[#0b0b0b] text-white px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-display font-bold text-sm uppercase tracking-wide">
+                      {title}
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      {(['USER_BOOK', 'BOOK', 'BETS'] as const).map((mode) => (
                         <button
+                          key={mode}
                           type="button"
-                          onClick={() => handleToggleMatchLock(m)}
-                          className={`px-3 py-1 rounded text-xs font-bold ${
-                            m.betLocked
-                              ? 'bg-rose-600 text-white'
-                              : 'bg-emerald-600 text-white hover:bg-emerald-700'
+                          onClick={() => togglePanel(sectionKey, mode)}
+                          className={`px-2.5 py-1 rounded-full text-[11px] font-bold transition-colors ${
+                            expanded === mode
+                              ? 'bg-amber-300 text-slate-950'
+                              : 'bg-[#f59e0b] hover:bg-[#fbbf24] text-slate-950'
                           }`}
                         >
-                          {m.betLocked ? 'Locked (Click Unlock)' : 'Active (Lock Bets)'}
+                          {mode === 'USER_BOOK' ? 'User Book' : mode === 'BOOK' ? 'Book' : `Bets (${marketBets.length})`}
                         </button>
-                        {isAdminRoot && openBets.length === 0 && (
-                          <button
-                            type="button"
-                            title="Remove Match"
-                            onClick={async () => {
-                              if (!token) return;
-                              const res = await fetch(`/api/admin/matches/${encodeURIComponent(m.id)}`, {
-                                method: 'DELETE',
-                                headers: { Authorization: `Bearer ${token}` },
-                              });
-                              const data = await res.json().catch(() => ({}));
-                              if (!res.ok) {
-                                setAdminToast(data.error || 'Could not remove match.');
-                              } else {
-                                setAdminToast(`Removed "${m.title}".`);
-                                await loadOverview(token);
-                              }
-                            }}
-                            className="p-1.5 rounded bg-rose-100 hover:bg-rose-600 text-rose-700 hover:text-white transition-colors"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-                      </div>
+                      ))}
                     </div>
-                    <div className="flex items-center justify-between text-xs pt-2 border-t border-slate-200 tabular-nums">
-                      <span className="text-slate-600">
-                        Open Bets: <strong>{openBets.length}</strong> / Total: {matchBets.length}
-                      </span>
-                      <span className="text-rose-700 font-mono font-bold">
-                        Open Exposure: {totalExposure.toLocaleString()}
-                      </span>
+                  </div>
+                  <div className="divide-y divide-slate-200">
+                    <div className="grid grid-cols-12 px-4 py-1.5 text-[11px] font-bold uppercase text-slate-500 bg-slate-50">
+                      <div className="col-span-6">Market</div>
+                      <div className="col-span-3 text-center">Back</div>
+                      <div className="col-span-3 text-center">Lay</div>
+                    </div>
+                    {rows.map((r, idx) => (
+                      <div
+                        key={`${sectionKey}-${r.name}-${idx}`}
+                        className="grid grid-cols-12 items-center px-4 py-2.5 gap-2 text-xs select-none"
+                      >
+                        <div className="col-span-6 min-w-0">
+                          <div className="font-bold text-slate-900 truncate">{r.name}</div>
+                          <div
+                            className={`text-[11px] font-mono font-bold ${
+                              r.exposure > 0 ? 'text-emerald-700' : 'text-slate-400'
+                            }`}
+                          >
+                            {r.exposure.toFixed(2)}
+                          </div>
+                        </div>
+                        <div className="col-span-3">
+                          <div
+                            className="w-full py-2 rounded bg-[#cfe6fb] text-slate-900 text-center font-mono tabular-nums cursor-default"
+                            title="Read-only market view — betting disabled"
+                          >
+                            {r.locked || !r.backPrice || r.backPrice <= 0 ? (
+                              <Lock className="w-3.5 h-3.5 mx-auto text-slate-500" />
+                            ) : (
+                              <>
+                                <div className="text-xs font-extrabold">{r.backPrice}</div>
+                                <div className="text-[9px] text-slate-600">{r.backSize || '0'}</div>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                        <div className="col-span-3">
+                          <div
+                            className="w-full py-2 rounded bg-[#f9d5dd] text-slate-900 text-center font-mono tabular-nums cursor-default"
+                            title="Read-only market view — betting disabled"
+                          >
+                            {r.locked || !r.layPrice || r.layPrice <= 0 ? (
+                              <Lock className="w-3.5 h-3.5 mx-auto text-slate-500" />
+                            ) : (
+                              <>
+                                <div className="text-xs font-extrabold">{r.layPrice}</div>
+                                <div className="text-[9px] text-slate-600">{r.laySize || '0'}</div>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                  {expanded === 'USER_BOOK' && (
+                    <div className="border-t border-slate-200 bg-slate-50 p-3 text-xs space-y-1.5">
+                      <div className="font-bold text-slate-700">User Book (Read-Only)</div>
+                      {byUser.size === 0 ? (
+                        <div className="text-slate-500">No open exposure from users on this market.</div>
+                      ) : (
+                        Array.from(byUser.values()).map((u) => (
+                          <div key={u.username} className="flex items-center justify-between py-1 border-b border-slate-200/70 last:border-0">
+                            <span className="font-bold text-slate-800">{u.username}</span>
+                            <span className="font-mono text-slate-600">
+                              {u.count} Bets · Exp: <strong className="text-rose-700">{u.liability.toFixed(2)}</strong>
+                            </span>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  )}
+                  {expanded === 'BOOK' && (
+                    <div className="border-t border-slate-200 bg-slate-50 p-3 text-xs space-y-1.5">
+                      <div className="font-bold text-slate-700">Runner Exposure Book</div>
+                      {rows.map((r, idx) => (
+                        <div key={`bk-${idx}`} className="flex items-center justify-between py-1 border-b border-slate-200/70 last:border-0">
+                          <span className="font-semibold text-slate-800 truncate">{r.name}</span>
+                          <span className="font-mono font-bold text-slate-900">{r.exposure.toFixed(2)}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {expanded === 'BETS' && (
+                    <div className="border-t border-slate-200 bg-slate-50 p-3 text-xs overflow-x-auto">
+                      {marketBets.length === 0 ? (
+                        <div className="text-slate-500">No bets placed on this market.</div>
+                      ) : (
+                        <table className="w-full text-left border-collapse">
+                          <thead>
+                            <tr className="text-[10px] uppercase text-slate-500 border-b border-slate-200">
+                              <th className="py-1.5 pr-2">User</th>
+                              <th className="py-1.5 pr-2">Runner</th>
+                              <th className="py-1.5 pr-2">Side</th>
+                              <th className="py-1.5 pr-2 text-right">Odds</th>
+                              <th className="py-1.5 pr-2 text-right">Stake</th>
+                              <th className="py-1.5 text-right">Status</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-200/60">
+                            {marketBets.slice(0, 40).map((b) => (
+                              <tr key={b.id}>
+                                <td className="py-1.5 pr-2 font-bold text-slate-800">{b.username}</td>
+                                <td className="py-1.5 pr-2 text-slate-700">{b.runnerName}</td>
+                                <td className={`py-1.5 pr-2 font-bold ${b.side === 'BACK' ? 'text-sky-700' : 'text-rose-700'}`}>{b.side}</td>
+                                <td className="py-1.5 pr-2 text-right font-mono">{b.odds}</td>
+                                <td className="py-1.5 pr-2 text-right font-mono">{b.stake}</td>
+                                <td className="py-1.5 text-right text-[10px] font-bold">{b.status}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            };
+
+            return (
+              <div className="space-y-4">
+                <div className="rounded-xl bg-[#0b0b0b] text-white px-5 py-4 flex flex-wrap items-center justify-between gap-3 shadow-sm">
+                  <div className="space-y-1">
+                    <button
+                      type="button"
+                      onClick={() => setMaSelectedMatchId(null)}
+                      className="inline-flex items-center gap-1.5 text-xs font-bold text-[#f5cc2e] hover:underline"
+                    >
+                      <ArrowLeft className="w-3.5 h-3.5" />
+                      Back to Market Analysis
+                    </button>
+                    <h2 className="font-display font-bold text-xl text-white">
+                      {account?.username} - {detailMatch.title}
+                    </h2>
+                    <div className="text-xs text-neutral-300 font-medium">
+                      {detailMatch.league} · {detailMatch.startTime}
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="px-2.5 py-1 rounded bg-white/10 border border-white/20 text-[11px] font-bold text-amber-300 inline-flex items-center gap-1">
+                      <Lock className="w-3 h-3" />
+                      Read-Only · Betting Disabled
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleToggleMatchLock(detailMatch)}
+                      className={`px-3 py-1.5 rounded text-xs font-bold ${
+                        detailMatch.betLocked
+                          ? 'bg-rose-600 text-white'
+                          : 'bg-emerald-600 text-white hover:bg-emerald-700'
+                      }`}
+                    >
+                      {detailMatch.betLocked ? 'Locked (Click Unlock)' : 'Active (Lock Bets)'}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="inline-flex rounded-full bg-slate-200 p-1 text-xs font-bold">
+                  <button
+                    type="button"
+                    onClick={() => setMaDetailTab('BOOK')}
+                    className={`px-5 py-1.5 rounded-full transition-colors ${
+                      maDetailTab === 'BOOK' ? 'bg-[#3b2f1e] text-white' : 'text-slate-700'
+                    }`}
+                  >
+                    BOOK
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMaDetailTab('BETS')}
+                    className={`px-5 py-1.5 rounded-full transition-colors ${
+                      maDetailTab === 'BETS' ? 'bg-[#173068] text-white' : 'text-slate-700'
+                    }`}
+                  >
+                    BETS ({matchBets.length})
+                  </button>
+                </div>
+
+                {maDetailTab === 'BOOK' ? (
+                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+                    <div className="lg:col-span-8 space-y-4">
+                      {renderMarketSection(
+                        `${detailMatch.id}-mo`,
+                        'MATCH ODDS',
+                        moBets,
+                        detailMatch.runners.map((r) => ({
+                          name: r.name,
+                          backPrice: r.backPrice,
+                          backSize: r.backSize,
+                          layPrice: r.layPrice,
+                          laySize: r.laySize,
+                          exposure: computeRunnerExposure(moBets, r.name),
+                          locked: detailMatch.betLocked || (r.backPrice <= 1 && r.layPrice <= 1),
+                        }))
+                      )}
+
+                      {(detailMatch.hasBM || (detailMatch.bmRunners && detailMatch.bmRunners.length > 0)) &&
+                        renderMarketSection(
+                          `${detailMatch.id}-bm`,
+                          'BOOKMAKER',
+                          bmBets,
+                          (detailMatch.bmRunners && detailMatch.bmRunners.length > 0
+                            ? detailMatch.bmRunners
+                            : detailMatch.runners
+                          ).map((r) => ({
+                            name: r.name,
+                            backPrice: r.backPrice,
+                            backSize: r.backSize,
+                            layPrice: r.layPrice,
+                            laySize: r.laySize,
+                            exposure: computeRunnerExposure(bmBets, r.name),
+                            locked: detailMatch.betLocked || (r.backPrice <= 1 && r.layPrice <= 1),
+                          }))
+                        )}
+
+                      {detailMatch.fancyLines && detailMatch.fancyLines.length > 0 &&
+                        renderMarketSection(
+                          `${detailMatch.id}-fancy`,
+                          'FANCY / SESSION',
+                          fancyBets,
+                          detailMatch.fancyLines.map((fl) => ({
+                            name: fl.title,
+                            backPrice: fl.yesRun,
+                            backSize: String(fl.yesPrice),
+                            layPrice: fl.noRun,
+                            laySize: String(fl.noPrice),
+                            exposure: fancyBets
+                              .filter((b) => b.status === 'MATCHED' && b.runnerName.includes(fl.title))
+                              .reduce((s, b) => s + (b.liability || 0), 0),
+                            isFancy: true,
+                            locked: Boolean(fl.locked) || detailMatch.betLocked,
+                          }))
+                        )}
                     </div>
 
-                    {isAdminRoot && (
-                      <div className="pt-2 border-t border-slate-200 flex flex-wrap items-center gap-2">
-                        <select
-                          value={selectedWinner}
-                          onChange={(e) =>
-                            setMatchWinnerMap((prev) => ({ ...prev, [m.id]: e.target.value }))
-                          }
-                          className="flex-1 min-w-[160px] px-2.5 py-1.5 rounded border border-slate-300 bg-white text-xs font-medium"
-                        >
-                          {m.runners.map((r) => (
-                            <option key={r.name} value={r.name}>
-                              Winner: {r.name}
-                            </option>
-                          ))}
-                          <option value="__VOID__">Void & Refund All Bets</option>
-                        </select>
+                    <div className="lg:col-span-4 space-y-3">
+                      <div className="rounded-lg bg-white border border-slate-200 overflow-hidden shadow-sm">
                         <button
                           type="button"
-                          onClick={() => handleSettleMatchAll(m)}
-                          className="px-3 py-1.5 rounded bg-slate-900 hover:bg-black text-[#f5cc2e] text-xs font-bold whitespace-nowrap"
+                          onClick={() => setMaStreamOpen((v) => !v)}
+                          className="w-full bg-[#0b0b0b] text-white px-4 py-2.5 flex items-center justify-between text-sm font-bold"
                         >
-                          Settle Match ({openBets.length})
+                          <span>Live Stream</span>
+                          <ChevronDown className={`w-4 h-4 transition-transform ${maStreamOpen ? 'rotate-180' : ''}`} />
                         </button>
+                        {maStreamOpen && (
+                          <div className="p-4 text-xs text-slate-600 bg-slate-50">
+                            Live stream preview is read-only inside Market Analysis. Betting is disabled in SDM and Master panels.
+                          </div>
+                        )}
                       </div>
-                    )}
+
+                      <div className="rounded-lg bg-white border border-slate-200 overflow-hidden shadow-sm">
+                        <div className="bg-[#0b0b0b] text-white px-4 py-2.5 text-sm font-bold">
+                          Open Bets ({openBets.length})
+                        </div>
+                        <div className="p-3 bg-slate-100 min-h-[140px] max-h-[360px] overflow-y-auto space-y-2 text-xs">
+                          {openBets.length === 0 ? (
+                            <div className="text-center text-slate-500 py-8">No open bets on this match.</div>
+                          ) : (
+                            openBets.map((b) => (
+                              <div key={b.id} className="p-2.5 rounded bg-white border border-slate-200 space-y-0.5">
+                                <div className="flex items-center justify-between">
+                                  <span className="font-bold text-slate-900">{b.username}</span>
+                                  <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${b.side === 'BACK' ? 'bg-sky-100 text-sky-800' : 'bg-rose-100 text-rose-800'}`}>
+                                    {b.side} · {b.marketType}
+                                  </span>
+                                </div>
+                                <div className="text-slate-700 font-semibold truncate">{b.runnerName}</div>
+                                <div className="flex items-center justify-between font-mono text-[11px] text-slate-600">
+                                  <span>Odds: {b.odds} · Stake: {b.stake}</span>
+                                  <span className="text-rose-700 font-bold">Exp: {b.liability}</span>
+                                </div>
+                              </div>
+                            ))
+                          )}
+                        </div>
+                      </div>
+                    </div>
                   </div>
-                );
-              })}
-            </div>
-            )}
-          </section>
-        )}
+                ) : (
+                  <div className="rounded-lg bg-white border border-slate-200 overflow-hidden shadow-sm">
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-xs border-collapse">
+                        <thead>
+                          <tr className="bg-[#0b0b0b] text-white text-[11px] uppercase">
+                            <th className="px-3 py-2.5">User</th>
+                            <th className="px-3 py-2.5">Market</th>
+                            <th className="px-3 py-2.5">Runner</th>
+                            <th className="px-3 py-2.5">Side</th>
+                            <th className="px-3 py-2.5 text-right">Odds</th>
+                            <th className="px-3 py-2.5 text-right">Stake</th>
+                            <th className="px-3 py-2.5 text-right">Exposure</th>
+                            <th className="px-3 py-2.5 text-right">Status</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-200">
+                          {matchBets.length === 0 ? (
+                            <tr>
+                              <td colSpan={8} className="px-4 py-8 text-center text-slate-500">
+                                No bets found for this match.
+                              </td>
+                            </tr>
+                          ) : (
+                            matchBets.map((b) => (
+                              <tr key={b.id} className="hover:bg-slate-50">
+                                <td className="px-3 py-2 font-bold text-slate-900">{b.username}</td>
+                                <td className="px-3 py-2 font-semibold text-slate-600">{b.marketType}</td>
+                                <td className="px-3 py-2 text-slate-800">{b.runnerName}</td>
+                                <td className={`px-3 py-2 font-bold ${b.side === 'BACK' ? 'text-sky-700' : 'text-rose-700'}`}>{b.side}</td>
+                                <td className="px-3 py-2 text-right font-mono">{b.odds}</td>
+                                <td className="px-3 py-2 text-right font-mono">{b.stake}</td>
+                                <td className="px-3 py-2 text-right font-mono text-rose-700 font-bold">{b.liability}</td>
+                                <td className="px-3 py-2 text-right font-bold">{b.status}</td>
+                              </tr>
+                            ))
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          }
+
+          return (
+            <section className="space-y-4">
+              {/* Sport Filter Strip (Manage locked — analysis only) */}
+              <div className="rounded-xl bg-[#0b0b0b] p-3 space-y-2.5 shadow-sm">
+                <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+                  <div className="text-white font-display font-bold text-sm uppercase tracking-wide flex items-center gap-2">
+                    <span>Market Analysis</span>
+                    <span className="px-2 py-0.5 rounded bg-white/10 text-amber-300 text-[10px] font-bold inline-flex items-center gap-1">
+                      <Lock className="w-3 h-3" />
+                      Read-Only · No Betting
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setMaSportFilter('all')}
+                    className={`px-3 py-1 rounded text-xs font-bold ${
+                      maSportFilter === 'all'
+                        ? 'bg-[#f5cc2e] text-slate-950'
+                        : 'bg-white/10 text-white hover:bg-white/20'
+                    }`}
+                  >
+                    All Sports ({matches.length})
+                  </button>
+                </div>
+                <div className="flex gap-3 overflow-x-auto pb-1">
+                  {DASHBOARD_SPORTS.map((item) => {
+                    const isActive = maSportFilter === item.sport;
+                    const cnt = matches.filter((m) => m.sport === item.sport).length;
+                    return (
+                      <button
+                        key={item.sport}
+                        type="button"
+                        onClick={() => setMaSportFilter(isActive ? 'all' : item.sport)}
+                        className={`relative shrink-0 w-44 h-24 rounded-lg overflow-hidden border-2 transition-all ${
+                          isActive ? 'border-[#f5cc2e]' : 'border-transparent hover:border-white/40'
+                        }`}
+                      >
+                        <SportArtwork sport={item.sport} title={item.title} className="w-full h-full" />
+                        <div className="absolute inset-0 bg-black/35 flex flex-col justify-between p-2 text-left">
+                          <span className="self-end px-1.5 py-0.5 rounded bg-black/65 text-[#f5cc2e] text-[10px] font-mono font-bold">
+                            {cnt}
+                          </span>
+                          <span className="font-display font-bold text-sm text-white drop-shadow">
+                            {item.title}
+                          </span>
+                        </div>
+                        {isActive && (
+                          <div className="absolute inset-0 flex items-center justify-center bg-black/25">
+                            <span className="w-9 h-9 rounded-full bg-[#3b2f1e]/90 border-2 border-white flex items-center justify-center text-white">
+                              <CheckCircle2 className="w-5 h-5" />
+                            </span>
+                          </div>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {filteredMaMatches.length === 0 ? (
+                <div className="rounded-lg border border-dashed border-slate-300 bg-white p-8 text-center space-y-2">
+                  <div className="font-display font-bold text-base text-slate-800">
+                    No live markets found for this sport
+                  </div>
+                  <p className="text-xs text-slate-500">
+                    Select another sport above or wait for the live feed to sync matches.
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  {filteredMaMatches.map((m) => {
+                    const matchBets = bets.filter((b) => b.matchId === m.id);
+                    const openBets = matchBets.filter((b) => b.status === 'MATCHED');
+                    const totalExposure = openBets.reduce((s, b) => s + b.liability, 0);
+                    const selectedWinner = matchWinnerMap[m.id] || m.runners[0]?.name || '__VOID__';
+                    const moOpen = openBets.filter((b) => b.marketType === 'MO');
+                    return (
+                      <div key={m.id} className="rounded-lg bg-white border border-slate-200 overflow-hidden shadow-sm">
+                        <div className="bg-[#0b0b0b] text-white px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                          <div className="font-display font-bold text-sm sm:text-base">
+                            {m.title} <span className="text-neutral-300 font-normal">- {m.startTime}</span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setMaSelectedMatchId(m.id);
+                              setMaDetailTab('BOOK');
+                            }}
+                            className="text-xs font-bold text-[#f5cc2e] hover:underline whitespace-nowrap"
+                          >
+                            View Details &gt;
+                          </button>
+                        </div>
+
+                        <div className="p-3 overflow-x-auto">
+                          <div className="rounded border border-slate-200 overflow-hidden">
+                            <div className="bg-slate-200/80 px-3 py-1.5 text-[11px] font-bold uppercase text-slate-800">
+                              Match Odds
+                            </div>
+                            <table className="w-full text-left text-xs">
+                              <thead>
+                                <tr className="text-[11px] text-slate-500 border-b border-slate-200">
+                                  <th className="px-3 py-1.5 font-semibold">Runner</th>
+                                  <th className="px-3 py-1.5 font-semibold text-right">Exposure</th>
+                                  <th className="px-3 py-1.5 font-semibold text-right">Total Bets</th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-slate-100">
+                                {m.runners.map((r) => {
+                                  const rBets = moOpen.filter((b) => b.runnerName === r.name);
+                                  const rExp = rBets.reduce((s, b) => s + (b.liability || 0), 0);
+                                  return (
+                                    <tr key={r.name}>
+                                      <td className="px-3 py-1.5 font-bold text-slate-900">{r.name}</td>
+                                      <td className="px-3 py-1.5 text-right font-mono text-slate-700">{rExp.toFixed(2)}</td>
+                                      <td className="px-3 py-1.5 text-right font-mono font-bold text-slate-900">{rBets.length}</td>
+                                    </tr>
+                                  );
+                                })}
+                              </tbody>
+                            </table>
+                          </div>
+                        </div>
+
+                        <div className="px-4 py-2 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <div className="flex items-center gap-3 tabular-nums">
+                            <span className="text-slate-600">
+                              Open Bets: <strong>{openBets.length}</strong> / Total: {matchBets.length}
+                            </span>
+                            <span className="text-rose-700 font-mono font-bold">
+                              Exposure: {totalExposure.toLocaleString()}
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => handleToggleMatchLock(m)}
+                              className={`px-2.5 py-1 rounded text-[11px] font-bold ${
+                                m.betLocked
+                                  ? 'bg-rose-600 text-white'
+                                  : 'bg-emerald-600 text-white hover:bg-emerald-700'
+                              }`}
+                            >
+                              {m.betLocked ? 'Locked (Unlock)' : 'Active (Lock)'}
+                            </button>
+                            {isAdminRoot && openBets.length === 0 && (
+                              <button
+                                type="button"
+                                title="Remove Match"
+                                onClick={async () => {
+                                  if (!token) return;
+                                  const res = await fetch(`/api/admin/matches/${encodeURIComponent(m.id)}`, {
+                                    method: 'DELETE',
+                                    headers: { Authorization: `Bearer ${token}` },
+                                  });
+                                  const data = await res.json().catch(() => ({}));
+                                  if (!res.ok) {
+                                    setAdminToast(data.error || 'Could not remove match.');
+                                  } else {
+                                    setAdminToast(`Removed "${m.title}".`);
+                                    await loadOverview(token);
+                                  }
+                                }}
+                                className="p-1 rounded bg-rose-100 hover:bg-rose-600 text-rose-700 hover:text-white transition-colors"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                            {isAdminRoot && (
+                              <>
+                                <select
+                                  value={selectedWinner}
+                                  onChange={(e) =>
+                                    setMatchWinnerMap((prev) => ({ ...prev, [m.id]: e.target.value }))
+                                  }
+                                  className="px-2 py-1 rounded border border-slate-300 bg-white text-[11px] font-medium max-w-[160px]"
+                                >
+                                  {m.runners.map((r) => (
+                                    <option key={r.name} value={r.name}>
+                                      Winner: {r.name}
+                                    </option>
+                                  ))}
+                                  <option value="__VOID__">Void &amp; Refund All</option>
+                                </select>
+                                <button
+                                  type="button"
+                                  onClick={() => handleSettleMatchAll(m)}
+                                  className="px-2.5 py-1 rounded bg-slate-900 hover:bg-black text-[#f5cc2e] text-[11px] font-bold whitespace-nowrap"
+                                >
+                                  Settle ({openBets.length})
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          );
+        })()}
       </main>
         </>
       )}

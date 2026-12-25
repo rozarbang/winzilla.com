@@ -1616,9 +1616,9 @@ export const DashboardDeskPortal: React.FC<DashboardDeskPortalProps> = ({
         {/* Main Workspace */}
         <main className="flex-1 min-w-0 p-4 sm:p-6 space-y-5 overflow-x-hidden">
           {adminToast && (
-            <div className="rounded-md bg-emerald-900 text-emerald-50 border border-emerald-500/40 px-4 py-2.5 text-xs font-semibold flex items-center justify-between shadow-sm">
-              <span>{adminToast}</span>
-              <button type="button" onClick={onDismissToast} className="p-1 rounded hover:bg-white/10">
+            <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[120] max-w-md w-[calc(100%-2rem)] rounded-md bg-emerald-900 text-emerald-50 border border-emerald-500/50 px-4 py-2.5 text-xs font-semibold flex items-center justify-between gap-3 shadow-xl pointer-events-auto">
+              <span className="truncate">{adminToast}</span>
+              <button type="button" onClick={onDismissToast} className="p-1 rounded hover:bg-white/10 shrink-0">
                 <X className="w-3.5 h-3.5" />
               </button>
             </div>
@@ -2556,24 +2556,14 @@ export const DashboardDeskPortal: React.FC<DashboardDeskPortalProps> = ({
                                   WITHDRAW
                                 </button>
                                 {!isMultiLoginStaff && (
-                                  <>
-                                    <button
-                                      type="button"
-                                      title="Reset Client Password"
-                                      onClick={() => onOpenResetPwTarget(c)}
-                                      className="px-2 py-1 rounded bg-slate-700 hover:bg-slate-800 text-white font-bold text-[10px]"
-                                    >
-                                      P
-                                    </button>
-                                    <button
-                                      type="button"
-                                      title="Change Client Status"
-                                      onClick={() => onOpenStatusTarget(c)}
-                                      className="px-2 py-1 rounded bg-sky-600 hover:bg-sky-700 text-white font-bold text-[10px]"
-                                    >
-                                      CS
-                                    </button>
-                                  </>
+                                  <button
+                                    type="button"
+                                    title="Reset Client Password"
+                                    onClick={() => onOpenResetPwTarget(c)}
+                                    className="px-2 py-1 rounded bg-slate-700 hover:bg-slate-800 text-white font-bold text-[10px]"
+                                  >
+                                    P
+                                  </button>
                                 )}
                               </div>
                             </td>
