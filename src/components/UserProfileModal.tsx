@@ -645,15 +645,25 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
                           <td
                             className={`px-3 py-2.5 text-right font-mono font-bold ${
                               b.status === 'MATCHED'
-                                ? 'text-slate-700'
+                                ? b.cashoutLocked
+                                  ? Number(b.cashoutPnl ?? 0) >= 0
+                                    ? 'text-amber-700'
+                                    : 'text-rose-600'
+                                  : 'text-slate-700'
                                 : b.pnl >= 0
                                 ? 'text-emerald-700'
                                 : 'text-rose-600'
                             }`}
                           >
-                            {b.status === 'MATCHED' ? fmtPlain(b.potentialProfit) : fmtPlain(b.pnl)}
+                            {b.status === 'MATCHED'
+                              ? b.cashoutLocked
+                                ? `${Number(b.cashoutPnl ?? 0) >= 0 ? '+' : ''}${fmtPlain(Number(b.cashoutPnl ?? 0))}`
+                                : fmtPlain(b.potentialProfit)
+                              : fmtPlain(b.pnl)}
                           </td>
-                          <td className="px-3 py-2.5 text-slate-600">{b.status}</td>
+                          <td className="px-3 py-2.5 text-slate-600">
+                            {b.status === 'MATCHED' && b.cashoutLocked ? 'CASHOUT LOCKED' : b.status}
+                          </td>
                         </tr>
                       ))
                     )}

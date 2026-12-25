@@ -189,6 +189,12 @@ export interface BetRecord {
   status: 'MATCHED' | 'SETTLED_WON' | 'SETTLED_LOST' | 'VOID';
   pnl: number;
   placedAt: string;
+  cashoutLocked?: boolean;
+  cashoutPnl?: number;
+  cashoutPayout?: number;
+  cashoutAt?: string;
+  cashoutCredited?: boolean;
+  cashoutCreditedAt?: string;
 }
 
 export interface LedgerEntry {

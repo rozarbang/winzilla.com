@@ -8044,7 +8044,15 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                         </td>
                         <td className="px-3 py-2.5 text-right font-mono">{b.odds.toFixed(2)}</td>
                         <td className="px-3 py-2.5 text-right font-mono">{b.stake.toLocaleString()}</td>
-                        <td className="px-3 py-2.5 font-semibold">{b.status}</td>
+                        <td className="px-3 py-2.5 font-semibold">
+                          {b.status === 'MATCHED' && b.cashoutLocked ? (
+                            <span className="inline-block px-2 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-bold">
+                              CASHOUT LOCKED ({Number(b.cashoutPnl ?? 0) >= 0 ? `+${Number(b.cashoutPnl ?? 0)}` : Number(b.cashoutPnl ?? 0)})
+                            </span>
+                          ) : (
+                            b.status
+                          )}
+                        </td>
                         <td className="px-3 py-2.5 text-right whitespace-nowrap">
                           {b.status === 'MATCHED' && (account.role === 'SDM' || account.role === 'SM') ? (
                             <div className="inline-flex gap-1">

@@ -3468,7 +3468,48 @@ async function startServer(): Promise<void> {
     });
   });
 
-  // Client Instant Bet Cash Out (Hedge / Close open MATCHED sports bet at current market odds)
+  // Helper: Credit a locked Cash Out bet once the match is turned off / settled
+  const creditLockedCashoutBet = (
+    bet: BetRecord,
+    user: StoredAccount,
+    counterparty: string,
+    reasonLabel: string,
+    now: string
+  ): { payout: number; lockedPnl: number } => {
+    const lockedPnl = Math.max(
+      -bet.liability,
+      Math.min(bet.potentialProfit, Math.round(Number(bet.cashoutPnl ?? 0) * 100) / 100)
+    );
+    const payout = Math.max(0, Math.round((bet.liability + lockedPnl) * 100) / 100);
+
+    user.exposure = Math.max(0, Math.round((user.exposure - bet.liability) * 100) / 100);
+    user.chips = Math.round((user.chips + payout) * 100) / 100;
+    user.myPL = Math.round((user.myPL + lockedPnl) * 100) / 100;
+    user.settlementBalance = Math.round((user.settlementBalance + lockedPnl) * 100) / 100;
+    applyUplinePLFlow(user, lockedPnl);
+
+    bet.status = lockedPnl >= 0 ? 'SETTLED_WON' : 'SETTLED_LOST';
+    bet.pnl = lockedPnl;
+    bet.cashoutPayout = payout;
+    bet.cashoutCredited = true;
+    bet.cashoutCreditedAt = now;
+
+    db.ledger.unshift({
+      id: `led-${Date.now()}-co-${bet.id}`,
+      accountId: user.id,
+      username: user.username,
+      type: 'BET_SETTLED',
+      credit: payout,
+      debit: 0,
+      balanceAfter: user.chips,
+      remark: `Cash Out Credited (${lockedPnl >= 0 ? `+${lockedPnl}` : lockedPnl}) · ${reasonLabel}: ${bet.runnerName} (${bet.matchTitle})`,
+      counterparty,
+      createdAt: now,
+    });
+    return { payout, lockedPnl };
+  };
+
+  // Client Bet Cash Out (Locks P/L at current market odds; amount credits to ID only after match off / settlement)
   app.post('/api/client/bets/:id/cashout', requireAuth, (req: AuthedRequest, res) => {
     const acc = db.accounts.find((a) => a.id === req.auth?.sub);
     if (!acc) {
@@ -3485,6 +3526,10 @@ async function startServer(): Promise<void> {
     const bet = db.bets.find((b) => b.id === req.params.id && b.userId === acc.id);
     if (!bet || bet.status !== 'MATCHED') {
       res.status(400).json({ error: 'Open matched bet not found.' });
+      return;
+    }
+    if (bet.cashoutLocked) {
+      res.status(400).json({ error: 'Cash Out is already locked. Amount will credit to your ID after the match ends.' });
       return;
     }
     if (bet.marketType === 'FANCY' || bet.marketType === 'CASINO') {
@@ -3511,33 +3556,21 @@ async function startServer(): Promise<void> {
     );
     const payout = Math.max(0, Math.round((bet.liability + cashoutPnl) * 100) / 100);
 
-    acc.exposure = Math.max(0, Math.round((acc.exposure - bet.liability) * 100) / 100);
-    acc.chips = Math.round((acc.chips + payout) * 100) / 100;
-    acc.myPL = Math.round((acc.myPL + cashoutPnl) * 100) / 100;
-    acc.settlementBalance = Math.round((acc.settlementBalance + cashoutPnl) * 100) / 100;
-    applyUplinePLFlow(acc, cashoutPnl);
-
-    bet.status = cashoutPnl >= 0 ? 'SETTLED_WON' : 'SETTLED_LOST';
-    bet.pnl = cashoutPnl;
-
+    // Lock Cash Out ONLY — do NOT credit chips/myPL/upline until match is turned off / settled
     const now = new Date().toISOString();
-    db.ledger.unshift({
-      id: `led-${Date.now()}`,
-      accountId: acc.id,
-      username: acc.username,
-      type: 'BET_SETTLED',
-      credit: payout,
-      debit: 0,
-      balanceAfter: acc.chips,
-      remark: `Cash Out (${cashoutPnl >= 0 ? `+${cashoutPnl}` : cashoutPnl}): ${bet.runnerName} (${bet.matchTitle})`,
-      counterparty: 'EXCHANGE_CASHOUT',
-      createdAt: now,
-    });
+    bet.cashoutLocked = true;
+    bet.cashoutPnl = cashoutPnl;
+    bet.cashoutPayout = payout;
+    bet.cashoutAt = now;
+    bet.cashoutCredited = false;
     saveDatabase();
 
     res.json({
       bet,
+      cashoutLocked: true,
+      pendingMatchEnd: true,
       cashoutPnl,
+      cashoutPayout: payout,
       account: toPublicAccount(acc),
       bets: db.bets.filter((b) => b.userId === acc.id),
       ledger: db.ledger.filter((l) => l.accountId === acc.id),
@@ -6474,6 +6507,7 @@ async function startServer(): Promise<void> {
         if (!user) continue;
         bet.status = 'VOID';
         bet.pnl = 0;
+        bet.cashoutLocked = false;
         user.exposure = Math.max(0, Math.round((user.exposure - bet.liability) * 100) / 100);
         user.chips = Math.round((user.chips + bet.liability) * 100) / 100;
         db.ledger.unshift({
@@ -6709,13 +6743,30 @@ async function startServer(): Promise<void> {
       res.status(404).json({ error: 'Match not found.' });
       return;
     }
+    const wasLive = match.isLive;
     if (typeof req.body?.betLocked === 'boolean') match.betLocked = req.body.betLocked;
     if (typeof req.body?.isLive === 'boolean') match.isLive = req.body.isLive;
     if (typeof req.body?.hasBM === 'boolean') match.hasBM = req.body.hasBM;
     if (typeof req.body?.hasFancy === 'boolean') match.hasFancy = req.body.hasFancy;
     if (Array.isArray(req.body?.runners)) match.runners = req.body.runners;
+
+    // Credit any locked Cash Out bets once the match is switched OFF (live -> off)
+    let creditedCashoutCount = 0;
+    if (wasLive && match.isLive === false) {
+      const now = new Date().toISOString();
+      const pendingCashouts = db.bets.filter(
+        (b) => b.matchId === match.id && b.status === 'MATCHED' && b.cashoutLocked
+      );
+      for (const bet of pendingCashouts) {
+        const user = db.accounts.find((a) => a.id === bet.userId);
+        if (!user) continue;
+        creditLockedCashoutBet(bet, user, req.auth?.username || 'EXCHANGE_CASHOUT', 'Match Off', now);
+        creditedCashoutCount += 1;
+      }
+    }
+
     saveDatabase();
-    res.json({ match });
+    res.json({ match, creditedCashoutCount });
   });
 
   // Delete a Match/Market (SDM only, only when no open bets exist)
@@ -6771,6 +6822,14 @@ async function startServer(): Promise<void> {
       return;
     }
 
+    // Honor locked Cash Out payout when settling a cashed-out bet as WON/LOST
+    if (bet.cashoutLocked && (outcome === 'WON' || outcome === 'LOST')) {
+      creditLockedCashoutBet(bet, user, req.auth.username, 'Match Settled', new Date().toISOString());
+      saveDatabase();
+      res.json({ bet, cashoutCredited: true });
+      return;
+    }
+
     user.exposure = Math.max(0, Math.round((user.exposure - bet.liability) * 100) / 100);
     let payout = 0;
     if (outcome === 'WON') {
@@ -6790,6 +6849,7 @@ async function startServer(): Promise<void> {
     } else {
       bet.status = 'VOID';
       bet.pnl = 0;
+      bet.cashoutLocked = false;
       payout = bet.liability;
     }
 
@@ -6831,9 +6891,16 @@ async function startServer(): Promise<void> {
     const openBets = db.bets.filter((b) => b.matchId === match.id && b.status === 'MATCHED');
     const now = new Date().toISOString();
 
+    let creditedCashoutCount = 0;
     for (const bet of openBets) {
       const user = db.accounts.find((a) => a.id === bet.userId);
       if (!user) continue;
+
+      if (!isVoid && bet.cashoutLocked) {
+        creditLockedCashoutBet(bet, user, req.auth.username, 'Match Off/Settled', now);
+        creditedCashoutCount += 1;
+        continue;
+      }
 
       user.exposure = Math.max(0, Math.round((user.exposure - bet.liability) * 100) / 100);
       let payout = 0;
@@ -6841,6 +6908,7 @@ async function startServer(): Promise<void> {
       if (isVoid) {
         bet.status = 'VOID';
         bet.pnl = 0;
+        bet.cashoutLocked = false;
         payout = bet.liability;
       } else {
         const runnerMatched = bet.runnerName === winnerRunner;
@@ -6880,7 +6948,7 @@ async function startServer(): Promise<void> {
     match.betLocked = true;
     match.isLive = false;
     saveDatabase();
-    res.json({ settledCount: openBets.length });
+    res.json({ settledCount: openBets.length, creditedCashoutCount });
   });
 
   const safeEqualUtf8 = (a: string, b: string): boolean => {
@@ -10196,75 +10264,112 @@ async function startServer(): Promise<void> {
     const fancyLines: FancyLine[] = [];
     const seenFancy = new Set<string>();
     const pushFancy = (line: FancyLine | null) => {
-      if (!line || fancyLines.length >= 60) return;
+      if (!line || fancyLines.length >= 400) return;
       const dedupeKey = `${line.id}:${line.title.toLowerCase()}`;
       if (seenFancy.has(dedupeKey)) return;
       seenFancy.add(dedupeKey);
       fancyLines.push(line);
     };
 
-    // 1. Fancy markets inside t1 / markets[]
+    const extractBucketItems = (v: unknown): any[] => {
+      if (!v) return [];
+      if (Array.isArray(v)) return v;
+      if (typeof v === 'object') {
+        const obj = v as Record<string, any>;
+        if (Array.isArray(obj.section)) return obj.section;
+        if (Array.isArray(obj.runners)) return obj.runners;
+        if (Array.isArray(obj.oddDatas)) return obj.oddDatas;
+        const vals = Object.values(obj).filter((x) => x && typeof x === 'object');
+        if (vals.length > 0) return vals;
+      }
+      return [];
+    };
+
+    // 1. Fancy markets inside t1 / markets[] (capture all non-MO/BM/Toss markets)
     for (const m of rawMarkets) {
       if (m === mo || m === bmMarket || m === miniBmMarket || m === tossMarket) continue;
-      const label = String(m?.mname || m?.gtype || '').trim();
+      const label = String(m?.mname || m?.gtype || m?.name || '').trim();
       const labelUpper = label.toUpperCase();
       if (
         labelUpper.includes('BOOKMAKER') ||
         labelUpper.includes('MATCH_ODDS') ||
         labelUpper === 'MATCH ODDS' ||
+        labelUpper === 'ODDS' ||
+        labelUpper === 'BM' ||
+        labelUpper === 'BM2' ||
+        labelUpper.includes('MINIBM') ||
+        labelUpper.includes('MINI BM') ||
         labelUpper.includes('TOSS')
       ) {
         continue;
       }
-      if (!isFancyLabel(label)) continue;
       const secs = getSections(m);
       if (secs.length > 0) {
         for (const s of secs) {
           pushFancy(parseFancyItem(s, label || 'FANCY', fancyLines.length));
         }
-      } else if (m?.nat || m?.RunnerName || m?.name) {
+      } else if (m?.nat || m?.RunnerName || m?.name || m?.title) {
         pushFancy(parseFancyItem(m, label || 'FANCY', fancyLines.length));
       }
     }
 
-    // 2. Dedicated fancy/session buckets (t3, t4, fancy, sessions, normal, meter, khado, oddeven)
-    const fancyBuckets: Array<{ items: any[]; category: string }> = [
-      { items: toArray(root?.t3), category: 'FANCY' },
-      { items: toArray(root?.t4), category: 'EXTRA' },
-      { items: toArray(root?.fancy), category: 'FANCY' },
-      { items: toArray(root?.fancy1), category: 'FANCY1' },
-      { items: toArray(root?.normal), category: 'NORMAL' },
-      { items: toArray(root?.session), category: 'SESSION' },
-      { items: toArray(root?.sessions), category: 'SESSION' },
-      { items: toArray(root?.meter), category: 'METER' },
-      { items: toArray(root?.khado), category: 'KHADO' },
-      { items: toArray(root?.oddeven), category: 'ODD EVEN' },
-      { items: toArray(root?.oddEven), category: 'ODD EVEN' },
-      { items: toArray(payload?.t3), category: 'FANCY' },
-      { items: toArray(payload?.t4), category: 'EXTRA' },
-      { items: toArray(payload?.fancy), category: 'FANCY' },
-      { items: toArray(payload?.sessions), category: 'SESSION' },
+    // 2. Dedicated fancy/session buckets across root, payload.data (top), and payload
+    const sources = top !== root ? [root, top, payload] : [root, payload];
+    const bucketDefs: Array<{ keys: string[]; category: string }> = [
+      { keys: ['t3'], category: 'FANCY' },
+      { keys: ['t4'], category: 'EXTRA' },
+      { keys: ['fancy'], category: 'FANCY' },
+      { keys: ['fancy1'], category: 'FANCY1' },
+      { keys: ['fancy2'], category: 'FANCY2' },
+      { keys: ['normal'], category: 'NORMAL' },
+      { keys: ['session', 'sessions'], category: 'SESSION' },
+      { keys: ['wp', 'wpMarket', 'wpmarket'], category: 'W/P MARKET' },
+      { keys: ['meter'], category: 'METER' },
+      { keys: ['khado', 'khadda'], category: 'KHADO' },
+      { keys: ['oddeven', 'oddEven'], category: 'ODD EVEN' },
+      { keys: ['xtra', 'extra', 'xtraMarket'], category: 'XTRA MARKET' },
+      { keys: ['overbyover', 'overByOver'], category: 'OVER BY OVER' },
+      { keys: ['ballbyball', 'ballByBall'], category: 'BALL BY BALL' },
+      { keys: ['player', 'players'], category: 'PLAYER' },
+      { keys: ['innings', 'inning'], category: 'INNINGS' },
+      { keys: ['special', 'premium'], category: 'PREMIUM' },
     ];
-    for (const bucket of fancyBuckets) {
-      for (const entry of bucket.items) {
-        if (!entry || typeof entry !== 'object') continue;
-        const entryLabel = String(entry?.mname || entry?.gtype || bucket.category).trim();
-        const secs = getSections(entry);
-        if (secs.length > 0) {
-          for (const s of secs) {
-            pushFancy(parseFancyItem(s, entryLabel, fancyLines.length));
+    for (const src of sources) {
+      if (!src || typeof src !== 'object') continue;
+      for (const def of bucketDefs) {
+        for (const k of def.keys) {
+          const items = extractBucketItems((src as Record<string, unknown>)[k]);
+          for (const entry of items) {
+            if (!entry || typeof entry !== 'object') continue;
+            const entryLabel = String(entry?.mname || entry?.gtype || def.category).trim();
+            const secs = getSections(entry);
+            if (secs.length > 0) {
+              for (const s of secs) {
+                pushFancy(parseFancyItem(s, entryLabel, fancyLines.length));
+              }
+            } else {
+              pushFancy(parseFancyItem(entry, entryLabel, fancyLines.length));
+            }
           }
-        } else {
-          pushFancy(parseFancyItem(entry, entryLabel, fancyLines.length));
         }
       }
     }
 
-    // Also capture t2 entries that are actually fancy (some feeds put Fancy in t2 when Bookmaker is in t1)
-    for (const entry of [...toArray(root?.t2), ...toArray(payload?.t2)]) {
+    // 3. Also capture t2 entries that are actually fancy (some feeds put Fancy in t2 when Bookmaker is in t1)
+    for (const entry of [...extractBucketItems(root?.t2), ...extractBucketItems(payload?.t2)]) {
       if (!entry || typeof entry !== 'object') continue;
       const entryLabel = String(entry?.mname || entry?.gtype || '').trim();
-      if (!entryLabel || entryLabel.toUpperCase().includes('BOOKMAKER') || !isFancyLabel(entryLabel)) continue;
+      const entryUpper = entryLabel.toUpperCase();
+      if (
+        !entryLabel ||
+        entryUpper.includes('BOOKMAKER') ||
+        entryUpper.includes('TOSS') ||
+        entryUpper === 'BM' ||
+        entryUpper === 'BM2'
+      ) {
+        continue;
+      }
+      if (!isFancyLabel(entryLabel)) continue;
       const secs = getSections(entry);
       if (secs.length > 0) {
         for (const s of secs) {
@@ -10732,9 +10837,38 @@ async function startServer(): Promise<void> {
     }
     diamondGameDataCache.set(cacheKey, { data: result.data, fetchedAt: Date.now() });
     if (result.data && typeof result.data === 'object' && !Array.isArray(result.data)) {
+      let parsed = parseDiamondGameDataMarkets(result.data);
+      // If primary gamedataPrivate has no fancy lines, also check /vazirexch/gamedata once every 5s
+      if (!parsed.fancyLines || parsed.fancyLines.length === 0) {
+        const vKey = `vx:${gmid}`;
+        const vCached = diamondGameDataCache.get(vKey);
+        let vxData: any = vCached && Date.now() - vCached.fetchedAt < 5000 ? vCached.data : null;
+        if (!vxData) {
+          const vxRes = await diamondFetchJson('/vazirexch/gamedata', { gmid });
+          if (vxRes.ok && vxRes.data) {
+            vxData = vxRes.data;
+            diamondGameDataCache.set(vKey, { data: vxRes.data, fetchedAt: Date.now() });
+          }
+        }
+        if (vxData) {
+          const vxParsed = parseDiamondGameDataMarkets(vxData);
+          if (vxParsed.fancyLines && vxParsed.fancyLines.length > 0) {
+            parsed = {
+              ...parsed,
+              fancyLines: vxParsed.fancyLines,
+              hasFancy: true,
+              ...(!parsed.bmRunners && vxParsed.bmRunners ? { bmRunners: vxParsed.bmRunners, hasBM: true } : {}),
+              ...(!parsed.miniBmRunners && vxParsed.miniBmRunners
+                ? { miniBmRunners: vxParsed.miniBmRunners, miniBmTitle: vxParsed.miniBmTitle }
+                : {}),
+              ...(!parsed.tossRunners && vxParsed.tossRunners ? { tossRunners: vxParsed.tossRunners } : {}),
+            };
+          }
+        }
+      }
       res.json({
         ...(result.data as Record<string, unknown>),
-        _parsed: parseDiamondGameDataMarkets(result.data),
+        _parsed: parsed,
       });
     } else {
       res.json(result.data);

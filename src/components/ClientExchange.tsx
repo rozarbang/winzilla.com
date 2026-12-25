@@ -1482,7 +1482,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
             const collected: FancyLine[] = [];
             const seen = new Set<string>();
             const pushFancyRow = (s: any, fallbackCat: string) => {
-              if (!s || typeof s !== 'object' || collected.length >= 60) return;
+              if (!s || typeof s !== 'object' || collected.length >= 400) return;
               const title = String(
                 s?.nat || s?.name || s?.RunnerName || s?.runnerName || s?.rname || s?.title || s?.mname || ''
               ).trim();
@@ -1886,7 +1886,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
         const pnlVal = Number(data.cashoutPnl || 0);
         setBetFeedback({
           type: 'ok',
-          text: `Cashed Out (${pnlVal >= 0 ? `+${pnlVal.toLocaleString()}` : pnlVal.toLocaleString()} P/L settled to wallet)`,
+          text: `Cash Out locked (${pnlVal >= 0 ? `+${pnlVal.toLocaleString()}` : pnlVal.toLocaleString()} P/L). Amount will credit to your ID after the match ends.`,
         });
         await onRefreshClientData();
       }
@@ -3534,36 +3534,43 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                     { key: 'KHADO', label: 'KHADO' },
                     { key: 'OVER', label: 'OVER BY OVER' },
                   ];
-                  const filteredFancyLines = allFancyLines.filter((fl) => {
+                  const matchesFancyTab = (fl: FancyLine, mode: 'FANCY' | 'PREMIUM', tabKey: string) => {
                     const cat = (fl.category || '').toUpperCase();
                     const title = (fl.title || '').toUpperCase();
                     const combined = `${cat} ${title}`;
-                    if (matchFancyMode === 'PREMIUM') {
+                    if (mode === 'PREMIUM') {
                       return (
                         combined.includes('EXTRA') ||
                         combined.includes('FANCY1') ||
+                        combined.includes('FANCY2') ||
                         combined.includes('PREMIUM') ||
                         combined.includes('SPECIAL')
                       );
                     }
-                    if (matchFancyCat === 'ALL') return true;
-                    if (matchFancyCat === 'SESSIONS') {
+                    if (tabKey === 'ALL') return true;
+                    if (tabKey === 'SESSIONS') {
                       return (
                         combined.includes('SESSION') ||
                         combined.includes('NORMAL') ||
                         combined.includes('RUN') ||
                         cat === 'FANCY' ||
+                        cat === 'FANCY1' ||
+                        cat === 'FANCY2' ||
                         !cat
                       );
                     }
-                    if (matchFancyCat === 'WP') return combined.includes('W/P') || combined.includes('WICKET') || combined.includes('FALL');
-                    if (matchFancyCat === 'ODD_EVEN') return combined.includes('ODD') || combined.includes('EVEN');
-                    if (matchFancyCat === 'XTRA') return combined.includes('EXTRA') || combined.includes('XTRA') || combined.includes('BOUNDARY');
-                    if (matchFancyCat === 'METER') return combined.includes('METER');
-                    if (matchFancyCat === 'KHADO') return combined.includes('KHADO') || combined.includes('KHADDA');
-                    if (matchFancyCat === 'OVER') return combined.includes('OVER') || combined.includes('BALL');
+                    if (tabKey === 'WP') return combined.includes('W/P') || combined.includes('WP') || combined.includes('WICKET') || combined.includes('FALL');
+                    if (tabKey === 'ODD_EVEN') return combined.includes('ODD') || combined.includes('EVEN');
+                    if (tabKey === 'XTRA') return combined.includes('EXTRA') || combined.includes('XTRA') || combined.includes('BOUNDARY');
+                    if (tabKey === 'METER') return combined.includes('METER');
+                    if (tabKey === 'KHADO') return combined.includes('KHADO') || combined.includes('KHADDA') || combined.includes('KHADA');
+                    if (tabKey === 'OVER') return combined.includes('OVER') || combined.includes('BALL');
                     return true;
-                  });
+                  };
+                  const premiumFancyCount = allFancyLines.filter((fl) => matchesFancyTab(fl, 'PREMIUM', 'ALL')).length;
+                  const filteredFancyLines = allFancyLines.filter((fl) =>
+                    matchesFancyTab(fl, matchFancyMode, matchFancyCat)
+                  );
 
                   const renderClassicMarketCard = (
                     cardKey: string,
@@ -3846,16 +3853,22 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                       </div>
                                     </div>
                                     {canCashout && (
-                                      <button
-                                        type="button"
-                                        disabled={cashoutBusyId === b.id}
-                                        onClick={() => handleCashOutBet(b.id)}
-                                        className="px-3 py-1.5 rounded bg-[#9333ea] hover:bg-[#7e22ce] text-white font-bold text-[11px] tabular-nums"
-                                      >
-                                        {cashoutBusyId === b.id
-                                          ? 'Cashing Out...'
-                                          : `Cash Out (${estPnl >= 0 ? `+${estPnl}` : estPnl})`}
-                                      </button>
+                                      b.cashoutLocked ? (
+                                        <span className="px-2.5 py-1.5 rounded bg-amber-100 border border-amber-300 text-amber-900 font-bold text-[11px] tabular-nums">
+                                          Cashed Out ({Number(b.cashoutPnl ?? 0) >= 0 ? `+${Number(b.cashoutPnl ?? 0)}` : Number(b.cashoutPnl ?? 0)}) · Credit After Match
+                                        </span>
+                                      ) : (
+                                        <button
+                                          type="button"
+                                          disabled={cashoutBusyId === b.id}
+                                          onClick={() => handleCashOutBet(b.id)}
+                                          className="px-3 py-1.5 rounded bg-[#9333ea] hover:bg-[#7e22ce] text-white font-bold text-[11px] tabular-nums"
+                                        >
+                                          {cashoutBusyId === b.id
+                                            ? 'Locking...'
+                                            : `Cash Out (${estPnl >= 0 ? `+${estPnl}` : estPnl})`}
+                                        </button>
+                                      )
                                     )}
                                   </div>
                                 );
@@ -3920,7 +3933,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                     : 'bg-[#111] text-white hover:bg-[#1f1f1f]'
                                 }`}
                               >
-                                FANCY
+                                FANCY ({allFancyLines.length})
                               </button>
                               <button
                                 type="button"
@@ -3931,7 +3944,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                     : 'bg-[#111] text-white hover:bg-[#1f1f1f]'
                                 }`}
                               >
-                                PREMIUM{' '}
+                                PREMIUM ({premiumFancyCount}){' '}
                                 <span className="ml-1 px-1 py-0.5 rounded bg-purple-700 text-white text-[9px] font-bold">
                                   NEW
                                 </span>
@@ -3940,26 +3953,31 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
 
                             {matchFancyMode === 'FANCY' && (
                               <div className="grid grid-cols-4 gap-px bg-slate-700 p-px">
-                                {fancyTabs.map((t) => (
-                                  <button
-                                    key={t.key}
-                                    type="button"
-                                    onClick={() => setMatchFancyCat(t.key)}
-                                    className={`py-2 px-1 text-[10px] font-extrabold uppercase truncate transition-colors ${
-                                      matchFancyCat === t.key
-                                        ? 'bg-[#f5cc2e] text-slate-950'
-                                        : 'bg-black text-white hover:bg-neutral-900'
-                                    }`}
-                                  >
-                                    {t.label}
-                                  </button>
-                                ))}
+                                {fancyTabs.map((t) => {
+                                  const cnt = allFancyLines.filter((fl) => matchesFancyTab(fl, 'FANCY', t.key)).length;
+                                  return (
+                                    <button
+                                      key={t.key}
+                                      type="button"
+                                      onClick={() => setMatchFancyCat(t.key)}
+                                      className={`py-2 px-1 text-[9.5px] font-extrabold uppercase truncate transition-colors ${
+                                        matchFancyCat === t.key
+                                          ? 'bg-[#f5cc2e] text-slate-950'
+                                          : 'bg-black text-white hover:bg-neutral-900'
+                                      }`}
+                                    >
+                                      {t.label}{cnt > 0 ? ` (${cnt})` : ''}
+                                    </button>
+                                  );
+                                })}
                               </div>
                             )}
 
                             <div className="grid grid-cols-12 items-center bg-[#9333ea] text-white text-[11.5px] font-bold">
                               <div className="col-span-6 px-2.5 py-1.5 flex items-center justify-between">
-                                <span>{matchFancyMode === 'PREMIUM' ? 'PREMIUM' : 'SESSIONS'}</span>
+                                <span>
+                                  {matchFancyMode === 'PREMIUM' ? 'PREMIUM' : 'SESSIONS'} ({filteredFancyLines.length})
+                                </span>
                                 <span className="w-4 h-4 rounded-full bg-white text-[#9333ea] flex items-center justify-center text-[10px] font-extrabold">
                                   i
                                 </span>
@@ -7041,12 +7059,32 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                               </td>
                               <td className="px-3 py-2 text-right font-mono text-white">{b.stake.toLocaleString()}</td>
                               <td className={`px-3 py-2 text-right font-mono font-bold ${
-                                b.status === 'MATCHED' ? 'text-[#c7bfa2]' : b.pnl >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                                b.status === 'MATCHED'
+                                  ? b.cashoutLocked
+                                    ? Number(b.cashoutPnl ?? 0) >= 0
+                                      ? 'text-amber-300'
+                                      : 'text-rose-300'
+                                    : 'text-[#c7bfa2]'
+                                  : b.pnl >= 0
+                                  ? 'text-emerald-400'
+                                  : 'text-rose-400'
                               }`}>
-                                {b.status === 'MATCHED' ? '-' : b.pnl >= 0 ? `+${b.pnl.toLocaleString()}` : b.pnl.toLocaleString()}
+                                {b.status === 'MATCHED'
+                                  ? b.cashoutLocked
+                                    ? `${Number(b.cashoutPnl ?? 0) >= 0 ? `+${Number(b.cashoutPnl ?? 0).toLocaleString()}` : Number(b.cashoutPnl ?? 0).toLocaleString()} (Pending)`
+                                    : '-'
+                                  : b.pnl >= 0
+                                  ? `+${b.pnl.toLocaleString()}`
+                                  : b.pnl.toLocaleString()}
                               </td>
                               <td className="px-3 py-2">
-                                <span className="px-2 py-0.5 rounded bg-white/10 font-bold text-[10px]">{b.status}</span>
+                                {b.status === 'MATCHED' && b.cashoutLocked ? (
+                                  <span className="px-2 py-0.5 rounded bg-amber-500/20 text-amber-200 border border-amber-400/30 font-bold text-[10px] whitespace-nowrap">
+                                    CASHOUT LOCKED
+                                  </span>
+                                ) : (
+                                  <span className="px-2 py-0.5 rounded bg-white/10 font-bold text-[10px]">{b.status}</span>
+                                )}
                               </td>
                             </tr>
                           ))}
@@ -7091,14 +7129,20 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                               </div>
                             </div>
                             {canCashout && (
-                              <button
-                                type="button"
-                                disabled={cashoutBusyId === b.id}
-                                onClick={() => handleCashOutBet(b.id)}
-                                className="px-3 py-1.5 rounded-lg bg-[#f5cc2e] hover:bg-[#ffd94a] text-[#14120a] font-bold text-xs"
-                              >
-                                {cashoutBusyId === b.id ? 'Settling...' : `Cash Out (${estPnl >= 0 ? `+${estPnl}` : estPnl})`}
-                              </button>
+                              b.cashoutLocked ? (
+                                <span className="px-2.5 py-1.5 rounded-lg bg-amber-500/20 border border-amber-400/40 text-amber-200 font-bold text-[11px] tabular-nums">
+                                  Cashed Out ({Number(b.cashoutPnl ?? 0) >= 0 ? `+${Number(b.cashoutPnl ?? 0)}` : Number(b.cashoutPnl ?? 0)}) · Credit After Match
+                                </span>
+                              ) : (
+                                <button
+                                  type="button"
+                                  disabled={cashoutBusyId === b.id}
+                                  onClick={() => handleCashOutBet(b.id)}
+                                  className="px-3 py-1.5 rounded-lg bg-[#f5cc2e] hover:bg-[#ffd94a] text-[#14120a] font-bold text-xs"
+                                >
+                                  {cashoutBusyId === b.id ? 'Locking...' : `Cash Out (${estPnl >= 0 ? `+${estPnl}` : estPnl})`}
+                                </button>
+                              )
                             )}
                           </div>
                         );
@@ -7168,7 +7212,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                   </div>
                   <div className="p-3 rounded-lg bg-[#14120a] border border-white/10">
                     <div className="font-bold text-[#f5cc2e] mb-1">3. Cash Out &amp; Void Rules</div>
-                    <p>Live Cash Out locks instant P/L before match end on eligible MO &amp; BM markets. Malfunction or dead-heat events follow standard exchange void/dead-heat rules.</p>
+                    <p>Live Cash Out locks your P/L before match end on eligible MO &amp; BM markets. Locked Cash Out amounts are credited to your ID only after the match is turned off / settled. Malfunction or dead-heat events follow standard exchange void/dead-heat rules.</p>
                   </div>
                   <div className="p-3 rounded-lg bg-[#14120a] border border-white/10">
                     <div className="font-bold text-[#f5cc2e] mb-1">4. Deposits, Withdrawals &amp; 18+ Policy</div>
