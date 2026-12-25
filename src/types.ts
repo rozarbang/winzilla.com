@@ -71,6 +71,7 @@ export interface AccountPublic {
   multiLoginParentId?: string | null;
   sdmPermissions?: SdmMultiPermission[];
   hasWithdrawPassword?: boolean;
+  mustChangeWithdrawPassword?: boolean;
   ownerMasterId?: string | null;
   twoFactorEnabled?: boolean;
   sessionExpiryMinutes?: number;
@@ -164,6 +165,7 @@ export interface MatchMarket {
   bmRunners?: OddsRunner[];
   miniBmRunners?: OddsRunner[];
   miniBmTitle?: string;
+  tossRunners?: OddsRunner[];
   fancyLines?: FancyLine[];
 }
 

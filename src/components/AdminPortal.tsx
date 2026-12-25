@@ -3047,13 +3047,12 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       <div className="min-h-screen bg-[radial-gradient(ellipse_at_top,#134e3e_0%,#08241d_48%,#04130f_100%)] flex flex-col items-center justify-center p-4">
         <div className="w-full max-w-[440px] space-y-6">
           {/* Top Centered Brand Mark matching Admin Login UI */}
-          <div className="flex items-center justify-center gap-1.5 select-none">
-            <span className="font-display font-extrabold text-2xl sm:text-3xl tracking-tight text-[#e59b35]">
-              WINZILLA
-            </span>
-            <span className="px-2.5 py-0.5 rounded-lg border-2 border-[#e59b35] text-white font-display font-extrabold text-xl sm:text-2xl tracking-wide bg-black/20">
-              BOOK
-            </span>
+          <div className="flex items-center justify-center select-none">
+            <img
+              src="/assets/winzilla-logo-transparent.png"
+              alt="WINZILLA BOOK"
+              className="h-20 sm:h-24 w-auto object-contain bg-transparent drop-shadow-[0_6px_18px_rgba(0,0,0,0.65)]"
+            />
           </div>
 
           {/* Cream / Off-White Rounded Admin Login Card (SDM, Master, Dashboard & Multi-Login) */}
@@ -9015,34 +9014,21 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                           <div className="flex flex-wrap items-center gap-1.5">
                             <button
                               type="button"
-                              onClick={() => handleToggleMatchLock(m)}
-                              className={`px-2.5 py-1 rounded text-[11px] font-bold ${
-                                m.betLocked
-                                  ? 'bg-rose-600 text-white'
-                                  : 'bg-emerald-600 text-white hover:bg-emerald-700'
-                              }`}
+                              disabled
+                              aria-disabled="true"
+                              title="Locked in Market Analysis"
+                              className="px-2.5 py-1 rounded text-[11px] font-bold bg-emerald-600/55 text-white/90 cursor-not-allowed inline-flex items-center gap-1 select-none"
                             >
-                              {m.betLocked ? 'Locked (Unlock)' : 'Active (Lock)'}
+                              <Lock className="w-3 h-3" />
+                              <span>{m.betLocked ? 'Locked' : 'Active (Lock)'}</span>
                             </button>
                             {isAdminRoot && openBets.length === 0 && (
                               <button
                                 type="button"
-                                title="Remove Match"
-                                onClick={async () => {
-                                  if (!token) return;
-                                  const res = await fetch(`/api/admin/matches/${encodeURIComponent(m.id)}`, {
-                                    method: 'DELETE',
-                                    headers: { Authorization: `Bearer ${token}` },
-                                  });
-                                  const data = await res.json().catch(() => ({}));
-                                  if (!res.ok) {
-                                    setAdminToast(data.error || 'Could not remove match.');
-                                  } else {
-                                    setAdminToast(`Removed "${m.title}".`);
-                                    await loadOverview(token);
-                                  }
-                                }}
-                                className="p-1 rounded bg-rose-100 hover:bg-rose-600 text-rose-700 hover:text-white transition-colors"
+                                disabled
+                                aria-disabled="true"
+                                title="Locked in Market Analysis"
+                                className="p-1 rounded bg-rose-100/60 text-rose-500/70 cursor-not-allowed select-none"
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
                               </button>
@@ -9051,10 +9037,11 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                               <>
                                 <select
                                   value={selectedWinner}
-                                  onChange={(e) =>
-                                    setMatchWinnerMap((prev) => ({ ...prev, [m.id]: e.target.value }))
-                                  }
-                                  className="px-2 py-1 rounded border border-slate-300 bg-white text-[11px] font-medium max-w-[160px]"
+                                  disabled
+                                  aria-disabled="true"
+                                  title="Locked in Market Analysis"
+                                  onChange={() => {}}
+                                  className="px-2 py-1 rounded border border-slate-300 bg-slate-100 text-slate-500 text-[11px] font-medium max-w-[160px] cursor-not-allowed"
                                 >
                                   {m.runners.map((r) => (
                                     <option key={r.name} value={r.name}>
@@ -9065,10 +9052,13 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                                 </select>
                                 <button
                                   type="button"
-                                  onClick={() => handleSettleMatchAll(m)}
-                                  className="px-2.5 py-1 rounded bg-slate-900 hover:bg-black text-[#f5cc2e] text-[11px] font-bold whitespace-nowrap"
+                                  disabled
+                                  aria-disabled="true"
+                                  title="Locked in Market Analysis"
+                                  className="px-2.5 py-1 rounded bg-slate-800/60 text-[#f5cc2e]/70 text-[11px] font-bold whitespace-nowrap cursor-not-allowed inline-flex items-center gap-1 select-none"
                                 >
-                                  Settle ({openBets.length})
+                                  <Lock className="w-3 h-3" />
+                                  <span>Settle ({openBets.length})</span>
                                 </button>
                               </>
                             )}

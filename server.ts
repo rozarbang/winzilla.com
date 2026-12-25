@@ -1493,6 +1493,8 @@ function toPublicAccount(acc: StoredAccount): AccountPublic {
   return {
     ...rest,
     hasWithdrawPassword: acc.role === 'CLIENT' ? Boolean(withdrawPasswordHash) : undefined,
+    mustChangeWithdrawPassword:
+      acc.role === 'CLIENT' ? Boolean(acc.mustChangeWithdrawPassword) : undefined,
     sdmPermissions:
       acc.role === 'SDM' && acc.isMultiLogin && Array.isArray(acc.sdmPermissions)
         ? acc.sdmPermissions
@@ -5385,6 +5387,58 @@ async function startServer(): Promise<void> {
   app.post('/api/auth/change-my-password', requireAuth, handleSelfPasswordChange);
   app.post('/api/admin/change-my-password', requireAuth, requireAdminRole, handleSelfPasswordChange);
 
+  // Client Change Withdraw Password (old -> new, also clears one-time reset flag)
+  app.post('/api/client/change-withdraw-password', requireAuth, (req: AuthedRequest, res) => {
+    const caller = db.accounts.find((a) => a.id === req.auth?.sub && a.role === 'CLIENT');
+    if (!caller) {
+      res.status(404).json({ error: 'Client account not found.' });
+      return;
+    }
+    const oldWpw = String(req.body?.oldWithdrawPassword || '');
+    const newWpw = String(req.body?.newWithdrawPassword || '');
+    const confirmWpw =
+      req.body?.confirmWithdrawPassword !== undefined
+        ? String(req.body.confirmWithdrawPassword || '')
+        : newWpw;
+    if (!caller.withdrawPasswordHash) {
+      res.status(400).json({ error: 'No Withdraw Password is set yet. Create one inside Withdraw.' });
+      return;
+    }
+    if (!oldWpw || !verifyPassword(oldWpw, caller.withdrawPasswordHash)) {
+      res.status(400).json({ error: 'Old Withdraw Password is incorrect.' });
+      return;
+    }
+    if (newWpw.length < 6 || newWpw.length > 64) {
+      res.status(400).json({ error: 'New Withdraw Password must be 6 to 64 characters.' });
+      return;
+    }
+    if (newWpw !== confirmWpw) {
+      res.status(400).json({ error: 'New Withdraw Password and Confirm password do not match.' });
+      return;
+    }
+    if (newWpw === oldWpw) {
+      res.status(400).json({ error: 'New Withdraw Password must be different from your old Withdraw Password.' });
+      return;
+    }
+    caller.withdrawPasswordHash = hashPassword(newWpw);
+    caller.mustChangeWithdrawPassword = false;
+    db.history.unshift({
+      id: `hist-${Date.now()}`,
+      accountId: caller.id,
+      username: caller.username,
+      action: 'CLIENT_WITHDRAW_PW_CHANGED',
+      detail: `${caller.username} updated their Withdraw Password`,
+      ip: req.ip || '127.0.0.1',
+      createdAt: new Date().toISOString(),
+    });
+    saveDatabase();
+    res.json({
+      ok: true,
+      message: 'Withdraw Password updated successfully!',
+      account: toPublicAccount(caller),
+    });
+  });
+
   // Support Mobile / WhatsApp Link & APK URL Controls (SDM: global + apply to all clients; Master: branch support)
   app.patch('/api/admin/support-settings', requireAuth, requireAdminRole, (req: AuthedRequest, res) => {
     const caller = db.accounts.find((a) => a.id === req.auth?.sub);
@@ -6067,8 +6121,10 @@ async function startServer(): Promise<void> {
         return;
       }
       target.withdrawPasswordHash = hashPassword(nextWpw);
+      target.mustChangeWithdrawPassword = true;
     } else {
       delete target.withdrawPasswordHash;
+      delete target.mustChangeWithdrawPassword;
     }
     db.history.unshift({
       id: `hist-${Date.now()}`,
@@ -9821,6 +9877,7 @@ async function startServer(): Promise<void> {
     bmRunners?: OddsRunner[];
     miniBmRunners?: OddsRunner[];
     miniBmTitle?: string;
+    tossRunners?: OddsRunner[];
     fancyLines?: FancyLine[];
     hasMO?: boolean;
     hasBM?: boolean;
@@ -10085,6 +10142,19 @@ async function startServer(): Promise<void> {
       ? String(miniBmMarket?.mname || miniBmMarket?.name || 'Mini Bookmaker').replace(/_/g, ' ').trim()
       : undefined;
 
+    const tossMarket =
+      [
+        ...rawMarkets,
+        ...toArray(root?.toss),
+        ...toArray(payload?.toss),
+        ...toArray(root?.t2),
+      ].find((m) => {
+        if (!m || typeof m !== 'object' || m === mo || m === bmMarket || m === miniBmMarket) return false;
+        const mn = String(m?.mname || m?.gtype || m?.name || '').toUpperCase();
+        return mn.includes('TOSS') && getSections(m).length > 0;
+      }) || null;
+    const tossRunners = tossMarket ? parseRunnerList(tossMarket, 4) : undefined;
+
     const fancyLines: FancyLine[] = [];
     const seenFancy = new Set<string>();
     const pushFancy = (line: FancyLine | null) => {
@@ -10097,10 +10167,15 @@ async function startServer(): Promise<void> {
 
     // 1. Fancy markets inside t1 / markets[]
     for (const m of rawMarkets) {
-      if (m === mo || m === bmMarket || m === miniBmMarket) continue;
+      if (m === mo || m === bmMarket || m === miniBmMarket || m === tossMarket) continue;
       const label = String(m?.mname || m?.gtype || '').trim();
       const labelUpper = label.toUpperCase();
-      if (labelUpper.includes('BOOKMAKER') || labelUpper.includes('MATCH_ODDS') || labelUpper === 'MATCH ODDS') {
+      if (
+        labelUpper.includes('BOOKMAKER') ||
+        labelUpper.includes('MATCH_ODDS') ||
+        labelUpper === 'MATCH ODDS' ||
+        labelUpper.includes('TOSS')
+      ) {
         continue;
       }
       if (!isFancyLabel(label)) continue;
@@ -10168,6 +10243,7 @@ async function startServer(): Promise<void> {
       ...(miniBmRunners && miniBmRunners.length > 0
         ? { miniBmRunners, miniBmTitle: miniBmTitle || 'Mini Bookmaker' }
         : {}),
+      ...(tossRunners && tossRunners.length > 0 ? { tossRunners } : {}),
       fancyLines: fancyLines.length > 0 ? fancyLines : undefined,
       hasMO: Boolean(runners && runners.length > 0),
       hasBM: Boolean(bmRunners && bmRunners.length > 0),
@@ -10293,6 +10369,9 @@ async function startServer(): Promise<void> {
           if (parsed.miniBmRunners) {
             m.miniBmRunners = parsed.miniBmRunners;
             m.miniBmTitle = parsed.miniBmTitle || 'Mini Bookmaker';
+          }
+          if (parsed.tossRunners) {
+            m.tossRunners = parsed.tossRunners;
           }
           if (parsed.fancyLines) {
             m.fancyLines = parsed.fancyLines;

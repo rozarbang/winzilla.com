@@ -227,6 +227,16 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
   const [wdrCreatePasswordShow, setWdrCreatePasswordShow] = useState(false);
   const [wdrSubmitPassword, setWdrSubmitPassword] = useState('');
   const [wdrSubmitPasswordShow, setWdrSubmitPasswordShow] = useState(false);
+  const [matchDetailTab, setMatchDetailTab] = useState<'ODDS' | 'BETS'>('ODDS');
+  const [matchFancyMode, setMatchFancyMode] = useState<'FANCY' | 'PREMIUM'>('FANCY');
+  const [matchFancyCat, setMatchFancyCat] = useState<string>('ALL');
+  const [changeWdrPwOpen, setChangeWdrPwOpen] = useState(false);
+  const [wdrOldPw, setWdrOldPw] = useState('');
+  const [wdrNewPw, setWdrNewPw] = useState('');
+  const [wdrConfirmPw, setWdrConfirmPw] = useState('');
+  const [wdrPwShow, setWdrPwShow] = useState(false);
+  const [wdrPwBusy, setWdrPwBusy] = useState(false);
+  const [wdrPwError, setWdrPwError] = useState('');
 
   useEffect(() => {
     if (savedWithdrawAccounts.length === 0) {
@@ -1165,6 +1175,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
     bmRunners?: OddsRunner[];
     miniBmRunners?: OddsRunner[];
     miniBmTitle?: string;
+    tossRunners?: OddsRunner[];
     fancyLines?: FancyLine[];
   } | null>(null);
 
@@ -1173,6 +1184,9 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
     setMatchTvUrl(null);
     setMatchTvError('');
     setMatchTvLoading(false);
+    setMatchDetailTab('ODDS');
+    setMatchFancyMode('FANCY');
+    setMatchFancyCat('ALL');
   }, [selectedMatchId]);
 
   useEffect(() => {
@@ -1555,8 +1569,12 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
           typeof serverParsed?.miniBmTitle === 'string' && serverParsed.miniBmTitle.trim()
             ? serverParsed.miniBmTitle.trim()
             : undefined;
+        const tossRunners: OddsRunner[] | undefined =
+          Array.isArray(serverParsed?.tossRunners) && serverParsed.tossRunners.length > 0
+            ? serverParsed.tossRunners
+            : undefined;
 
-        if (!cancelled && (runners || bmRunners || miniBmRunners || fancyLines.length > 0)) {
+        if (!cancelled && (runners || bmRunners || miniBmRunners || tossRunners || fancyLines.length > 0)) {
           setDiamondMatchOverlay((prev) => ({
             matchId,
             scoreText: prev?.matchId === matchId ? prev.scoreText : undefined,
@@ -1565,6 +1583,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
             miniBmRunners:
               miniBmRunners || (prev?.matchId === matchId ? prev.miniBmRunners : undefined),
             miniBmTitle: miniBmTitle || (prev?.matchId === matchId ? prev.miniBmTitle : undefined),
+            tossRunners: tossRunners || (prev?.matchId === matchId ? prev.tossRunners : undefined),
             fancyLines: fancyLines.length > 0 ? fancyLines : prev?.matchId === matchId ? prev.fancyLines : undefined,
           }));
         }
@@ -1587,6 +1606,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
             bmRunners: prev?.matchId === matchId ? prev.bmRunners : undefined,
             miniBmRunners: prev?.matchId === matchId ? prev.miniBmRunners : undefined,
             miniBmTitle: prev?.matchId === matchId ? prev.miniBmTitle : undefined,
+            tossRunners: prev?.matchId === matchId ? prev.tossRunners : undefined,
             fancyLines: prev?.matchId === matchId ? prev.fancyLines : undefined,
           }));
         }
@@ -1622,6 +1642,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
             miniBmTitle: diamondMatchOverlay.miniBmTitle || 'Mini Bookmaker',
           }
         : {}),
+      ...(diamondMatchOverlay.tossRunners ? { tossRunners: diamondMatchOverlay.tossRunners } : {}),
       ...(diamondMatchOverlay.fancyLines ? { fancyLines: diamondMatchOverlay.fancyLines, hasFancy: true } : {}),
     };
   }, [baseSelectedMatch, diamondMatchOverlay]);
@@ -3450,42 +3471,216 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                 </>
               )}
 
-              {/* TOP MATCHES / FULL EXCHANGE MARKET ARENA */}
+              {/* TOP MATCHES / FULL EXCHANGE MARKET ARENA (Classic Purple/White Exchange Layout) */}
               {activeBottomTab !== 'casino' && selectedMatch ? (
-                <section className="space-y-4">
-                  {/* Match Arena Header */}
-                  <div className="rounded-xl bg-[#252110] border border-[#f5cc2e]/30 p-4 space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setSelectedMatchId(null)}
-                        className="px-3 py-1.5 rounded-lg bg-[#14120a] border border-[#f5cc2e]/30 text-[#f5cc2e] text-xs font-bold hover:bg-[#362f14]"
-                      >
-                        ← All Markets
-                      </button>
-                      <div className="flex items-center gap-2 text-xs text-[#d6cfb4]">
-                        <span>{SPORT_LABELS[selectedMatch.sport]}</span>
-                        <span aria-hidden="true">·</span>
-                        <span>{selectedMatch.league}</span>
-                        {selectedMatch.source === 'api' && (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <span className="text-emerald-400 font-semibold">Live API Feed</span>
-                          </>
-                        )}
+                (() => {
+                  const matchOpenBets = clientAccount
+                    ? openMatchedBets.filter((b) => b.matchId === selectedMatch.id)
+                    : [];
+                  const book = computeMatchRunnerBook(selectedMatch, true);
+                  const allFancyLines = selectedMatch.fancyLines || [];
+                  const fancyTabs: Array<{ key: string; label: string }> = [
+                    { key: 'ALL', label: 'ALL' },
+                    { key: 'SESSIONS', label: 'SESSIONS' },
+                    { key: 'WP', label: 'W/P MARKET' },
+                    { key: 'ODD_EVEN', label: 'ODD/EVEN' },
+                    { key: 'XTRA', label: 'XTRA MARKET' },
+                    { key: 'METER', label: 'METER' },
+                    { key: 'KHADO', label: 'KHADO' },
+                    { key: 'OVER', label: 'OVER BY OVER' },
+                  ];
+                  const filteredFancyLines = allFancyLines.filter((fl) => {
+                    const cat = (fl.category || '').toUpperCase();
+                    const title = (fl.title || '').toUpperCase();
+                    const combined = `${cat} ${title}`;
+                    if (matchFancyMode === 'PREMIUM') {
+                      return (
+                        combined.includes('EXTRA') ||
+                        combined.includes('FANCY1') ||
+                        combined.includes('PREMIUM') ||
+                        combined.includes('SPECIAL')
+                      );
+                    }
+                    if (matchFancyCat === 'ALL') return true;
+                    if (matchFancyCat === 'SESSIONS') {
+                      return (
+                        combined.includes('SESSION') ||
+                        combined.includes('NORMAL') ||
+                        combined.includes('RUN') ||
+                        cat === 'FANCY' ||
+                        !cat
+                      );
+                    }
+                    if (matchFancyCat === 'WP') return combined.includes('W/P') || combined.includes('WICKET') || combined.includes('FALL');
+                    if (matchFancyCat === 'ODD_EVEN') return combined.includes('ODD') || combined.includes('EVEN');
+                    if (matchFancyCat === 'XTRA') return combined.includes('EXTRA') || combined.includes('XTRA') || combined.includes('BOUNDARY');
+                    if (matchFancyCat === 'METER') return combined.includes('METER');
+                    if (matchFancyCat === 'KHADO') return combined.includes('KHADO') || combined.includes('KHADDA');
+                    if (matchFancyCat === 'OVER') return combined.includes('OVER') || combined.includes('BALL');
+                    return true;
+                  });
+
+                  const renderClassicMarketCard = (
+                    cardKey: string,
+                    title: string,
+                    limitLabel: string,
+                    runnersList: OddsRunner[],
+                    marketType: 'MO' | 'BM',
+                    showBookPos: boolean
+                  ) => (
+                    <div key={cardKey} className="bg-white border-b-2 border-[#e5e7eb] overflow-hidden">
+                      {/* Purple Section Header */}
+                      <div className="bg-[#9333ea] text-white px-2.5 py-1.5 flex items-center justify-between">
+                        <span className="text-[13px] font-bold tracking-wide leading-none">
+                          {title}
+                        </span>
+                        <span
+                          className="w-4 h-4 rounded-full bg-white text-[#9333ea] flex items-center justify-center text-[10px] font-extrabold shrink-0"
+                          title={limitLabel}
+                        >
+                          i
+                        </span>
+                      </div>
+                      {/* Column Header */}
+                      <div className="grid grid-cols-12 items-center bg-white border-b border-slate-300 text-[11px] font-extrabold text-slate-900">
+                        <div className="col-span-6 px-2 py-1 text-[10.5px] font-bold text-slate-800 truncate">
+                          {limitLabel}
+                        </div>
+                        <div className="col-span-3 bg-[#72bbef] py-1 text-center uppercase">BACK</div>
+                        <div className="col-span-3 bg-[#faa9ba] py-1 text-center uppercase">LAY</div>
+                      </div>
+                      {/* Runner Rows */}
+                      <div className="divide-y divide-slate-300">
+                        {runnersList.map((runner) => {
+                          const pos = showBookPos ? book[runner.name] : undefined;
+                          const isSuspended =
+                            selectedMatch.betLocked ||
+                            (runner.backPrice <= 1 && runner.layPrice <= 1);
+                          return (
+                            <div
+                              key={`${cardKey}-${runner.name}`}
+                              className="grid grid-cols-12 items-stretch bg-white min-h-[42px]"
+                            >
+                              <div className="col-span-6 px-2 py-1.5 flex flex-col justify-center min-w-0">
+                                <div className="text-[12.5px] font-bold text-slate-900 truncate leading-tight">
+                                  {runner.name}
+                                </div>
+                                {pos && (pos.current !== 0 || pos.projected !== pos.current) && (
+                                  <div className="text-[10px] font-mono tabular-nums flex items-center gap-1.5 mt-0.5">
+                                    <span className={pos.current >= 0 ? 'text-emerald-700 font-bold' : 'text-rose-700 font-bold'}>
+                                      {pos.current >= 0 ? `+${pos.current.toLocaleString()}` : pos.current.toLocaleString()}
+                                    </span>
+                                    {pos.projected !== pos.current && (
+                                      <span className={pos.projected >= 0 ? 'text-emerald-600 font-bold' : 'text-rose-600 font-bold'}>
+                                        → {pos.projected >= 0 ? `+${pos.projected.toLocaleString()}` : pos.projected.toLocaleString()}
+                                      </span>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+                              {isSuspended ? (
+                                <div className="col-span-6 relative grid grid-cols-2">
+                                  <div className="bg-[#72bbef]/45 border-l border-white/70 flex flex-col items-center justify-center py-1 text-slate-600 font-mono text-[11px]">
+                                    <span>-</span>
+                                    <span className="text-[9px]">0.0</span>
+                                  </div>
+                                  <div className="bg-[#faa9ba]/45 border-l border-white/70 flex flex-col items-center justify-center py-1 text-slate-600 font-mono text-[11px]">
+                                    <span>-</span>
+                                    <span className="text-[9px]">0.0</span>
+                                  </div>
+                                  <div className="absolute inset-0 bg-slate-900/25 flex items-center justify-center pointer-events-none">
+                                    <span className="text-[12px] font-extrabold tracking-wide text-red-600 drop-shadow-[0_1px_0_rgba(255,255,255,0.9)] uppercase">
+                                      SUSPENDED
+                                    </span>
+                                  </div>
+                                </div>
+                              ) : (
+                                <>
+                                  <button
+                                    type="button"
+                                    disabled={runner.backPrice <= 1}
+                                    onClick={() => handleSelectOdds(selectedMatch, runner, 'BACK', marketType)}
+                                    className="col-span-3 bg-[#72bbef] hover:bg-[#52acee] active:bg-[#3a9ee8] border-l border-white text-slate-950 flex flex-col items-center justify-center py-1 font-mono tabular-nums disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+                                  >
+                                    <span className="text-[13px] font-extrabold leading-tight">
+                                      {runner.backPrice > 1 ? runner.backPrice : '-'}
+                                    </span>
+                                    <span className="text-[9.5px] font-semibold text-slate-800 leading-tight">
+                                      {runner.backPrice > 1 ? runner.backSize || '0.0' : '0.0'}
+                                    </span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={runner.layPrice <= 1}
+                                    onClick={() => handleSelectOdds(selectedMatch, runner, 'LAY', marketType)}
+                                    className="col-span-3 bg-[#faa9ba] hover:bg-[#f78da4] active:bg-[#f3728d] border-l border-white text-slate-950 flex flex-col items-center justify-center py-1 font-mono tabular-nums disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+                                  >
+                                    <span className="text-[13px] font-extrabold leading-tight">
+                                      {runner.layPrice > 1 ? runner.layPrice : '-'}
+                                    </span>
+                                    <span className="text-[9.5px] font-semibold text-slate-800 leading-tight">
+                                      {runner.layPrice > 1 ? runner.laySize || '0.0' : '0.0'}
+                                    </span>
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          );
+                        })}
                       </div>
                     </div>
+                  );
 
-                    <div className="flex flex-wrap items-center justify-between gap-3">
-                      <div>
-                        <h2 className="font-display font-extrabold text-xl sm:text-2xl text-white">
-                          {selectedMatch.title}
-                        </h2>
-                        <div className="text-xs text-[#e5dec2] mt-0.5 tabular-nums">
-                          {selectedMatch.scoreText || selectedMatch.startTime}
+                  const bmList =
+                    selectedMatch.bmRunners && selectedMatch.bmRunners.length > 0
+                      ? selectedMatch.bmRunners
+                      : selectedMatch.hasBM && !selectedMatch.id.startsWith('dm-')
+                      ? getBookmakerRunners(selectedMatch)
+                      : [];
+                  const tossList =
+                    selectedMatch.tossRunners && selectedMatch.tossRunners.length > 0
+                      ? selectedMatch.tossRunners
+                      : [];
+                  const miniBmList =
+                    selectedMatch.miniBmRunners && selectedMatch.miniBmRunners.length > 0
+                      ? selectedMatch.miniBmRunners
+                      : [];
+
+                  return (
+                    <section className="rounded-lg overflow-hidden bg-white text-slate-900 shadow-lg border border-slate-300">
+                      {/* Top Dark Bar: Back + ODDS / MATCHED BET (n) + Live TV */}
+                      <div className="bg-black text-white px-2 pt-1.5 flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-3 min-w-0">
+                          <button
+                            type="button"
+                            onClick={() => setSelectedMatchId(null)}
+                            className="pb-1.5 text-[11px] font-bold text-[#f5cc2e] hover:text-white whitespace-nowrap shrink-0"
+                          >
+                            ← Back
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setMatchDetailTab('ODDS')}
+                            className={`pb-1.5 px-1 text-[11.5px] font-extrabold uppercase border-b-2 transition-colors whitespace-nowrap ${
+                              matchDetailTab === 'ODDS'
+                                ? 'border-white text-white'
+                                : 'border-transparent text-slate-400 hover:text-white'
+                            }`}
+                          >
+                            ODDS
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setMatchDetailTab('BETS')}
+                            className={`pb-1.5 px-1 text-[11.5px] font-extrabold uppercase border-b-2 transition-colors whitespace-nowrap ${
+                              matchDetailTab === 'BETS'
+                                ? 'border-white text-white'
+                                : 'border-transparent text-slate-400 hover:text-white'
+                            }`}
+                          >
+                            MATCHED BET ({matchOpenBets.length})
+                          </button>
                         </div>
-                      </div>
-                      <div className="flex items-center gap-2">
                         {selectedMatch.id.startsWith('dm-') && (
                           <button
                             type="button"
@@ -3521,445 +3716,305 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                 setMatchTvLoading(false);
                               }
                             }}
-                            className="px-2.5 py-1 rounded bg-[#f5cc2e] hover:bg-[#ffd94a] text-[#14120a] text-xs font-extrabold uppercase transition-colors"
+                            className="mb-1.5 px-2 py-0.5 rounded bg-[#f5cc2e] hover:bg-[#ffd94a] text-black text-[10px] font-extrabold uppercase shrink-0"
                           >
                             {matchTvOpen ? 'Hide TV' : 'Live TV'}
                           </button>
                         )}
-                        {selectedMatch.isLive && (
-                          <span className="px-2.5 py-1 rounded bg-rose-600 text-white text-xs font-extrabold uppercase">
-                            IN-PLAY LIVE
-                          </span>
-                        )}
-                        {selectedMatch.betLocked && (
-                          <span className="px-2.5 py-1 rounded bg-slate-700 text-slate-200 text-xs font-bold inline-flex items-center gap-1">
-                            <Lock className="w-3.5 h-3.5" />
-                            Suspended
-                          </span>
-                        )}
                       </div>
-                    </div>
 
-                    {matchTvOpen && (
-                      <div className="rounded-lg overflow-hidden bg-black border border-[#f5cc2e]/25">
-                        {matchTvLoading ? (
-                          <div className="py-10 text-center text-xs text-[#e5dec2]">Loading Live TV player...</div>
-                        ) : matchTvUrl ? (
-                          <iframe
-                            src={matchTvUrl}
-                            title={`${selectedMatch.title} TV`}
-                            className="w-full h-[260px] sm:h-[340px] border-0"
-                            allowFullScreen
-                            allow="autoplay; encrypted-media; fullscreen"
-                          />
-                        ) : (
-                          <div className="py-8 px-4 text-center text-xs text-amber-200">
-                            {matchTvError || 'Live / Virtual TV stream unavailable right now.'}
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </div>
-
-                  {/* 1. MATCH ODDS MARKET (3-Depth Exchange Ladder + Live Runner Book) */}
-                  <div className="rounded-xl bg-[#252110] border border-[#f5cc2e]/25 overflow-hidden">
-                    <div className="bg-[#14120a] px-4 py-2.5 border-b border-[#f5cc2e]/20 flex items-center justify-between">
-                      <div className="flex items-center gap-2">
-                        <span className="font-display font-bold text-sm text-[#f5cc2e] uppercase">
-                          Match Odds
-                        </span>
-                        <span className="text-[11px] text-[#c7bfa2]">Cash Out Enabled</span>
-                      </div>
-                      <span className="text-[11px] font-mono text-[#c7bfa2] tabular-nums">
-                        Min 100 · Max 500,000
-                      </span>
-                    </div>
-
-                    {selectedMatch.betLocked ? (
-                      <div className="p-6 text-center text-xs text-rose-300 font-semibold">
-                        Match Odds suspended by exchange control.
-                      </div>
-                    ) : (
-                      <div className="divide-y divide-white/10">
-                        <div className="px-4 py-2 grid grid-cols-12 text-[11px] font-semibold text-[#b9b092] bg-[#1b170b]">
-                          <div className="col-span-6 sm:col-span-6">Runner / Position</div>
-                          <div className="col-span-3 sm:col-span-3 text-center text-sky-300">Back (Lagao)</div>
-                          <div className="col-span-3 sm:col-span-3 text-center text-rose-300">Lay (Khao)</div>
+                      {/* Purple Match Title Bar */}
+                      <div className="bg-[#7e22ce] text-white px-2.5 py-2 flex items-center justify-between gap-2">
+                        <div className="font-bold text-[13px] truncate">{selectedMatch.title}</div>
+                        <div className="text-[11px] font-semibold text-white/95 shrink-0 tabular-nums">
+                          {selectedMatch.scoreText || selectedMatch.startTime}
                         </div>
-                        {(() => {
-                          const book = computeMatchRunnerBook(selectedMatch, true);
-                          return selectedMatch.runners.map((runner) => {
-                            const pos = book[runner.name] || { current: 0, projected: 0 };
-                            const b1 = Math.max(1.01, Math.round((runner.backPrice - 0.02) * 100) / 100);
-                            const b2 = Math.max(1.01, Math.round((runner.backPrice - 0.01) * 100) / 100);
-                            const l2 = Math.round((runner.layPrice + 0.01) * 100) / 100;
-                            const l3 = Math.round((runner.layPrice + 0.02) * 100) / 100;
-                            return (
-                              <div
-                                key={runner.name}
-                                className="px-4 py-2.5 grid grid-cols-12 items-center gap-2 hover:bg-white/5"
-                              >
-                                <div className="col-span-6 sm:col-span-6 min-w-0">
-                                  <div className="font-bold text-sm text-white truncate">{runner.name}</div>
-                                  <div className="text-[11px] font-mono tabular-nums flex items-center gap-2 mt-0.5">
-                                    <span
-                                      className={
-                                        pos.current > 0
-                                          ? 'text-emerald-400 font-bold'
-                                          : pos.current < 0
-                                          ? 'text-rose-400 font-bold'
-                                          : 'text-[#9e9678]'
-                                      }
-                                    >
-                                      {pos.current >= 0 ? `+${pos.current.toLocaleString()}` : pos.current.toLocaleString()}
-                                    </span>
-                                    {pos.projected !== pos.current && (
-                                      <span
-                                        className={
-                                          pos.projected >= 0 ? 'text-emerald-300 font-bold' : 'text-rose-300 font-bold'
-                                        }
-                                      >
-                                        → {pos.projected >= 0 ? `+${pos.projected.toLocaleString()}` : pos.projected.toLocaleString()}
-                                      </span>
-                                    )}
-                                  </div>
-                                </div>
-
-                                {/* Back Ladder */}
-                                <div className="col-span-3 grid grid-cols-1 xl:grid-cols-3 gap-1">
-                                  {runner.backPrice > 1 ? (
-                                    <>
-                                      <button
-                                        type="button"
-                                        onClick={() => handleSelectOdds(selectedMatch, runner, 'BACK', 'MO', b1)}
-                                        className="hidden xl:block py-1.5 rounded bg-[#a8d4f0]/45 hover:bg-[#a8d4f0]/75 text-white text-center font-mono tabular-nums"
-                                      >
-                                        <div className="text-xs font-bold">{b1}</div>
-                                        <div className="text-[9px] opacity-80">12K</div>
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() => handleSelectOdds(selectedMatch, runner, 'BACK', 'MO', b2)}
-                                        className="hidden xl:block py-1.5 rounded bg-[#a8d4f0]/65 hover:bg-[#a8d4f0]/90 text-[#111827] text-center font-mono tabular-nums"
-                                      >
-                                        <div className="text-xs font-bold">{b2}</div>
-                                        <div className="text-[9px] opacity-80">18K</div>
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() => handleSelectOdds(selectedMatch, runner, 'BACK', 'MO')}
-                                        className="py-1.5 px-1 rounded bg-[#9ad4fc] hover:bg-[#72bbef] text-[#111827] text-center font-mono tabular-nums transition-colors"
-                                      >
-                                        <div className="text-xs font-extrabold">{runner.backPrice}</div>
-                                        <div className="text-[9px] font-semibold text-slate-800">{runner.backSize || '—'}</div>
-                                      </button>
-                                    </>
-                                  ) : (
-                                    <div className="col-span-full py-2.5 px-1 rounded bg-[#6b6752]/55 text-white/55 flex items-center justify-center" title="Suspended">
-                                      <Lock className="w-3.5 h-3.5" />
-                                    </div>
-                                  )}
-                                </div>
-
-                                {/* Lay Ladder */}
-                                <div className="col-span-3 grid grid-cols-1 xl:grid-cols-3 gap-1">
-                                  {runner.layPrice > 1 ? (
-                                    <>
-                                      <button
-                                        type="button"
-                                        onClick={() => handleSelectOdds(selectedMatch, runner, 'LAY', 'MO')}
-                                        className="py-1.5 px-1 rounded bg-[#f8b3c7] hover:bg-[#f597b3] text-[#111827] text-center font-mono tabular-nums transition-colors"
-                                      >
-                                        <div className="text-xs font-extrabold">{runner.layPrice}</div>
-                                        <div className="text-[9px] font-semibold text-slate-800">{runner.laySize || '—'}</div>
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() => handleSelectOdds(selectedMatch, runner, 'LAY', 'MO', l2)}
-                                        className="hidden xl:block py-1.5 rounded bg-[#f4c7d0]/70 hover:bg-[#f4c7d0]/95 text-[#111827] text-center font-mono tabular-nums"
-                                      >
-                                        <div className="text-xs font-bold">{l2}</div>
-                                        <div className="text-[9px] opacity-80">16K</div>
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() => handleSelectOdds(selectedMatch, runner, 'LAY', 'MO', l3)}
-                                        className="hidden xl:block py-1.5 rounded bg-[#f4c7d0]/45 hover:bg-[#f4c7d0]/75 text-white text-center font-mono tabular-nums"
-                                      >
-                                        <div className="text-xs font-bold">{l3}</div>
-                                        <div className="text-[9px] opacity-80">11K</div>
-                                      </button>
-                                    </>
-                                  ) : (
-                                    <div className="col-span-full py-2.5 px-1 rounded bg-[#7b6362]/55 text-white/55 flex items-center justify-center" title="Suspended">
-                                      <Lock className="w-3.5 h-3.5" />
-                                    </div>
-                                  )}
-                                </div>
-                              </div>
-                            );
-                          });
-                        })()}
                       </div>
-                    )}
-                  </div>
 
-                  {/* 2. BOOKMAKER MARKET (0% Commission Instant Market) */}
-                  {selectedMatch.hasBM &&
-                    (!selectedMatch.id.startsWith('dm-') ||
-                      (selectedMatch.bmRunners && selectedMatch.bmRunners.length > 0)) &&
-                    !selectedMatch.betLocked && (
-                    <div className="rounded-xl bg-[#252110] border border-[#f5cc2e]/25 overflow-hidden">
-                      <div className="bg-[#14120a] px-4 py-2.5 border-b border-[#f5cc2e]/20 flex items-center justify-between">
-                        <span className="font-display font-bold text-sm text-[#f5cc2e] uppercase">
-                          Bookmaker (0% Commission)
-                        </span>
-                        <span className="text-[11px] font-mono text-[#c7bfa2]">Min 100 · Max 200,000</span>
-                      </div>
-                      <div className="divide-y divide-white/10">
-                        {getBookmakerRunners(selectedMatch).map((bmRunner) => (
-                          <div
-                            key={`bm-${bmRunner.name}`}
-                            className="px-4 py-2.5 grid grid-cols-12 items-center gap-2 hover:bg-white/5"
-                          >
-                            <div className="col-span-6 font-bold text-sm text-white truncate">
-                              {bmRunner.name}
+                      {/* Expandable Live TV Player */}
+                      {matchTvOpen && (
+                        <div className="bg-black border-b border-slate-300">
+                          {matchTvLoading ? (
+                            <div className="py-8 text-center text-xs text-slate-200">Loading Live TV player...</div>
+                          ) : matchTvUrl ? (
+                            <iframe
+                              src={matchTvUrl}
+                              title={`${selectedMatch.title} TV`}
+                              className="w-full h-[240px] sm:h-[320px] border-0"
+                              allowFullScreen
+                              allow="autoplay; encrypted-media; fullscreen"
+                            />
+                          ) : (
+                            <div className="py-6 px-4 text-center text-xs text-amber-200">
+                              {matchTvError || 'Live / Virtual TV stream unavailable right now.'}
                             </div>
-                            <div className="col-span-3">
-                              <button
-                                type="button"
-                                disabled={bmRunner.backPrice <= 1}
-                                onClick={() => handleSelectOdds(selectedMatch, bmRunner, 'BACK', 'BM')}
-                                className="w-full py-1.5 rounded bg-[#72bbef] hover:bg-[#52acee] text-[#111827] text-center font-mono tabular-nums disabled:opacity-50 disabled:cursor-not-allowed"
-                              >
-                                <div className="text-xs font-extrabold">{bmRunner.backPrice > 1 ? bmRunner.backPrice : '-'}</div>
-                                <div className="text-[9px] font-semibold text-slate-800">{bmRunner.backPrice > 1 ? bmRunner.backSize : ''}</div>
-                              </button>
-                            </div>
-                            <div className="col-span-3">
-                              <button
-                                type="button"
-                                disabled={bmRunner.layPrice <= 1}
-                                onClick={() => handleSelectOdds(selectedMatch, bmRunner, 'LAY', 'BM')}
-                                className="w-full py-1.5 rounded bg-[#faa9ba] hover:bg-[#f78da4] text-[#111827] text-center font-mono tabular-nums disabled:opacity-50 disabled:cursor-not-allowed"
-                              >
-                                <div className="text-xs font-extrabold">{bmRunner.layPrice > 1 ? bmRunner.layPrice : '-'}</div>
-                                <div className="text-[9px] font-semibold text-slate-800">{bmRunner.layPrice > 1 ? bmRunner.laySize : ''}</div>
-                              </button>
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* 2B. MINI BOOKMAKER / BOOKMAKER 2 MARKET */}
-                  {selectedMatch.miniBmRunners &&
-                    selectedMatch.miniBmRunners.length > 0 &&
-                    !selectedMatch.betLocked && (
-                    <div className="rounded-xl bg-[#252110] border border-[#f5cc2e]/25 overflow-hidden">
-                      <div className="bg-[#14120a] px-4 py-2.5 border-b border-[#f5cc2e]/20 flex items-center justify-between">
-                        <span className="font-display font-bold text-sm text-[#f5cc2e] uppercase">
-                          {selectedMatch.miniBmTitle || 'Mini Bookmaker'}
-                        </span>
-                        <span className="text-[11px] font-mono text-[#c7bfa2]">Min 100 · Max 100,000</span>
-                      </div>
-                      <div className="divide-y divide-white/10">
-                        {selectedMatch.miniBmRunners.map((bmRunner) => (
-                          <div
-                            key={`minibm-${bmRunner.name}`}
-                            className="px-4 py-2.5 grid grid-cols-12 items-center gap-2 hover:bg-white/5"
-                          >
-                            <div className="col-span-6 font-bold text-sm text-white truncate">
-                              {bmRunner.name}
-                            </div>
-                            <div className="col-span-3">
-                              <button
-                                type="button"
-                                disabled={bmRunner.backPrice <= 1}
-                                onClick={() => handleSelectOdds(selectedMatch, bmRunner, 'BACK', 'BM')}
-                                className="w-full py-1.5 rounded bg-[#72bbef] hover:bg-[#52acee] text-[#111827] text-center font-mono tabular-nums disabled:opacity-50 disabled:cursor-not-allowed"
-                              >
-                                <div className="text-xs font-extrabold">{bmRunner.backPrice > 1 ? bmRunner.backPrice : '-'}</div>
-                                <div className="text-[9px] font-semibold text-slate-800">{bmRunner.backPrice > 1 ? bmRunner.backSize : ''}</div>
-                              </button>
-                            </div>
-                            <div className="col-span-3">
-                              <button
-                                type="button"
-                                disabled={bmRunner.layPrice <= 1}
-                                onClick={() => handleSelectOdds(selectedMatch, bmRunner, 'LAY', 'BM')}
-                                className="w-full py-1.5 rounded bg-[#faa9ba] hover:bg-[#f78da4] text-[#111827] text-center font-mono tabular-nums disabled:opacity-50 disabled:cursor-not-allowed"
-                              >
-                                <div className="text-xs font-extrabold">{bmRunner.layPrice > 1 ? bmRunner.layPrice : '-'}</div>
-                                <div className="text-[9px] font-semibold text-slate-800">{bmRunner.layPrice > 1 ? bmRunner.laySize : ''}</div>
-                              </button>
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* 3. FANCY / SESSION MARKET */}
-                  {selectedMatch.hasFancy && !selectedMatch.betLocked && (
-                    <div className="rounded-xl bg-[#252110] border border-[#f5cc2e]/25 overflow-hidden">
-                      <div className="bg-[#14120a] px-4 py-2.5 border-b border-[#f5cc2e]/20 flex items-center justify-between gap-2">
-                        <span className="font-display font-bold text-sm text-[#f5cc2e] uppercase">
-                          Fancy / Session Market
-                          {selectedMatch.fancyLines && selectedMatch.fancyLines.length > 0 && (
-                            <span className="ml-2 text-[11px] font-mono text-[#c7bfa2] normal-case">
-                              ({selectedMatch.fancyLines.length})
-                            </span>
                           )}
-                        </span>
-                        <span className="text-[11px] font-mono text-[#c7bfa2]">NO (Khao) · YES (Lagao)</span>
-                      </div>
-                      {selectedMatch.fancyLines && selectedMatch.fancyLines.length > 0 ? (
-                        <div className="divide-y divide-white/10">
-                          {selectedMatch.fancyLines.map((fl) => {
-                            const noOdds = Math.max(1.05, Math.round((1 + fl.noPrice / 100) * 100) / 100);
-                            const yesOdds = Math.max(1.05, Math.round((1 + fl.yesPrice / 100) * 100) / 100);
-                            const noDisabled = Boolean(fl.locked) || fl.noRun <= 0;
-                            const yesDisabled = Boolean(fl.locked) || fl.yesRun <= 0;
-                            return (
-                              <div
-                                key={fl.id}
-                                className="px-4 py-2.5 grid grid-cols-12 items-center gap-2 hover:bg-white/5"
-                              >
-                                <div className="col-span-6">
-                                  <div className="font-semibold text-xs sm:text-sm text-white leading-snug">{fl.title}</div>
-                                  <div className="text-[10px] text-[#b9b092] flex items-center gap-1.5 flex-wrap">
-                                    <span>Min 100 · Max 50,000</span>
-                                    {fl.category && (
-                                      <span className="text-[#f5cc2e]/85 font-semibold">{fl.category}</span>
-                                    )}
-                                  </div>
-                                </div>
-                                {fl.statusLabel ? (
-                                  <div className="col-span-6">
-                                    <div className="w-full py-2 rounded bg-white/10 border border-white/15 text-center text-[11px] font-bold tracking-wide text-amber-300 uppercase">
-                                      {fl.statusLabel}
-                                    </div>
-                                  </div>
-                                ) : (
-                                  <>
-                                    <div className="col-span-3">
-                                      <button
-                                        type="button"
-                                        disabled={noDisabled}
-                                        onClick={() =>
-                                          handleSelectOdds(
-                                            selectedMatch,
-                                            {
-                                              name: `${fl.title} (NO ${fl.noRun})`,
-                                              backPrice: noOdds,
-                                              backSize: String(fl.noPrice),
-                                              layPrice: noOdds,
-                                              laySize: String(fl.noPrice),
-                                            },
-                                            'LAY',
-                                            'FANCY',
-                                            noOdds
-                                          )
-                                        }
-                                        className="w-full py-1.5 rounded bg-[#faa9ba] hover:bg-[#f78da4] text-[#111827] text-center font-mono tabular-nums disabled:opacity-50 disabled:cursor-not-allowed"
-                                      >
-                                        <div className="text-xs font-extrabold">{fl.noRun > 0 ? fl.noRun : '-'}</div>
-                                        <div className="text-[9px] font-semibold text-slate-800">{fl.noRun > 0 ? fl.noPrice : ''}</div>
-                                      </button>
-                                    </div>
-                                    <div className="col-span-3">
-                                      <button
-                                        type="button"
-                                        disabled={yesDisabled}
-                                        onClick={() =>
-                                          handleSelectOdds(
-                                            selectedMatch,
-                                            {
-                                              name: `${fl.title} (YES ${fl.yesRun})`,
-                                              backPrice: yesOdds,
-                                              backSize: String(fl.yesPrice),
-                                              layPrice: yesOdds,
-                                              laySize: String(fl.yesPrice),
-                                            },
-                                            'BACK',
-                                            'FANCY',
-                                            yesOdds
-                                          )
-                                        }
-                                        className="w-full py-1.5 rounded bg-[#72bbef] hover:bg-[#52acee] text-[#111827] text-center font-mono tabular-nums disabled:opacity-50 disabled:cursor-not-allowed"
-                                      >
-                                        <div className="text-xs font-extrabold">{fl.yesRun > 0 ? fl.yesRun : '-'}</div>
-                                        <div className="text-[9px] font-semibold text-slate-800">{fl.yesRun > 0 ? fl.yesPrice : ''}</div>
-                                      </button>
-                                    </div>
-                                  </>
-                                )}
-                              </div>
-                            );
-                          })}
-                        </div>
-                      ) : (
-                        <div className="px-4 py-4 text-center text-xs text-[#c7bfa2]">
-                          No live fancy sessions are currently open from provider for this match.
                         </div>
                       )}
-                    </div>
-                  )}
 
-                  {/* 4. MATCH OPEN BETS & INSTANT CASH OUT */}
-                  {clientAccount && openMatchedBets.some((b) => b.matchId === selectedMatch.id) && (
-                    <div className="rounded-xl bg-[#252110] border border-[#f5cc2e]/25 overflow-hidden">
-                      <div className="bg-[#14120a] px-4 py-2.5 border-b border-[#f5cc2e]/20 flex items-center justify-between">
-                        <span className="font-display font-bold text-xs text-[#f5cc2e] uppercase">
-                          Matched Bets on This Match
-                        </span>
-                        <span className="text-[11px] text-[#c7bfa2] tabular-nums">
-                          {openMatchedBets.filter((b) => b.matchId === selectedMatch.id).length} Open
-                        </span>
-                      </div>
-                      <div className="divide-y divide-white/10 text-xs">
-                        {openMatchedBets
-                          .filter((b) => b.matchId === selectedMatch.id)
-                          .map((b) => {
-                            const canCashout = b.marketType === 'MO' || b.marketType === 'BM';
-                            const estPnl = canCashout ? estimateCashoutPnl(b) : 0;
-                            return (
-                              <div
-                                key={b.id}
-                                className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-2"
-                              >
-                                <div>
-                                  <div className="font-bold text-white">
-                                    <span className={b.side === 'BACK' ? 'text-sky-300' : 'text-rose-300'}>
-                                      {b.side}
-                                    </span>{' '}
-                                    {b.runnerName}
-                                  </div>
-                                  <div className="text-[11px] text-[#c7bfa2] font-mono tabular-nums">
-                                    {b.marketType} · Odds {b.odds} · Stake {b.stake.toLocaleString()} · Liab {b.liability.toLocaleString()}
-                                  </div>
-                                </div>
-                                {canCashout && (
-                                  <button
-                                    type="button"
-                                    disabled={cashoutBusyId === b.id}
-                                    onClick={() => handleCashOutBet(b.id)}
-                                    className="px-3 py-1.5 rounded bg-[#f5cc2e] hover:bg-[#ffd94a] text-[#14120a] font-bold text-[11px] tabular-nums"
+                      {matchDetailTab === 'BETS' ? (
+                        <div className="bg-white min-h-[160px]">
+                          {matchOpenBets.length === 0 ? (
+                            <div className="p-8 text-center text-xs text-slate-500 font-semibold">
+                              No matched bets on this match yet.
+                            </div>
+                          ) : (
+                            <div className="divide-y divide-slate-200 text-xs">
+                              {matchOpenBets.map((b) => {
+                                const canCashout = b.marketType === 'MO' || b.marketType === 'BM';
+                                const estPnl = canCashout ? estimateCashoutPnl(b) : 0;
+                                return (
+                                  <div
+                                    key={b.id}
+                                    className="px-3 py-2.5 flex flex-wrap items-center justify-between gap-2"
                                   >
-                                    {cashoutBusyId === b.id
-                                      ? 'Cashing Out...'
-                                      : `Cash Out (${estPnl >= 0 ? `+${estPnl}` : estPnl})`}
+                                    <div>
+                                      <div className="font-bold text-slate-900">
+                                        <span className={b.side === 'BACK' ? 'text-sky-600' : 'text-rose-600'}>
+                                          {b.side}
+                                        </span>{' '}
+                                        {b.runnerName}
+                                      </div>
+                                      <div className="text-[11px] text-slate-600 font-mono tabular-nums">
+                                        {b.marketType} · Odds {b.odds} · Stake {b.stake.toLocaleString()} · Liab {b.liability.toLocaleString()}
+                                      </div>
+                                    </div>
+                                    {canCashout && (
+                                      <button
+                                        type="button"
+                                        disabled={cashoutBusyId === b.id}
+                                        onClick={() => handleCashOutBet(b.id)}
+                                        className="px-3 py-1.5 rounded bg-[#9333ea] hover:bg-[#7e22ce] text-white font-bold text-[11px] tabular-nums"
+                                      >
+                                        {cashoutBusyId === b.id
+                                          ? 'Cashing Out...'
+                                          : `Cash Out (${estPnl >= 0 ? `+${estPnl}` : estPnl})`}
+                                      </button>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      ) : (
+                        <div>
+                          {/* 1. Match Odds */}
+                          {renderClassicMarketCard(
+                            'mo',
+                            'Match Odds',
+                            'Min:100 Max:500k',
+                            selectedMatch.runners,
+                            'MO',
+                            true
+                          )}
+
+                          {/* 2. BOOKMAKER */}
+                          {bmList.length > 0 &&
+                            renderClassicMarketCard(
+                              'bm',
+                              'BOOKMAKER',
+                              'Min:100 Max:25k',
+                              bmList,
+                              'BM',
+                              false
+                            )}
+
+                          {/* 3. MINI BOOKMAKER */}
+                          {miniBmList.length > 0 &&
+                            renderClassicMarketCard(
+                              'minibm',
+                              (selectedMatch.miniBmTitle || 'MINI BOOKMAKER').toUpperCase(),
+                              'Min:100 Max:100k',
+                              miniBmList,
+                              'BM',
+                              false
+                            )}
+
+                          {/* 4. TOSS */}
+                          {tossList.length > 0 &&
+                            renderClassicMarketCard(
+                              'toss',
+                              'TOSS',
+                              'Min:100 Max:500k',
+                              tossList,
+                              'BM',
+                              false
+                            )}
+
+                          {/* 5. FANCY / PREMIUM Tabs & SESSIONS Table */}
+                          <div className="bg-black">
+                            <div className="grid grid-cols-2">
+                              <button
+                                type="button"
+                                onClick={() => setMatchFancyMode('FANCY')}
+                                className={`py-2 text-[12px] font-extrabold uppercase tracking-wide transition-colors ${
+                                  matchFancyMode === 'FANCY'
+                                    ? 'bg-[#f5cc2e] text-slate-950'
+                                    : 'bg-[#111] text-white hover:bg-[#1f1f1f]'
+                                }`}
+                              >
+                                FANCY
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setMatchFancyMode('PREMIUM')}
+                                className={`py-2 text-[12px] font-extrabold uppercase tracking-wide transition-colors ${
+                                  matchFancyMode === 'PREMIUM'
+                                    ? 'bg-[#f5cc2e] text-slate-950'
+                                    : 'bg-[#111] text-white hover:bg-[#1f1f1f]'
+                                }`}
+                              >
+                                PREMIUM{' '}
+                                <span className="ml-1 px-1 py-0.5 rounded bg-purple-700 text-white text-[9px] font-bold">
+                                  NEW
+                                </span>
+                              </button>
+                            </div>
+
+                            {matchFancyMode === 'FANCY' && (
+                              <div className="grid grid-cols-4 gap-px bg-slate-700 p-px">
+                                {fancyTabs.map((t) => (
+                                  <button
+                                    key={t.key}
+                                    type="button"
+                                    onClick={() => setMatchFancyCat(t.key)}
+                                    className={`py-2 px-1 text-[10px] font-extrabold uppercase truncate transition-colors ${
+                                      matchFancyCat === t.key
+                                        ? 'bg-[#f5cc2e] text-slate-950'
+                                        : 'bg-black text-white hover:bg-neutral-900'
+                                    }`}
+                                  >
+                                    {t.label}
                                   </button>
-                                )}
+                                ))}
                               </div>
-                            );
-                          })}
-                      </div>
-                    </div>
-                  )}
-                </section>
+                            )}
+
+                            <div className="grid grid-cols-12 items-center bg-[#9333ea] text-white text-[11.5px] font-bold">
+                              <div className="col-span-6 px-2.5 py-1.5 flex items-center justify-between">
+                                <span>{matchFancyMode === 'PREMIUM' ? 'PREMIUM' : 'SESSIONS'}</span>
+                                <span className="w-4 h-4 rounded-full bg-white text-[#9333ea] flex items-center justify-center text-[10px] font-extrabold">
+                                  i
+                                </span>
+                              </div>
+                              <div className="col-span-3 bg-white text-slate-950 py-1.5 text-center border-b border-slate-300">
+                                No
+                              </div>
+                              <div className="col-span-3 bg-white text-slate-950 py-1.5 text-center border-b border-l border-slate-300">
+                                Yes
+                              </div>
+                            </div>
+
+                            <div className="bg-white divide-y divide-slate-300">
+                              {filteredFancyLines.length > 0 ? (
+                                filteredFancyLines.map((fl) => {
+                                  const noOdds = Math.max(1.05, Math.round((1 + fl.noPrice / 100) * 100) / 100);
+                                  const yesOdds = Math.max(1.05, Math.round((1 + fl.yesPrice / 100) * 100) / 100);
+                                  const isSusp = Boolean(fl.locked) || (fl.noRun <= 0 && fl.yesRun <= 0);
+                                  return (
+                                    <div
+                                      key={fl.id}
+                                      className="grid grid-cols-12 items-stretch min-h-[42px] bg-white"
+                                    >
+                                      <div className="col-span-6 px-2 py-1.5 flex flex-col justify-center min-w-0">
+                                        <div className="text-[12px] font-bold text-slate-900 leading-tight">
+                                          {fl.title}
+                                        </div>
+                                        <div className="text-[9.5px] text-slate-500">
+                                          Min:100 Max:50k
+                                          {fl.category ? ` · ${fl.category}` : ''}
+                                        </div>
+                                      </div>
+                                      {isSusp ? (
+                                        <div className="col-span-6 relative grid grid-cols-2">
+                                          <div className="bg-[#faa9ba]/45 border-l border-white flex flex-col items-center justify-center py-1 text-slate-600 text-[11px]">
+                                            <span>-</span>
+                                            <span className="text-[9px]">0.0</span>
+                                          </div>
+                                          <div className="bg-[#72bbef]/45 border-l border-white flex flex-col items-center justify-center py-1 text-slate-600 text-[11px]">
+                                            <span>-</span>
+                                            <span className="text-[9px]">0.0</span>
+                                          </div>
+                                          <div className="absolute inset-0 bg-slate-900/25 flex items-center justify-center pointer-events-none">
+                                            <span className="text-[11px] font-extrabold tracking-wide text-red-600 drop-shadow-[0_1px_0_rgba(255,255,255,0.9)] uppercase">
+                                              {fl.statusLabel || 'SUSPENDED'}
+                                            </span>
+                                          </div>
+                                        </div>
+                                      ) : (
+                                        <>
+                                          <button
+                                            type="button"
+                                            disabled={fl.noRun <= 0}
+                                            onClick={() =>
+                                              handleSelectOdds(
+                                                selectedMatch,
+                                                {
+                                                  name: `${fl.title} (NO ${fl.noRun})`,
+                                                  backPrice: noOdds,
+                                                  backSize: String(fl.noPrice),
+                                                  layPrice: noOdds,
+                                                  laySize: String(fl.noPrice),
+                                                },
+                                                'LAY',
+                                                'FANCY',
+                                                noOdds
+                                              )
+                                            }
+                                            className="col-span-3 bg-[#faa9ba] hover:bg-[#f78da4] border-l border-white text-slate-950 flex flex-col items-center justify-center py-1 font-mono tabular-nums disabled:opacity-50"
+                                          >
+                                            <span className="text-[13px] font-extrabold leading-tight">
+                                              {fl.noRun > 0 ? fl.noRun : '-'}
+                                            </span>
+                                            <span className="text-[9.5px] font-semibold text-slate-800 leading-tight">
+                                              {fl.noRun > 0 ? fl.noPrice : '0.0'}
+                                            </span>
+                                          </button>
+                                          <button
+                                            type="button"
+                                            disabled={fl.yesRun <= 0}
+                                            onClick={() =>
+                                              handleSelectOdds(
+                                                selectedMatch,
+                                                {
+                                                  name: `${fl.title} (YES ${fl.yesRun})`,
+                                                  backPrice: yesOdds,
+                                                  backSize: String(fl.yesPrice),
+                                                  layPrice: yesOdds,
+                                                  laySize: String(fl.yesPrice),
+                                                },
+                                                'BACK',
+                                                'FANCY',
+                                                yesOdds
+                                              )
+                                            }
+                                            className="col-span-3 bg-[#72bbef] hover:bg-[#52acee] border-l border-white text-slate-950 flex flex-col items-center justify-center py-1 font-mono tabular-nums disabled:opacity-50"
+                                          >
+                                            <span className="text-[13px] font-extrabold leading-tight">
+                                              {fl.yesRun > 0 ? fl.yesRun : '-'}
+                                            </span>
+                                            <span className="text-[9.5px] font-semibold text-slate-800 leading-tight">
+                                              {fl.yesRun > 0 ? fl.yesPrice : '0.0'}
+                                            </span>
+                                          </button>
+                                        </>
+                                      )}
+                                    </div>
+                                  );
+                                })
+                              ) : (
+                                <div className="px-4 py-5 text-center text-xs text-slate-500">
+                                  No live sessions open in this category right now.
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      )}
+                    </section>
+                  );
+                })()
               ) : activeBottomTab !== 'casino' && (
                 (() => {
                   const isHomeThreeRowView =
@@ -5769,6 +5824,21 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                       <span>For Withdraw Password Related Issues Click Here</span>
                       <MessageCircle className="w-4 h-4 text-white" />
                     </a>
+                    {clientAccount.hasWithdrawPassword && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setWdrPwError('');
+                          setWdrOldPw('');
+                          setWdrNewPw('');
+                          setWdrConfirmPw('');
+                          setChangeWdrPwOpen(true);
+                        }}
+                        className="w-full py-2 px-3 rounded-lg bg-[#1d190d] hover:bg-[#2b2513] border border-[#f5cc2e]/40 text-[#f5cc2e] font-bold text-[11px] transition-colors"
+                      >
+                        Update Withdraw Password (Old → New)
+                      </button>
+                    )}
                   </div>
                 );
               })()}
@@ -7162,6 +7232,155 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
               await onRefreshClientData();
             }}
           />
+
+          {/* One-Time / Manual Withdraw Password Update Modal (Old -> New) */}
+          {(changeWdrPwOpen || Boolean(clientAccount.mustChangeWithdrawPassword)) && (
+            <div className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-black/80">
+              <div className="w-full max-w-sm rounded-2xl bg-[#18150c] border border-[#f5cc2e]/45 shadow-2xl overflow-hidden">
+                <div className="px-4 py-3 bg-[#241f0c] border-b border-[#f5cc2e]/25 flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <h3 className="text-sm font-extrabold text-[#f5cc2e]">
+                      Update Withdraw Password
+                    </h3>
+                    <p className="text-[11px] text-[#e5dec2] mt-0.5">
+                      {clientAccount.mustChangeWithdrawPassword
+                        ? 'Your Withdraw Password was reset. Set a new password once to continue.'
+                        : 'Enter your old and new Withdraw Password.'}
+                    </p>
+                  </div>
+                  {!clientAccount.mustChangeWithdrawPassword && (
+                    <button
+                      type="button"
+                      onClick={() => setChangeWdrPwOpen(false)}
+                      className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white"
+                      aria-label="Close"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  )}
+                </div>
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    setWdrPwError('');
+                    if (wdrNewPw.length < 6) {
+                      setWdrPwError('New Withdraw Password must be at least 6 characters.');
+                      return;
+                    }
+                    if (wdrNewPw !== wdrConfirmPw) {
+                      setWdrPwError('New and Confirm Withdraw Password do not match.');
+                      return;
+                    }
+                    if (wdrNewPw === wdrOldPw) {
+                      setWdrPwError('New password must be different from old password.');
+                      return;
+                    }
+                    setWdrPwBusy(true);
+                    try {
+                      const res = await fetch('/api/client/change-withdraw-password', {
+                        method: 'POST',
+                        headers: {
+                          'Content-Type': 'application/json',
+                          Authorization: `Bearer ${authToken || ''}`,
+                        },
+                        body: JSON.stringify({
+                          oldWithdrawPassword: wdrOldPw,
+                          newWithdrawPassword: wdrNewPw,
+                          confirmWithdrawPassword: wdrConfirmPw,
+                        }),
+                      });
+                      const data = await res.json().catch(() => ({}));
+                      if (!res.ok) {
+                        setWdrPwError(data.error || 'Could not update Withdraw Password.');
+                        return;
+                      }
+                      if (data.account && onClientAccountPatched) {
+                        onClientAccountPatched(data.account);
+                      }
+                      setChangeWdrPwOpen(false);
+                      setWdrOldPw('');
+                      setWdrNewPw('');
+                      setWdrConfirmPw('');
+                      setWdrPwError('');
+                      setSecurityToast(data.message || 'Withdraw Password updated successfully!');
+                      setTimeout(() => setSecurityToast(null), 3000);
+                      void onRefreshClientData();
+                    } catch {
+                      setWdrPwError('Network error. Please try again.');
+                    } finally {
+                      setWdrPwBusy(false);
+                    }
+                  }}
+                  className="p-4 space-y-3 text-xs"
+                >
+                  <div>
+                    <label className="block text-[#f5cc2e] font-bold mb-1">
+                      Old Withdraw Password
+                    </label>
+                    <div className="relative">
+                      <input
+                        type={wdrPwShow ? 'text' : 'password'}
+                        required
+                        value={wdrOldPw}
+                        onChange={(e) => setWdrOldPw(e.target.value)}
+                        placeholder="Enter reset / old password"
+                        className="w-full px-3 py-2 pr-9 rounded-lg bg-[#121008] border border-white/20 text-white focus:outline-none focus:border-[#f5cc2e]"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setWdrPwShow((v) => !v)}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#c7bfa2] hover:text-white"
+                      >
+                        {wdrPwShow ? <Eye className="w-4 h-4" /> : <EyeOff className="w-4 h-4" />}
+                      </button>
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-[#f5cc2e] font-bold mb-1">
+                      New Withdraw Password
+                    </label>
+                    <input
+                      type={wdrPwShow ? 'text' : 'password'}
+                      required
+                      minLength={6}
+                      maxLength={64}
+                      value={wdrNewPw}
+                      onChange={(e) => setWdrNewPw(e.target.value)}
+                      placeholder="Min 6 characters"
+                      className="w-full px-3 py-2 rounded-lg bg-[#121008] border border-white/20 text-white focus:outline-none focus:border-[#f5cc2e]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[#f5cc2e] font-bold mb-1">
+                      Confirm New Withdraw Password
+                    </label>
+                    <input
+                      type={wdrPwShow ? 'text' : 'password'}
+                      required
+                      minLength={6}
+                      maxLength={64}
+                      value={wdrConfirmPw}
+                      onChange={(e) => setWdrConfirmPw(e.target.value)}
+                      placeholder="Re-enter new password"
+                      className="w-full px-3 py-2 rounded-lg bg-[#121008] border border-white/20 text-white focus:outline-none focus:border-[#f5cc2e]"
+                    />
+                  </div>
+                  {wdrPwError && (
+                    <div className="p-2 rounded bg-rose-500/20 border border-rose-500/40 text-rose-200">
+                      {wdrPwError}
+                    </div>
+                  )}
+                  <button
+                    type="submit"
+                    disabled={wdrPwBusy}
+                    className="w-full py-2.5 rounded-lg bg-[#f5cc2e] hover:bg-[#ffd94a] text-[#14120a] font-extrabold text-xs disabled:opacity-60"
+                  >
+                    {wdrPwBusy ? 'Updating...' : 'Save New Withdraw Password'}
+                  </button>
+                </form>
+              </div>
+            </div>
+          )}
         </>
       )}
       {activeDiamondTable && (

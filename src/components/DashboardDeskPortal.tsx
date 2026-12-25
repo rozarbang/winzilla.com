@@ -2041,11 +2041,11 @@ export const DashboardDeskPortal: React.FC<DashboardDeskPortalProps> = ({
                 </button>
 
                 <div className="flex justify-center pt-1 pb-3">
-                  <div className="px-4 py-1.5 rounded bg-black/25 border border-amber-400/40">
-                    <span className="font-display font-black tracking-wider text-lg text-[#f5cc2e]">
-                      WINZILLA <span className="text-white">BOOK</span>
-                    </span>
-                  </div>
+                  <img
+                    src="/assets/winzilla-logo-transparent.png"
+                    alt="WINZILLA BOOK"
+                    className="h-12 w-auto object-contain bg-transparent drop-shadow-[0_2px_6px_rgba(0,0,0,0.5)]"
+                  />
                 </div>
 
                 <div className="text-xs font-bold tracking-wide text-white mb-2.5 uppercase flex items-center justify-between gap-2">
