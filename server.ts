@@ -9801,33 +9801,100 @@ async function startServer(): Promise<void> {
     return `${Math.round(n)}`;
   };
 
-  const formatDiamondStartTime = (raw: unknown): string => {
+  const parseDiamondStartTimeMs = (raw: unknown): number | null => {
+    if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
+      return raw < 1e12 ? raw * 1000 : raw;
+    }
     const s = String(raw ?? '').trim();
-    if (!s) return 'Live';
-    const parsed = Date.parse(s);
-    if (!Number.isFinite(parsed)) return s;
-    const d = new Date(parsed);
+    if (!s || /^live$/i.test(s)) return null;
+    if (/^\d{10,13}$/.test(s)) {
+      const n = Number(s);
+      return n < 1e12 ? n * 1000 : n;
+    }
+    const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
+    const toHour24 = (h: number, ampm?: string) => {
+      if (!ampm) return h;
+      const up = ampm.toUpperCase();
+      if (up === 'PM' && h < 12) return h + 12;
+      if (up === 'AM' && h === 12) return 0;
+      return h;
+    };
+    // Explicit timezone suffix (Z or ±HH:MM): trust provider's offset
+    if (/[zZ]$|[+-]\d{2}:?\d{2}$/.test(s)) {
+      const ms = Date.parse(s);
+      if (Number.isFinite(ms)) return ms;
+    }
+    // DD/MM/YYYY HH:mm(:ss)? (AM|PM)? or MM/DD/YYYY when second part > 12 (naive = IST)
+    const dmy = s.match(
+      /^(\d{1,2})[/-](\d{1,2})[/-](\d{4})(?:[ T]+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)?)?$/i
+    );
+    if (dmy) {
+      let p1 = Number(dmy[1]);
+      let p2 = Number(dmy[2]);
+      const year = Number(dmy[3]);
+      let day = p1;
+      let month = p2;
+      if (p1 <= 12 && p2 > 12) {
+        month = p1;
+        day = p2;
+      }
+      const hour = toHour24(Number(dmy[4] ?? 0), dmy[7]);
+      const minute = Number(dmy[5] ?? 0);
+      const second = Number(dmy[6] ?? 0);
+      return Date.UTC(year, month - 1, day, hour, minute, second) - IST_OFFSET_MS;
+    }
+    // YYYY-MM-DD[ T]HH:mm(:ss)? (AM|PM)? (naive = IST)
+    const ymd = s.match(
+      /^(\d{4})[/-](\d{1,2})[/-](\d{1,2})(?:[ T]+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)?)?$/i
+    );
+    if (ymd) {
+      const year = Number(ymd[1]);
+      const month = Number(ymd[2]);
+      const day = Number(ymd[3]);
+      const hour = toHour24(Number(ymd[4] ?? 0), ymd[7]);
+      const minute = Number(ymd[5] ?? 0);
+      const second = Number(ymd[6] ?? 0);
+      return Date.UTC(year, month - 1, day, hour, minute, second) - IST_OFFSET_MS;
+    }
+    // Fallback: parse via Date.parse; if no TZ was specified, re-interpret wall clock as IST
+    const fallback = Date.parse(s);
+    if (!Number.isFinite(fallback)) return null;
+    const serverOffsetMs = new Date(fallback).getTimezoneOffset() * 60 * 1000;
+    return fallback - serverOffsetMs - IST_OFFSET_MS;
+  };
+
+  const formatDiamondStartTime = (raw: unknown): { label: string; iso?: string } => {
+    const s = String(raw ?? '').trim();
+    if (!s) return { label: 'Live' };
+    const ms = parseDiamondStartTimeMs(raw);
+    if (ms === null || !Number.isFinite(ms)) return { label: s };
+    const d = new Date(ms);
     const now = new Date();
-    const sameDay =
-      d.getFullYear() === now.getFullYear() &&
-      d.getMonth() === now.getMonth() &&
-      d.getDate() === now.getDate();
     try {
-      const timeStr = d.toLocaleTimeString('en-IN', {
-        hour: '2-digit',
-        minute: '2-digit',
-        hour12: true,
+      const istDayFmt = new Intl.DateTimeFormat('en-CA', {
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
         timeZone: 'Asia/Kolkata',
-      }).toUpperCase();
-      if (sameDay) return `Today ${timeStr}`;
+      });
+      const sameDay = istDayFmt.format(d) === istDayFmt.format(now);
+      const timeStr = d
+        .toLocaleTimeString('en-IN', {
+          hour: '2-digit',
+          minute: '2-digit',
+          hour12: true,
+          timeZone: 'Asia/Kolkata',
+        })
+        .toUpperCase();
+      if (sameDay) return { label: `Today ${timeStr}`, iso: d.toISOString() };
       const dateStr = d.toLocaleDateString('en-IN', {
         day: '2-digit',
         month: 'short',
         timeZone: 'Asia/Kolkata',
       });
-      return `${dateStr} ${timeStr}`;
+      return { label: `${dateStr} ${timeStr}`, iso: d.toISOString() };
     } catch {
-      return s;
+      return { label: s, iso: d.toISOString() };
     }
   };
 
@@ -10656,7 +10723,7 @@ async function startServer(): Promise<void> {
       const isLive =
         parseDiamondBool(item.iplay ?? item.inplay ?? item.inPlay ?? item.isLive ?? item.is_live) ||
         String(item.status || '').toLowerCase() === 'live';
-      const startTime = formatDiamondStartTime(
+      const formattedStart = formatDiamondStartTime(
         item.stime || item.startTime || item.start_time || item.openDate || item.open_date
       );
       const isVert = isVirtualDiamondMatch(item, title, league);
@@ -10665,7 +10732,8 @@ async function startServer(): Promise<void> {
         sport,
         league,
         title,
-        startTime,
+        startTime: formattedStart.label,
+        ...(formattedStart.iso ? { startTimeIso: formattedStart.iso } : {}),
         isLive,
         hasMO: item.m === undefined ? true : parseDiamondBool(item.m) || Boolean(item.m),
         hasBM: item.bm === undefined ? sport === 'cricket' && !isVert : parseDiamondBool(item.bm),

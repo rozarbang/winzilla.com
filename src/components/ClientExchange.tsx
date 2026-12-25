@@ -1160,6 +1160,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
   const [matchTvLoading, setMatchTvLoading] = useState(false);
   const [matchTvUrl, setMatchTvUrl] = useState<string | null>(null);
   const [matchTvError, setMatchTvError] = useState('');
+  const [countdownNowMs, setCountdownNowMs] = useState(() => Date.now());
   const [diamondCasinoGames, setDiamondCasinoGames] = useState<DiamondCasinoGameItem[]>([]);
   const [diamondCasinoLoaded, setDiamondCasinoLoaded] = useState(false);
   const [activeDiamondTable, setActiveDiamondTable] = useState<DiamondCasinoGameItem | null>(null);
@@ -1189,6 +1190,13 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
     setMatchDetailTab('ODDS');
     setMatchFancyMode('FANCY');
     setMatchFancyCat('ALL');
+  }, [selectedMatchId]);
+
+  useEffect(() => {
+    if (!selectedMatchId) return;
+    setCountdownNowMs(Date.now());
+    const id = window.setInterval(() => setCountdownNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
   }, [selectedMatchId]);
 
   useEffect(() => {
@@ -1906,6 +1914,53 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
             : `Cash Out locked (+${pnlVal.toLocaleString()} P/L): ${released.toLocaleString()} stake credited to main ID now · +${pendingProfit.toLocaleString()} profit credits after match off.`;
         setBetFeedback({ type: 'ok', text: msg });
         await onRefreshClientData();
+      }
+    } catch {
+      setBetFeedback({ type: 'err', text: 'Network error during Cash Out.' });
+    } finally {
+      setCashoutBusyId(null);
+    }
+  };
+
+  const handleCashOutMarket = async (marketBets: BetRecord[]) => {
+    if (!authToken || marketBets.length === 0) return;
+    setCashoutBusyId('market');
+    setBetFeedback(null);
+    let okCount = 0;
+    let totalPnl = 0;
+    let totalReleased = 0;
+    let totalHeld = 0;
+    let lastErr = '';
+    try {
+      for (const b of marketBets) {
+        const res = await fetch(`/api/client/bets/${b.id}/cashout`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${authToken}` },
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          lastErr = data?.error || 'Cash Out failed.';
+          continue;
+        }
+        okCount += 1;
+        totalPnl += Number(data.cashoutPnl || 0);
+        totalReleased += Number(data.releasedNow || 0);
+        totalHeld += Number(data.heldExposure || 0);
+      }
+      if (okCount > 0) {
+        const roundedPnl = Math.round(totalPnl * 100) / 100;
+        const roundedRel = Math.round(totalReleased * 100) / 100;
+        const roundedHeld = Math.round(totalHeld * 100) / 100;
+        setBetFeedback({
+          type: 'ok',
+          text:
+            roundedPnl < 0
+              ? `Cash Out locked (${roundedPnl} P/L): ${roundedRel} credited to main ID now · ${roundedHeld} held in exposure until match off.`
+              : `Cash Out locked (+${roundedPnl} P/L): ${roundedRel} stake credited to main ID now · +${roundedPnl} profit credits after match off.`,
+        });
+        await onRefreshClientData();
+      } else {
+        setBetFeedback({ type: 'err', text: lastErr || 'Cash Out failed.' });
       }
     } catch {
       setBetFeedback({ type: 'err', text: 'Network error during Cash Out.' });
@@ -3596,19 +3651,63 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                     runnersList: OddsRunner[],
                     marketType: 'MO' | 'BM',
                     showBookPos: boolean
-                  ) => (
+                  ) => {
+                    const showCornerCashout = cardKey === 'mo' || cardKey === 'bm' || cardKey === 'minibm';
+                    const eligibleCashoutBets = showCornerCashout
+                      ? matchOpenBets.filter((b) => b.marketType === marketType && !b.cashoutLocked)
+                      : [];
+                    const hasLockedCashout = showCornerCashout
+                      ? matchOpenBets.some((b) => b.marketType === marketType && b.cashoutLocked)
+                      : false;
+                    const estMarketPnl =
+                      eligibleCashoutBets.length > 0
+                        ? Math.round(
+                            eligibleCashoutBets.reduce((s, b) => s + estimateCashoutPnl(b), 0) * 100
+                          ) / 100
+                        : 0;
+
+                    return (
                     <div key={cardKey} className="bg-white border-b-2 border-[#e5e7eb] overflow-hidden">
-                      {/* Purple Section Header */}
-                      <div className="bg-[#9333ea] text-white px-2.5 py-1.5 flex items-center justify-between">
-                        <span className="text-[13px] font-bold tracking-wide leading-none">
-                          {title}
-                        </span>
-                        <span
-                          className="w-4 h-4 rounded-full bg-white text-[#9333ea] flex items-center justify-center text-[10px] font-extrabold shrink-0"
-                          title={limitLabel}
-                        >
-                          i
-                        </span>
+                      {/* Purple Section Header with Corner Cashout Button */}
+                      <div className="bg-[#9333ea] text-white px-2.5 py-1.5 flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="text-[13px] font-bold tracking-wide leading-none truncate">
+                            {title}
+                          </span>
+                          <span
+                            className="w-4 h-4 rounded-full bg-white text-[#9333ea] flex items-center justify-center text-[10px] font-extrabold shrink-0"
+                            title={limitLabel}
+                          >
+                            i
+                          </span>
+                        </div>
+                        {showCornerCashout && (
+                          <button
+                            type="button"
+                            disabled={eligibleCashoutBets.length === 0 || cashoutBusyId !== null}
+                            onClick={() => handleCashOutMarket(eligibleCashoutBets)}
+                            title={
+                              eligibleCashoutBets.length > 0
+                                ? `Cash Out (${estMarketPnl >= 0 ? `+${estMarketPnl}` : estMarketPnl})`
+                                : hasLockedCashout
+                                ? 'Already cashed out (settles after match off)'
+                                : 'Place a matched bet to enable Cashout'
+                            }
+                            className={`px-3 py-1 rounded text-[11px] font-extrabold tracking-wide leading-none shrink-0 transition-colors tabular-nums ${
+                              eligibleCashoutBets.length > 0
+                                ? 'bg-[#4f9a38] hover:bg-[#3f822b] text-white shadow-sm'
+                                : 'bg-[#5c7c4f] text-white/80 cursor-not-allowed'
+                            }`}
+                          >
+                            {cashoutBusyId === 'market' && eligibleCashoutBets.length > 0
+                              ? 'Locking...'
+                              : eligibleCashoutBets.length > 0
+                              ? `Cashout (${estMarketPnl >= 0 ? `+${estMarketPnl}` : estMarketPnl})`
+                              : hasLockedCashout
+                              ? 'Cashed Out'
+                              : 'Cashout'}
+                          </button>
+                        )}
                       </div>
                       {/* Column Header */}
                       <div className="grid grid-cols-12 items-center bg-white border-b border-slate-300 text-[11px] font-extrabold text-slate-900">
@@ -3716,7 +3815,8 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                         })}
                       </div>
                     </div>
-                  );
+                    );
+                  };
 
                   const bmList =
                     selectedMatch.bmRunners && selectedMatch.bmRunners.length > 0
@@ -3733,92 +3833,205 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                       ? selectedMatch.miniBmRunners
                       : [];
 
+                  const toggleMatchLiveTv = async () => {
+                    if (matchTvOpen) {
+                      setMatchTvOpen(false);
+                      return;
+                    }
+                    setMatchTvOpen(true);
+                    if (matchTvUrl) return;
+                    const prefix = `dm-${selectedMatch.sport}-`;
+                    const gmid = selectedMatch.id.startsWith(prefix)
+                      ? selectedMatch.id.slice(prefix.length)
+                      : '';
+                    if (!gmid) {
+                      setMatchTvError('TV stream not available for this match.');
+                      return;
+                    }
+                    setMatchTvLoading(true);
+                    setMatchTvError('');
+                    try {
+                      const res = await fetch(`/api/diamond/sports/tv/${encodeURIComponent(gmid)}`);
+                      const json = await res.json().catch(() => null);
+                      const safeUrl = sanitizeExternalHref(
+                        json?.playerUrl || json?.iframeUrl || json?.tvUrl,
+                        true
+                      );
+                      if (res.ok && safeUrl) {
+                        setMatchTvUrl(safeUrl);
+                      } else {
+                        setMatchTvError(json?.error || 'Live / Virtual TV stream unavailable right now.');
+                      }
+                    } catch {
+                      setMatchTvError('Unable to load TV player right now.');
+                    } finally {
+                      setMatchTvLoading(false);
+                    }
+                  };
+
+                  const matchStartMs = (() => {
+                    if (selectedMatch.startTimeIso) {
+                      const ms = Date.parse(selectedMatch.startTimeIso);
+                      if (Number.isFinite(ms)) return ms;
+                    }
+                    return null;
+                  })();
+                  const istHeaderDate = matchStartMs
+                    ? new Date(matchStartMs).toLocaleString('en-GB', {
+                        day: '2-digit',
+                        month: '2-digit',
+                        year: 'numeric',
+                        hour: '2-digit',
+                        minute: '2-digit',
+                        second: '2-digit',
+                        hour12: false,
+                        timeZone: 'Asia/Kolkata',
+                      }).replace(',', '')
+                    : selectedMatch.startTime;
+                  const istShortDate = matchStartMs
+                    ? (() => {
+                        const d = new Date(matchStartMs);
+                        const dd = d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', timeZone: 'Asia/Kolkata' });
+                        const tt = d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Kolkata' });
+                        return `${dd} at ${tt} IST`;
+                      })()
+                    : `${selectedMatch.startTime} IST`;
+                  const diffMs = matchStartMs ? matchStartMs - countdownNowMs : 0;
+                  const matchHasStarted = selectedMatch.isLive || (matchStartMs !== null && diffMs <= 0);
+                  const formatCountdown = (ms: number) => {
+                    const totalSec = Math.max(0, Math.floor(ms / 1000));
+                    const hrs = Math.floor(totalSec / 3600);
+                    const mins = Math.floor((totalSec % 3600) / 60);
+                    const secs = totalSec % 60;
+                    const pad = (n: number) => String(n).padStart(2, '0');
+                    return `${pad(hrs)}:${pad(mins)}:${pad(secs)}`;
+                  };
+                  const teamShort = (name?: string, fallback = 'T1') => {
+                    const cleaned = String(name || '').replace(/[^a-zA-Z0-9 ]/g, '').trim();
+                    if (!cleaned) return fallback;
+                    const words = cleaned.split(/\s+/);
+                    if (words.length >= 2) return words.slice(0, 3).map((w) => w[0]).join('').toUpperCase();
+                    return cleaned.slice(0, 3).toUpperCase();
+                  };
+                  const teamACode = teamShort(selectedMatch.runners[0]?.name, 'T1');
+                  const teamBCode = teamShort(selectedMatch.runners[1]?.name, 'T2');
+
                   return (
                     <section className="rounded-lg overflow-hidden bg-white text-slate-900 shadow-lg border border-slate-300">
-                      {/* Top Dark Bar: Back + ODDS / MATCHED BET (n) + Live TV */}
-                      <div className="bg-black text-white px-2 pt-1.5 flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-3 min-w-0">
+                      {/* Purple Top Match Title Bar with exact IST Date & Time */}
+                      <div className="bg-[#7e22ce] text-white px-2.5 py-2 flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
                           <button
                             type="button"
                             onClick={() => setSelectedMatchId(null)}
-                            className="pb-1.5 text-[11px] font-bold text-[#f5cc2e] hover:text-white whitespace-nowrap shrink-0"
+                            className="text-[11px] font-bold text-[#f5cc2e] hover:text-white whitespace-nowrap shrink-0"
                           >
                             ← Back
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => setMatchDetailTab('ODDS')}
-                            className={`pb-1.5 px-1 text-[11.5px] font-extrabold uppercase border-b-2 transition-colors whitespace-nowrap ${
-                              matchDetailTab === 'ODDS'
-                                ? 'border-white text-white'
-                                : 'border-transparent text-slate-400 hover:text-white'
-                            }`}
-                          >
-                            ODDS
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setMatchDetailTab('BETS')}
-                            className={`pb-1.5 px-1 text-[11.5px] font-extrabold uppercase border-b-2 transition-colors whitespace-nowrap ${
-                              matchDetailTab === 'BETS'
-                                ? 'border-white text-white'
-                                : 'border-transparent text-slate-400 hover:text-white'
-                            }`}
-                          >
-                            MATCHED BET ({matchOpenBets.length})
-                          </button>
+                          <span className="font-bold text-[12.5px] uppercase truncate">{selectedMatch.title}</span>
                         </div>
-                        {selectedMatch.id.startsWith('dm-') && (
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              if (matchTvOpen) {
-                                setMatchTvOpen(false);
-                                return;
-                              }
-                              setMatchTvOpen(true);
-                              if (matchTvUrl) return;
-                              const prefix = `dm-${selectedMatch.sport}-`;
-                              const gmid = selectedMatch.id.startsWith(prefix)
-                                ? selectedMatch.id.slice(prefix.length)
-                                : '';
-                              if (!gmid) {
-                                setMatchTvError('TV stream not available for this match.');
-                                return;
-                              }
-                              setMatchTvLoading(true);
-                              setMatchTvError('');
-                              try {
-                                const res = await fetch(`/api/diamond/sports/tv/${encodeURIComponent(gmid)}`);
-                                const json = await res.json().catch(() => null);
-                                const safeUrl = sanitizeExternalHref(
-                                  json?.playerUrl || json?.iframeUrl || json?.tvUrl,
-                                  true
-                                );
-                                if (res.ok && safeUrl) {
-                                  setMatchTvUrl(safeUrl);
-                                } else {
-                                  setMatchTvError(json?.error || 'Live / Virtual TV stream unavailable right now.');
-                                }
-                              } catch {
-                                setMatchTvError('Unable to load TV player right now.');
-                              } finally {
-                                setMatchTvLoading(false);
-                              }
-                            }}
-                            className="mb-1.5 px-2 py-0.5 rounded bg-[#f5cc2e] hover:bg-[#ffd94a] text-black text-[10px] font-extrabold uppercase shrink-0"
-                          >
-                            {matchTvOpen ? 'Hide TV' : 'Live TV'}
-                          </button>
-                        )}
+                        <div className="text-[11px] font-bold text-white/95 shrink-0 tabular-nums">
+                          {istHeaderDate}
+                        </div>
                       </div>
 
-                      {/* Purple Match Title Bar */}
-                      <div className="bg-[#7e22ce] text-white px-2.5 py-2 flex items-center justify-between gap-2">
-                        <div className="font-bold text-[13px] truncate">{selectedMatch.title}</div>
-                        <div className="text-[11px] font-semibold text-white/95 shrink-0 tabular-nums">
-                          {selectedMatch.scoreText || selectedMatch.startTime}
+                      {/* IST Countdown / Live Match Status Banner */}
+                      <div className="bg-gradient-to-b from-[#0b1f29] to-[#0f2936] text-white px-3 py-2 border-b border-slate-800">
+                        <div className="flex items-center justify-between text-[10.5px] mb-1">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span
+                              className={`w-2 h-2 rounded-full shrink-0 ${
+                                matchHasStarted ? 'bg-red-500 animate-pulse' : 'bg-emerald-400'
+                              }`}
+                            />
+                            <span className={`font-bold shrink-0 ${matchHasStarted ? 'text-red-300' : 'text-emerald-300'}`}>
+                              {matchHasStarted ? 'Live' : 'Scheduled'}
+                            </span>
+                            <span className="text-slate-300 truncate">· {selectedMatch.league}</span>
+                          </div>
+                          {selectedMatch.id.startsWith('dm-') && (
+                            <button
+                              type="button"
+                              onClick={toggleMatchLiveTv}
+                              className={`px-2 py-0.5 rounded text-[10px] font-extrabold uppercase shrink-0 ${
+                                matchTvOpen
+                                  ? 'bg-rose-600 hover:bg-rose-500 text-white'
+                                  : matchHasStarted
+                                  ? 'bg-[#f5cc2e] hover:bg-[#ffd94a] text-black'
+                                  : 'bg-white/15 hover:bg-white/25 text-white'
+                              }`}
+                            >
+                              {matchTvOpen ? 'Hide TV' : 'Live TV'}
+                            </button>
+                          )}
                         </div>
+                        <div className="flex items-center justify-between gap-3 py-1">
+                          <div className="w-16 text-left">
+                            <div className="text-[12px] font-extrabold tracking-wide text-white truncate">{teamACode}</div>
+                            <div className="text-[9.5px] text-slate-300 truncate">{selectedMatch.runners[0]?.name || ''}</div>
+                          </div>
+                          <div className="text-center flex-1 min-w-0">
+                            {matchStartMs && diffMs > 0 && !selectedMatch.isLive ? (
+                              <>
+                                <div className="text-[10px] font-semibold text-slate-300 leading-tight">Starts in</div>
+                                <div className="text-[24px] sm:text-[28px] font-extrabold font-mono tracking-wider text-[#22d3ee] leading-tight tabular-nums">
+                                  {formatCountdown(diffMs)}
+                                </div>
+                                <div className="text-[10.5px] font-semibold text-slate-200 leading-tight">
+                                  {istShortDate}
+                                </div>
+                              </>
+                            ) : (
+                              <>
+                                <div className="text-[12px] font-extrabold text-[#f5cc2e] uppercase">
+                                  {selectedMatch.scoreText || 'Match Live'}
+                                </div>
+                                {selectedMatch.id.startsWith('dm-') && (
+                                  <button
+                                    type="button"
+                                    onClick={toggleMatchLiveTv}
+                                    className="mt-1 px-3 py-1 rounded bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-[10.5px] font-extrabold uppercase"
+                                  >
+                                    {matchTvOpen ? 'Hide Live TV' : 'Click to Watch Live TV'}
+                                  </button>
+                                )}
+                              </>
+                            )}
+                          </div>
+                          <div className="w-16 text-right">
+                            <div className="text-[12px] font-extrabold tracking-wide text-white truncate">{teamBCode}</div>
+                            <div className="text-[9.5px] text-slate-300 truncate">{selectedMatch.runners[1]?.name || ''}</div>
+                          </div>
+                        </div>
+                        <div className="mt-1 bg-black/45 text-center text-[11px] font-bold py-1 rounded text-slate-100">
+                          {matchHasStarted ? (selectedMatch.scoreText || 'Match in progress · Tap Live TV to watch') : 'Match not started'}
+                        </div>
+                      </div>
+
+                      {/* Top Dark Tab Bar: ODDS / MATCHED BET (n) */}
+                      <div className="bg-black text-white px-2 pt-1.5 grid grid-cols-2 divide-x divide-white/25">
+                        <button
+                          type="button"
+                          onClick={() => setMatchDetailTab('ODDS')}
+                          className={`pb-1.5 text-[11.5px] font-extrabold uppercase border-b-2 transition-colors ${
+                            matchDetailTab === 'ODDS'
+                              ? 'border-[#f5cc2e] text-white'
+                              : 'border-transparent text-slate-400 hover:text-white'
+                          }`}
+                        >
+                          ODDS
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setMatchDetailTab('BETS')}
+                          className={`pb-1.5 text-[11.5px] font-extrabold uppercase border-b-2 transition-colors ${
+                            matchDetailTab === 'BETS'
+                              ? 'border-[#f5cc2e] text-white'
+                              : 'border-transparent text-slate-400 hover:text-white'
+                          }`}
+                        >
+                          MATCHED BET ({matchOpenBets.length})
+                        </button>
                       </div>
 
                       {/* Expandable Live TV Player */}
