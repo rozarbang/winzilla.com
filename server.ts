@@ -9916,13 +9916,30 @@ async function startServer(): Promise<void> {
 
     const isSuspendedStatus = (raw: unknown): { locked: boolean; label?: string } => {
       const st = String(raw ?? '').trim().toUpperCase();
-      if (!st || st === 'ACTIVE' || st === 'OPEN' || st === 'LIVE' || st === 'PLAY' || st === '1' || st === 'TRUE') {
+      if (
+        !st ||
+        st === 'ACTIVE' ||
+        st === 'OPEN' ||
+        st === 'LIVE' ||
+        st === 'PLAY' ||
+        st === '1' ||
+        st === 'TRUE' ||
+        st === 'MATCH_OPEN'
+      ) {
         return { locked: false };
       }
       if (st.includes('BALL')) return { locked: true, label: 'BALL RUNNING' };
-      if (st.includes('SUSPEND')) return { locked: true, label: 'SUSPENDED' };
-      if (st.includes('CLOSED') || st.includes('INACTIVE') || st.includes('LOCK')) {
-        return { locked: true, label: st };
+      if (st.includes('SUSP')) return { locked: true, label: 'SUSPENDED' };
+      if (
+        st === '0' ||
+        st === 'FALSE' ||
+        st.includes('CLOSED') ||
+        st.includes('INACTIVE') ||
+        st.includes('LOCK') ||
+        st.includes('PAUSE') ||
+        st.includes('STOP')
+      ) {
+        return { locked: true, label: st === '0' || st === 'FALSE' ? 'SUSPENDED' : st };
       }
       return { locked: false };
     };
@@ -10096,16 +10113,28 @@ async function startServer(): Promise<void> {
     const parseRunnerList = (m: any, maxCount: number): OddsRunner[] | undefined => {
       const secs = getSections(m);
       if (secs.length === 0) return undefined;
+      const marketStatus = isSuspendedStatus(
+        m?.gstatus ?? m?.status ?? m?.marketStatus ?? m?.GameStatus
+      );
       return secs.slice(0, maxCount).map((sec: any, idx: number) => {
-        const statusInfo = isSuspendedStatus(sec?.gstatus ?? sec?.GameStatus ?? sec?.status);
-        const back = statusInfo.locked ? { price: 0, size: '' } : extractBestPriceAndSize(sec, 'back');
-        const lay = statusInfo.locked ? { price: 0, size: '' } : extractBestPriceAndSize(sec, 'lay');
+        const secStatus = isSuspendedStatus(
+          sec?.gstatus ?? sec?.GameStatus ?? sec?.status ?? sec?.bstatus
+        );
+        const locked = marketStatus.locked || secStatus.locked;
+        const label = marketStatus.locked
+          ? marketStatus.label || 'SUSPENDED'
+          : secStatus.locked
+          ? secStatus.label || 'SUSPENDED'
+          : undefined;
+        const back = locked ? { price: 0, size: '' } : extractBestPriceAndSize(sec, 'back');
+        const lay = locked ? { price: 0, size: '' } : extractBestPriceAndSize(sec, 'lay');
         return {
           name: String(sec?.nat || sec?.name || sec?.rname || sec?.RunnerName || `Runner ${idx + 1}`).trim(),
           backPrice: back.price,
           backSize: back.size,
           layPrice: lay.price,
           laySize: lay.size,
+          ...(locked ? { suspended: true, statusLabel: label || 'SUSPENDED' } : {}),
         };
       });
     };
@@ -10124,7 +10153,9 @@ async function startServer(): Promise<void> {
       parseRunnerList(bmMarket, 4) ||
       (bmDirectRows.length > 0
         ? bmDirectRows.slice(0, 4).map((sec: any, idx: number) => {
-            const statusInfo = isSuspendedStatus(sec?.gstatus ?? sec?.GameStatus ?? sec?.status);
+            const statusInfo = isSuspendedStatus(
+              sec?.gstatus ?? sec?.GameStatus ?? sec?.status ?? sec?.bstatus
+            );
             const back = statusInfo.locked ? { price: 0, size: '' } : extractBestPriceAndSize(sec, 'back');
             const lay = statusInfo.locked ? { price: 0, size: '' } : extractBestPriceAndSize(sec, 'lay');
             return {
@@ -10133,6 +10164,9 @@ async function startServer(): Promise<void> {
               backSize: back.size,
               layPrice: lay.price,
               laySize: lay.size,
+              ...(statusInfo.locked
+                ? { suspended: true, statusLabel: statusInfo.label || 'SUSPENDED' }
+                : {}),
             };
           })
         : undefined);
@@ -10349,7 +10383,7 @@ async function startServer(): Promise<void> {
           const hasValidOdds = m.runners.some((r) => r.backPrice > 1 || r.layPrice > 1);
           const cached = diamondGameDataCache.get(`${etId}:${gmid}`);
           let gdPayload: any =
-            cached && Date.now() - cached.fetchedAt < 10000 ? cached.data : null;
+            cached && Date.now() - cached.fetchedAt < 4000 ? cached.data : null;
           if (!gdPayload) {
             const gdRes = await diamondFetchJson('/api/v/gamedataPrivate', { etId, gmid });
             if (gdRes.ok && gdRes.data) {
@@ -10671,7 +10705,7 @@ async function startServer(): Promise<void> {
     }
     const cacheKey = `${etId}:${gmid}`;
     const cached = diamondGameDataCache.get(cacheKey);
-    if (cached && Date.now() - cached.fetchedAt < 2000) {
+    if (cached && Date.now() - cached.fetchedAt < 700) {
       const payload = cached.data;
       if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
         res.json({ ...(payload as Record<string, unknown>), _parsed: parseDiamondGameDataMarkets(payload) });

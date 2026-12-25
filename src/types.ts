@@ -134,6 +134,8 @@ export interface OddsRunner {
   backSize: string;
   layPrice: number;
   laySize: string;
+  suspended?: boolean;
+  statusLabel?: string;
 }
 
 export interface FancyLine {

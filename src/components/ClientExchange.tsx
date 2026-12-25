@@ -237,6 +237,8 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
   const [wdrPwShow, setWdrPwShow] = useState(false);
   const [wdrPwBusy, setWdrPwBusy] = useState(false);
   const [wdrPwError, setWdrPwError] = useState('');
+  const prevOddsTickRef = useRef<Map<string, string>>(new Map());
+  const [flashedOddsKeys, setFlashedOddsKeys] = useState<Set<string>>(() => new Set());
 
   useEffect(() => {
     if (savedWithdrawAccounts.length === 0) {
@@ -1369,8 +1371,19 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
           : [];
       if (secs.length === 0) return undefined;
       return secs.slice(0, 4).map((sec: any, idx: number) => {
-        const st = String(sec?.gstatus || sec?.status || '').trim().toUpperCase();
-        const suspended = st === 'SUSPENDED' || st === 'BALL RUNNING' || st === 'BALL_RUNNING' || st === 'CLOSED';
+        const mSt = String(marketObj?.gstatus || marketObj?.status || marketObj?.marketStatus || '').trim().toUpperCase();
+        const sSt = String(sec?.gstatus || sec?.GameStatus || sec?.status || sec?.bstatus || '').trim().toUpperCase();
+        const rawSt = (mSt && mSt !== 'OPEN' && mSt !== 'ACTIVE' && mSt !== 'LIVE') ? mSt : sSt;
+        const isBall = rawSt.includes('BALL');
+        const suspended =
+          isBall ||
+          rawSt.includes('SUSP') ||
+          rawSt.includes('CLOSED') ||
+          rawSt.includes('INACTIVE') ||
+          rawSt.includes('LOCK') ||
+          rawSt === '0' ||
+          rawSt === 'FALSE';
+        const statusLabel = isBall ? 'BALL RUNNING' : suspended ? (rawSt === '0' || rawSt === 'FALSE' ? 'SUSPENDED' : rawSt) : undefined;
         const oddsList = Array.isArray(sec?.odds) ? sec.odds : [];
         const backEntry =
           oddsList.find((o: any) => String(o?.otype || o?.oname || '').toLowerCase().includes('back') && Number(o?.odds ?? 0) > 1) ||
@@ -1388,11 +1401,15 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
           backSize: backPrice > 1 ? formatOddsSize(backEntry?.size ?? sec?.backSize ?? sec?.bs1) : '',
           layPrice,
           laySize: layPrice > 1 ? formatOddsSize(layEntry?.size ?? sec?.laySize ?? sec?.ls1) : '',
+          ...(suspended ? { suspended: true, statusLabel: statusLabel || 'SUSPENDED' } : {}),
         };
       });
     };
 
+    let oddsInFlight = false;
     const fetchLiveOdds = async () => {
+      if (oddsInFlight) return;
+      oddsInFlight = true;
       try {
         const res = await fetch(
           `/api/diamond/sports/gamedata/${encodeURIComponent(etId)}/${encodeURIComponent(gmid)}`
@@ -1575,6 +1592,32 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
             : undefined;
 
         if (!cancelled && (runners || bmRunners || miniBmRunners || tossRunners || fancyLines.length > 0)) {
+          const changed = new Set<string>();
+          const track = (group: string, list?: OddsRunner[]) => {
+            if (!list) return;
+            for (const r of list) {
+              const bKey = `${matchId}:${group}:${r.name}:B`;
+              const lKey = `${matchId}:${group}:${r.name}:L`;
+              const bVal = `${r.backPrice}:${r.backSize}`;
+              const lVal = `${r.layPrice}:${r.laySize}`;
+              const prevB = prevOddsTickRef.current.get(bKey);
+              const prevL = prevOddsTickRef.current.get(lKey);
+              if (prevB !== undefined && prevB !== bVal && r.backPrice > 1) changed.add(`${group}:${r.name}:B`);
+              if (prevL !== undefined && prevL !== lVal && r.layPrice > 1) changed.add(`${group}:${r.name}:L`);
+              prevOddsTickRef.current.set(bKey, bVal);
+              prevOddsTickRef.current.set(lKey, lVal);
+            }
+          };
+          track('mo', runners);
+          track('bm', bmRunners);
+          track('minibm', miniBmRunners);
+          track('toss', tossRunners);
+          if (changed.size > 0) {
+            setFlashedOddsKeys(changed);
+            setTimeout(() => {
+              if (!cancelled) setFlashedOddsKeys(new Set());
+            }, 450);
+          }
           setDiamondMatchOverlay((prev) => ({
             matchId,
             scoreText: prev?.matchId === matchId ? prev.scoreText : undefined,
@@ -1589,6 +1632,8 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
         }
       } catch {
         // Ignore transient live feed polling failures
+      } finally {
+        oddsInFlight = false;
       }
     };
 
@@ -1617,8 +1662,8 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
 
     void fetchLiveOdds();
     void fetchLiveScore();
-    const oddsTimer = setInterval(() => void fetchLiveOdds(), 3500);
-    const scoreTimer = setInterval(() => void fetchLiveScore(), 6000);
+    const oddsTimer = setInterval(() => void fetchLiveOdds(), 1000);
+    const scoreTimer = setInterval(() => void fetchLiveScore(), 3000);
     return () => {
       cancelled = true;
       clearInterval(oddsTimer);
@@ -3555,7 +3600,13 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                           const pos = showBookPos ? book[runner.name] : undefined;
                           const isSuspended =
                             selectedMatch.betLocked ||
+                            Boolean(runner.suspended) ||
                             (runner.backPrice <= 1 && runner.layPrice <= 1);
+                          const lockLabel = selectedMatch.betLocked
+                            ? 'SUSPENDED'
+                            : runner.statusLabel || 'SUSPENDED';
+                          const flashBack = flashedOddsKeys.has(`${cardKey}:${runner.name}:B`);
+                          const flashLay = flashedOddsKeys.has(`${cardKey}:${runner.name}:L`);
                           return (
                             <div
                               key={`${cardKey}-${runner.name}`}
@@ -3589,8 +3640,12 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                     <span className="text-[9px]">0.0</span>
                                   </div>
                                   <div className="absolute inset-0 bg-slate-900/25 flex items-center justify-center pointer-events-none">
-                                    <span className="text-[12px] font-extrabold tracking-wide text-red-600 drop-shadow-[0_1px_0_rgba(255,255,255,0.9)] uppercase">
-                                      SUSPENDED
+                                    <span
+                                      className={`text-[11.5px] font-extrabold tracking-wide drop-shadow-[0_1px_0_rgba(255,255,255,0.9)] uppercase ${
+                                        lockLabel.includes('BALL') ? 'text-amber-700' : 'text-red-600'
+                                      }`}
+                                    >
+                                      {lockLabel}
                                     </span>
                                   </div>
                                 </div>
@@ -3600,7 +3655,11 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                     type="button"
                                     disabled={runner.backPrice <= 1}
                                     onClick={() => handleSelectOdds(selectedMatch, runner, 'BACK', marketType)}
-                                    className="col-span-3 bg-[#72bbef] hover:bg-[#52acee] active:bg-[#3a9ee8] border-l border-white text-slate-950 flex flex-col items-center justify-center py-1 font-mono tabular-nums disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+                                    className={`col-span-3 border-l border-white text-slate-950 flex flex-col items-center justify-center py-1 font-mono tabular-nums disabled:opacity-50 disabled:cursor-not-allowed transition-colors duration-200 ${
+                                      flashBack
+                                        ? 'bg-[#ffe066]'
+                                        : 'bg-[#72bbef] hover:bg-[#52acee] active:bg-[#3a9ee8]'
+                                    }`}
                                   >
                                     <span className="text-[13px] font-extrabold leading-tight">
                                       {runner.backPrice > 1 ? runner.backPrice : '-'}
@@ -3613,7 +3672,11 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                     type="button"
                                     disabled={runner.layPrice <= 1}
                                     onClick={() => handleSelectOdds(selectedMatch, runner, 'LAY', marketType)}
-                                    className="col-span-3 bg-[#faa9ba] hover:bg-[#f78da4] active:bg-[#f3728d] border-l border-white text-slate-950 flex flex-col items-center justify-center py-1 font-mono tabular-nums disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+                                    className={`col-span-3 border-l border-white text-slate-950 flex flex-col items-center justify-center py-1 font-mono tabular-nums disabled:opacity-50 disabled:cursor-not-allowed transition-colors duration-200 ${
+                                      flashLay
+                                        ? 'bg-[#ffe066]'
+                                        : 'bg-[#faa9ba] hover:bg-[#f78da4] active:bg-[#f3728d]'
+                                    }`}
                                   >
                                     <span className="text-[13px] font-extrabold leading-tight">
                                       {runner.layPrice > 1 ? runner.layPrice : '-'}
