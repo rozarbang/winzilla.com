@@ -1484,22 +1484,35 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
             const pushFancyRow = (s: any, fallbackCat: string) => {
               if (!s || typeof s !== 'object' || collected.length >= 400) return;
               const title = String(
-                s?.nat || s?.name || s?.RunnerName || s?.runnerName || s?.rname || s?.title || s?.mname || ''
+                s?.nat ||
+                  s?.nation ||
+                  s?.name ||
+                  s?.RunnerName ||
+                  s?.runnerName ||
+                  s?.rname ||
+                  s?.fancyName ||
+                  s?.fancy_name ||
+                  s?.question ||
+                  s?.title ||
+                  s?.mname ||
+                  ''
               ).trim();
               if (!title) return;
               const id = String(s?.sid || s?.mid || s?.SelectionId || `dm-f-${collected.length}`);
               const key = `${id}:${title.toLowerCase()}`;
               if (seen.has(key)) return;
               seen.add(key);
-              const oddsList = Array.isArray(s?.odds) ? s.odds : [];
+              const oddsList = Array.isArray(s?.odds) ? s.odds : Array.isArray(s?.oddDatas) ? s.oddDatas : [];
               const pick = (side: 'back' | 'lay') => {
-                const match = oddsList.filter((o: any) =>
-                  String(o?.otype || o?.oname || '').toLowerCase().includes(side)
-                );
+                const alt = side === 'back' ? 'yes' : 'no';
+                const match = oddsList.filter((o: any) => {
+                  const t = String(o?.otype || o?.oname || o?.type || '').toLowerCase();
+                  return t.includes(side) || t.includes(alt);
+                });
                 const best =
                   match.find((o: any) => {
                     const on = String(o?.oname || '').toLowerCase();
-                    return (on.endsWith('1') || Number(o?.tno) === 0) && Number(o?.odds ?? o?.price ?? 0) > 0;
+                    return (on.endsWith('1') || Number(o?.tno) === 0 || Number(o?.tno) === 1) && Number(o?.odds ?? o?.price ?? 0) > 0;
                   }) ||
                   match.find((o: any) => Number(o?.odds ?? o?.price ?? 0) > 0) ||
                   match[0];
@@ -1884,10 +1897,14 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
         setBetFeedback({ type: 'err', text: data.error || 'Cash Out failed.' });
       } else {
         const pnlVal = Number(data.cashoutPnl || 0);
-        setBetFeedback({
-          type: 'ok',
-          text: `Cash Out locked (${pnlVal >= 0 ? `+${pnlVal.toLocaleString()}` : pnlVal.toLocaleString()} P/L). Amount will credit to your ID after the match ends.`,
-        });
+        const heldExp = Number(data.heldExposure || 0);
+        const released = Number(data.releasedNow || 0);
+        const pendingProfit = Number(data.pendingCreditAtMatchOff || 0);
+        const msg =
+          pnlVal < 0
+            ? `Cash Out locked (${pnlVal.toLocaleString()} P/L): ${released.toLocaleString()} credited to main ID now · ${heldExp.toLocaleString()} held in exposure until match off.`
+            : `Cash Out locked (+${pnlVal.toLocaleString()} P/L): ${released.toLocaleString()} stake credited to main ID now · +${pendingProfit.toLocaleString()} profit credits after match off.`;
+        setBetFeedback({ type: 'ok', text: msg });
         await onRefreshClientData();
       }
     } catch {
@@ -3531,7 +3548,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                     { key: 'ODD_EVEN', label: 'ODD/EVEN' },
                     { key: 'XTRA', label: 'XTRA MARKET' },
                     { key: 'METER', label: 'METER' },
-                    { key: 'KHADO', label: 'KHADO' },
+                    { key: 'KHADO', label: 'KHADDA' },
                     { key: 'OVER', label: 'OVER BY OVER' },
                   ];
                   const matchesFancyTab = (fl: FancyLine, mode: 'FANCY' | 'PREMIUM', tabKey: string) => {
@@ -3855,7 +3872,9 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                     {canCashout && (
                                       b.cashoutLocked ? (
                                         <span className="px-2.5 py-1.5 rounded bg-amber-100 border border-amber-300 text-amber-900 font-bold text-[11px] tabular-nums">
-                                          Cashed Out ({Number(b.cashoutPnl ?? 0) >= 0 ? `+${Number(b.cashoutPnl ?? 0)}` : Number(b.cashoutPnl ?? 0)}) · Credit After Match
+                                          {Number(b.cashoutPnl ?? 0) < 0
+                                            ? `Cashed Out (${Number(b.cashoutPnl ?? 0)}) · ${Number(b.cashoutReleasedNow ?? 0)} Credited · ${Number(b.cashoutHeldExposure ?? 0)} in Exp`
+                                            : `Cashed Out (+${Number(b.cashoutPnl ?? 0)}) · ${Number(b.cashoutReleasedNow ?? 0)} Released · +${Number(b.cashoutPendingCredit ?? Number(b.cashoutPnl ?? 0))} After Match`}
                                         </span>
                                       ) : (
                                         <button
@@ -4001,14 +4020,21 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                       key={fl.id}
                                       className="grid grid-cols-12 items-stretch min-h-[42px] bg-white"
                                     >
-                                      <div className="col-span-6 px-2 py-1.5 flex flex-col justify-center min-w-0">
-                                        <div className="text-[12px] font-bold text-slate-900 leading-tight">
-                                          {fl.title}
+                                      <div className="col-span-6 px-2.5 py-2 flex items-center justify-between gap-2 min-w-0">
+                                        <div className="min-w-0">
+                                          <div className="text-[12px] font-bold text-slate-900 leading-tight truncate">
+                                            {fl.title}
+                                          </div>
+                                          <div className="text-[9px] text-slate-500 leading-tight mt-0.5">
+                                            Min:100 Max:50k
+                                          </div>
                                         </div>
-                                        <div className="text-[9.5px] text-slate-500">
-                                          Min:100 Max:50k
-                                          {fl.category ? ` · ${fl.category}` : ''}
-                                        </div>
+                                        <span
+                                          title={fl.category ? `${fl.category} · Min:100 Max:50k` : 'Min:100 Max:50k'}
+                                          className="w-4 h-4 rounded-full bg-[#9333ea] text-white flex items-center justify-center text-[10px] font-extrabold shrink-0"
+                                        >
+                                          i
+                                        </span>
                                       </div>
                                       {isSusp ? (
                                         <div className="col-span-6 relative grid grid-cols-2">
@@ -7131,7 +7157,9 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                             {canCashout && (
                               b.cashoutLocked ? (
                                 <span className="px-2.5 py-1.5 rounded-lg bg-amber-500/20 border border-amber-400/40 text-amber-200 font-bold text-[11px] tabular-nums">
-                                  Cashed Out ({Number(b.cashoutPnl ?? 0) >= 0 ? `+${Number(b.cashoutPnl ?? 0)}` : Number(b.cashoutPnl ?? 0)}) · Credit After Match
+                                  {Number(b.cashoutPnl ?? 0) < 0
+                                    ? `Cashed Out (${Number(b.cashoutPnl ?? 0)}) · ${Number(b.cashoutReleasedNow ?? 0)} Credited · ${Number(b.cashoutHeldExposure ?? 0)} in Exp`
+                                    : `Cashed Out (+${Number(b.cashoutPnl ?? 0)}) · ${Number(b.cashoutReleasedNow ?? 0)} Released · +${Number(b.cashoutPendingCredit ?? Number(b.cashoutPnl ?? 0))} After Match`}
                                 </span>
                               ) : (
                                 <button
@@ -7212,7 +7240,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                   </div>
                   <div className="p-3 rounded-lg bg-[#14120a] border border-white/10">
                     <div className="font-bold text-[#f5cc2e] mb-1">3. Cash Out &amp; Void Rules</div>
-                    <p>Live Cash Out locks your P/L before match end on eligible MO &amp; BM markets. Locked Cash Out amounts are credited to your ID only after the match is turned off / settled. Malfunction or dead-heat events follow standard exchange void/dead-heat rules.</p>
+                    <p>On Cash Out in loss (e.g. 39 stake at -6.11), only the loss amount (6.11) remains in exposure and the rest (32.89) is credited to your main ID immediately. On Cash Out in profit, your original stake returns immediately and the profit is credited after match off / settlement.</p>
                   </div>
                   <div className="p-3 rounded-lg bg-[#14120a] border border-white/10">
                     <div className="font-bold text-[#f5cc2e] mb-1">4. Deposits, Withdrawals &amp; 18+ Policy</div>

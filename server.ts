@@ -3468,21 +3468,32 @@ async function startServer(): Promise<void> {
     });
   });
 
-  // Helper: Credit a locked Cash Out bet once the match is turned off / settled
+  // Helper: Clear remaining held exposure & credit any pending Cash Out profit once the match is turned off / settled
   const creditLockedCashoutBet = (
     bet: BetRecord,
     user: StoredAccount,
     counterparty: string,
     reasonLabel: string,
     now: string
-  ): { payout: number; lockedPnl: number } => {
+  ): { payout: number; lockedPnl: number; releasedExposure: number } => {
     const lockedPnl = Math.max(
       -bet.liability,
       Math.min(bet.potentialProfit, Math.round(Number(bet.cashoutPnl ?? 0) * 100) / 100)
     );
-    const payout = Math.max(0, Math.round((bet.liability + lockedPnl) * 100) / 100);
+    const hasSplit =
+      typeof bet.cashoutHeldExposure === 'number' || typeof bet.cashoutReleasedNow === 'number';
+    const releasedExposure = hasSplit
+      ? Math.max(0, Math.round(Number(bet.cashoutHeldExposure ?? 0) * 100) / 100)
+      : bet.liability;
+    const releasedAlready = hasSplit
+      ? Math.max(0, Math.round(Number(bet.cashoutReleasedNow ?? 0) * 100) / 100)
+      : 0;
+    // Remaining credit due at match off (for loss cashed out: 0 because remaining stake was already returned; for profit: +profit)
+    const payout = hasSplit
+      ? Math.max(0, Math.round(Number(bet.cashoutPendingCredit ?? (lockedPnl > 0 ? lockedPnl : 0)) * 100) / 100)
+      : Math.max(0, Math.round((bet.liability + lockedPnl) * 100) / 100);
 
-    user.exposure = Math.max(0, Math.round((user.exposure - bet.liability) * 100) / 100);
+    user.exposure = Math.max(0, Math.round((user.exposure - releasedExposure) * 100) / 100);
     user.chips = Math.round((user.chips + payout) * 100) / 100;
     user.myPL = Math.round((user.myPL + lockedPnl) * 100) / 100;
     user.settlementBalance = Math.round((user.settlementBalance + lockedPnl) * 100) / 100;
@@ -3490,7 +3501,7 @@ async function startServer(): Promise<void> {
 
     bet.status = lockedPnl >= 0 ? 'SETTLED_WON' : 'SETTLED_LOST';
     bet.pnl = lockedPnl;
-    bet.cashoutPayout = payout;
+    bet.cashoutPayout = Math.round((releasedAlready + payout) * 100) / 100;
     bet.cashoutCredited = true;
     bet.cashoutCreditedAt = now;
 
@@ -3502,14 +3513,18 @@ async function startServer(): Promise<void> {
       credit: payout,
       debit: 0,
       balanceAfter: user.chips,
-      remark: `Cash Out Credited (${lockedPnl >= 0 ? `+${lockedPnl}` : lockedPnl}) · ${reasonLabel}: ${bet.runnerName} (${bet.matchTitle})`,
+      remark: `Cash Out Finalized (${lockedPnl >= 0 ? `+${lockedPnl}` : lockedPnl}, exp cleared ${releasedExposure}) · ${reasonLabel}: ${bet.runnerName} (${bet.matchTitle})`,
       counterparty,
       createdAt: now,
     });
-    return { payout, lockedPnl };
+    return { payout, lockedPnl, releasedExposure };
   };
 
-  // Client Bet Cash Out (Locks P/L at current market odds; amount credits to ID only after match off / settlement)
+  // Client Bet Cash Out:
+  // - If in LOSS (e.g. liability 39, cashoutPnl -6.11): hold 6.11 in exposure, immediately credit 32.89 to main ID.
+  // - If in PROFIT (e.g. liability 39, cashoutPnl +10): hold 0 in exposure, immediately return 39 stake to main ID,
+  //   and credit +10 profit only after match off / settlement.
+  // - My P/L, settlement balance, and upline always finalize at match off / settlement.
   app.post('/api/client/bets/:id/cashout', requireAuth, (req: AuthedRequest, res) => {
     const acc = db.accounts.find((a) => a.id === req.auth?.sub);
     if (!acc) {
@@ -3529,7 +3544,7 @@ async function startServer(): Promise<void> {
       return;
     }
     if (bet.cashoutLocked) {
-      res.status(400).json({ error: 'Cash Out is already locked. Amount will credit to your ID after the match ends.' });
+      res.status(400).json({ error: 'Cash Out is already locked for this bet. Final settlement happens after the match ends.' });
       return;
     }
     if (bet.marketType === 'FANCY' || bet.marketType === 'CASINO') {
@@ -3554,15 +3569,45 @@ async function startServer(): Promise<void> {
       -bet.liability,
       Math.min(bet.potentialProfit, Math.round(rawPnl * 100) / 100)
     );
-    const payout = Math.max(0, Math.round((bet.liability + cashoutPnl) * 100) / 100);
+    const heldExposure =
+      cashoutPnl < 0 ? Math.min(bet.liability, Math.round(Math.abs(cashoutPnl) * 100) / 100) : 0;
+    const releasedNow = Math.max(0, Math.round((bet.liability - heldExposure) * 100) / 100);
+    const pendingCreditAtMatchOff = cashoutPnl > 0 ? Math.round(cashoutPnl * 100) / 100 : 0;
+    const totalPayout = Math.max(0, Math.round((bet.liability + cashoutPnl) * 100) / 100);
 
-    // Lock Cash Out ONLY — do NOT credit chips/myPL/upline until match is turned off / settled
+    // Release non-at-risk stake to main ID immediately; keep only the loss amount in exposure
+    if (releasedNow > 0) {
+      acc.exposure = Math.max(0, Math.round((acc.exposure - releasedNow) * 100) / 100);
+      acc.chips = Math.round((acc.chips + releasedNow) * 100) / 100;
+    }
+
     const now = new Date().toISOString();
     bet.cashoutLocked = true;
     bet.cashoutPnl = cashoutPnl;
-    bet.cashoutPayout = payout;
+    bet.cashoutPayout = totalPayout;
+    bet.cashoutHeldExposure = heldExposure;
+    bet.cashoutReleasedNow = releasedNow;
+    bet.cashoutPendingCredit = pendingCreditAtMatchOff;
     bet.cashoutAt = now;
     bet.cashoutCredited = false;
+
+    if (releasedNow > 0) {
+      db.ledger.unshift({
+        id: `led-${Date.now()}-cor-${bet.id}`,
+        accountId: acc.id,
+        username: acc.username,
+        type: 'BET_SETTLED',
+        credit: releasedNow,
+        debit: 0,
+        balanceAfter: acc.chips,
+        remark:
+          cashoutPnl < 0
+            ? `Cash Out Released (${releasedNow} credited, ${heldExposure} held in exposure for -${heldExposure} P/L): ${bet.runnerName} (${bet.matchTitle})`
+            : `Cash Out Stake Released (${releasedNow} credited, +${pendingCreditAtMatchOff} profit pending match off): ${bet.runnerName} (${bet.matchTitle})`,
+        counterparty: 'EXCHANGE_CASHOUT',
+        createdAt: now,
+      });
+    }
     saveDatabase();
 
     res.json({
@@ -3570,7 +3615,10 @@ async function startServer(): Promise<void> {
       cashoutLocked: true,
       pendingMatchEnd: true,
       cashoutPnl,
-      cashoutPayout: payout,
+      cashoutPayout: totalPayout,
+      heldExposure,
+      releasedNow,
+      pendingCreditAtMatchOff,
       account: toPublicAccount(acc),
       bets: db.bets.filter((b) => b.userId === acc.id),
       ledger: db.ledger.filter((l) => l.accountId === acc.id),
@@ -6505,17 +6553,21 @@ async function startServer(): Promise<void> {
       for (const bet of openBets) {
         const user = db.accounts.find((a) => a.id === bet.userId);
         if (!user) continue;
+        const remainingExp =
+          bet.cashoutLocked && typeof bet.cashoutHeldExposure === 'number'
+            ? Math.max(0, Math.round(bet.cashoutHeldExposure * 100) / 100)
+            : bet.liability;
         bet.status = 'VOID';
         bet.pnl = 0;
         bet.cashoutLocked = false;
-        user.exposure = Math.max(0, Math.round((user.exposure - bet.liability) * 100) / 100);
-        user.chips = Math.round((user.chips + bet.liability) * 100) / 100;
+        user.exposure = Math.max(0, Math.round((user.exposure - remainingExp) * 100) / 100);
+        user.chips = Math.round((user.chips + remainingExp) * 100) / 100;
         db.ledger.unshift({
           id: `led-${Date.now()}-mv-${bet.id}`,
           accountId: user.id,
           username: user.username,
           type: 'BET_SETTLED',
-          credit: bet.liability,
+          credit: remainingExp,
           debit: 0,
           balanceAfter: user.chips,
           remark: `Branch Mass-Settle Void: ${bet.matchTitle} (${bet.runnerName})`,
@@ -6830,7 +6882,11 @@ async function startServer(): Promise<void> {
       return;
     }
 
-    user.exposure = Math.max(0, Math.round((user.exposure - bet.liability) * 100) / 100);
+    const remainingExp =
+      bet.cashoutLocked && typeof bet.cashoutHeldExposure === 'number'
+        ? Math.max(0, Math.round(bet.cashoutHeldExposure * 100) / 100)
+        : bet.liability;
+    user.exposure = Math.max(0, Math.round((user.exposure - remainingExp) * 100) / 100);
     let payout = 0;
     if (outcome === 'WON') {
       bet.status = 'SETTLED_WON';
@@ -6850,7 +6906,7 @@ async function startServer(): Promise<void> {
       bet.status = 'VOID';
       bet.pnl = 0;
       bet.cashoutLocked = false;
-      payout = bet.liability;
+      payout = remainingExp;
     }
 
     user.chips = Math.round((user.chips + payout) * 100) / 100;
@@ -6902,14 +6958,18 @@ async function startServer(): Promise<void> {
         continue;
       }
 
-      user.exposure = Math.max(0, Math.round((user.exposure - bet.liability) * 100) / 100);
+      const remainingExp =
+        bet.cashoutLocked && typeof bet.cashoutHeldExposure === 'number'
+          ? Math.max(0, Math.round(bet.cashoutHeldExposure * 100) / 100)
+          : bet.liability;
+      user.exposure = Math.max(0, Math.round((user.exposure - remainingExp) * 100) / 100);
       let payout = 0;
 
       if (isVoid) {
         bet.status = 'VOID';
         bet.pnl = 0;
         bet.cashoutLocked = false;
-        payout = bet.liability;
+        payout = remainingExp;
       } else {
         const runnerMatched = bet.runnerName === winnerRunner;
         const clientWon = (bet.side === 'BACK' && runnerMatched) || (bet.side === 'LAY' && !runnerMatched);
@@ -10016,69 +10076,138 @@ async function startServer(): Promise<void> {
       return { locked: false };
     };
 
-    const parseFancyItem = (s: any, fallbackCategory: string, idx: number): FancyLine | null => {
+    const toNum = (v: unknown): number => {
+      if (typeof v === 'number') return Number.isFinite(v) ? v : 0;
+      const cleaned = String(v ?? '').replace(/,/g, '').trim();
+      if (!cleaned || cleaned === '-') return 0;
+      const n = Number(cleaned);
+      return Number.isFinite(n) ? n : 0;
+    };
+
+    const parseFancyItem = (
+      s: any,
+      fallbackCategory: string,
+      idx: number,
+      parentStatus?: unknown
+    ): FancyLine | null => {
       if (!s || typeof s !== 'object') return null;
       const title = String(
-        s?.nat || s?.name || s?.RunnerName || s?.runnerName || s?.rname || s?.title || s?.mname || ''
+        s?.nat ||
+          s?.nation ||
+          s?.name ||
+          s?.RunnerName ||
+          s?.runnerName ||
+          s?.rname ||
+          s?.fancyName ||
+          s?.fancy_name ||
+          s?.label ||
+          s?.question ||
+          s?.Question ||
+          s?.title ||
+          s?.marketName ||
+          s?.mname ||
+          ''
       ).trim();
       if (!title) return null;
 
-      const statusInfo = isSuspendedStatus(s?.gstatus ?? s?.GameStatus ?? s?.status ?? s?.marketStatus);
-      const oddsList = Array.isArray(s?.odds) ? s.odds : [];
+      const selfStatus = isSuspendedStatus(s?.gstatus ?? s?.GameStatus ?? s?.status ?? s?.marketStatus);
+      const mStatus = parentStatus !== undefined ? isSuspendedStatus(parentStatus) : { locked: false as const };
+      const statusInfo = selfStatus.locked ? selfStatus : mStatus;
+      const oddsList = Array.isArray(s?.odds) ? s.odds : Array.isArray(s?.oddDatas) ? s.oddDatas : [];
 
       const pickOdd = (side: 'back' | 'lay'): { run: number; rate: number } => {
+        const altWord = side === 'back' ? 'yes' : 'no';
         if (oddsList.length > 0) {
           const matching = oddsList.filter((o: any) => {
-            const t = String(o?.otype || o?.oname || o?.type || '').toLowerCase();
-            return t.includes(side);
+            const t = String(o?.otype || o?.oname || o?.type || o?.side || '').toLowerCase();
+            return t.includes(side) || t.includes(altWord);
           });
           const best =
             matching.find((o: any) => {
               const on = String(o?.oname || '').toLowerCase();
-              return (on.endsWith('1') || Number(o?.tno) === 0 || Number(o?.tno) === 1) && Number(o?.odds ?? o?.price ?? 0) > 0;
+              return (
+                (on.endsWith('1') || Number(o?.tno) === 0 || Number(o?.tno) === 1) &&
+                toNum(o?.odds ?? o?.price ?? o?.run) > 0
+              );
             }) ||
-            matching.find((o: any) => Number(o?.odds ?? o?.price ?? 0) > 0) ||
+            matching.find((o: any) => toNum(o?.odds ?? o?.price ?? o?.run) > 0) ||
             matching[0];
           if (best) {
-            const run = Number(best?.odds ?? best?.price ?? best?.run ?? 0);
-            const rate = Number(best?.size ?? best?.rate ?? best?.sz ?? 100);
+            const run = toNum(best?.odds ?? best?.price ?? best?.run);
+            const rate = toNum(best?.size ?? best?.rate ?? best?.sz ?? 100);
             return {
-              run: Number.isFinite(run) && run > 0 ? run : 0,
-              rate: Number.isFinite(rate) && rate > 0 ? rate : 100,
+              run: run > 0 ? run : 0,
+              rate: rate > 0 ? rate : 100,
             };
           }
         }
         const exArr = side === 'back' ? s?.ex?.availableToBack : s?.ex?.availableToLay;
         if (Array.isArray(exArr) && exArr.length > 0) {
           const e = exArr[0];
-          const run = Number(e?.price ?? e?.odds ?? 0);
-          const rate = Number(e?.size ?? 100);
-          if (Number.isFinite(run) && run > 0) {
-            return { run, rate: Number.isFinite(rate) && rate > 0 ? rate : 100 };
+          const run = toNum(e?.price ?? e?.odds ?? e?.run);
+          const rate = toNum(e?.size ?? e?.rate ?? 100);
+          if (run > 0) {
+            return { run, rate: rate > 0 ? rate : 100 };
           }
         }
         const dirArr = side === 'back' ? s?.back : s?.lay;
         if (Array.isArray(dirArr) && dirArr.length > 0) {
           const e = dirArr[0];
-          const run = Number(e?.price ?? e?.odds ?? 0);
-          const rate = Number(e?.size ?? 100);
-          if (Number.isFinite(run) && run > 0) {
-            return { run, rate: Number.isFinite(rate) && rate > 0 ? rate : 100 };
+          const run = toNum(e?.price ?? e?.odds ?? e?.run);
+          const rate = toNum(e?.size ?? e?.rate ?? 100);
+          if (run > 0) {
+            return { run, rate: rate > 0 ? rate : 100 };
           }
         }
         const rawRun =
           side === 'back'
-            ? s?.yesRun ?? s?.BackPrice1 ?? s?.backPrice1 ?? s?.b1 ?? s?.back1 ?? s?.yes ?? s?.b
-            : s?.noRun ?? s?.LayPrice1 ?? s?.layPrice1 ?? s?.l1 ?? s?.lay1 ?? s?.no ?? s?.l;
+            ? s?.yesRun ??
+              s?.YesRun ??
+              s?.BackPrice1 ??
+              s?.backPrice1 ??
+              s?.b1 ??
+              s?.B1 ??
+              s?.back1 ??
+              s?.yes ??
+              s?.Yes ??
+              s?.b
+            : s?.noRun ??
+              s?.NoRun ??
+              s?.LayPrice1 ??
+              s?.layPrice1 ??
+              s?.l1 ??
+              s?.L1 ??
+              s?.lay1 ??
+              s?.no ??
+              s?.No ??
+              s?.l;
         const rawRate =
           side === 'back'
-            ? s?.yesPrice ?? s?.BackSize1 ?? s?.backSize1 ?? s?.bs1 ?? s?.backSize ?? s?.bs ?? 100
-            : s?.noPrice ?? s?.LaySize1 ?? s?.laySize1 ?? s?.ls1 ?? s?.laySize ?? s?.ls ?? 100;
-        const run = Number(rawRun ?? 0);
-        const rate = Number(rawRate ?? 100);
+            ? s?.yesPrice ??
+              s?.YesPrice ??
+              s?.yesRate ??
+              s?.BackSize1 ??
+              s?.backSize1 ??
+              s?.bs1 ??
+              s?.BS1 ??
+              s?.backSize ??
+              s?.bs ??
+              100
+            : s?.noPrice ??
+              s?.NoPrice ??
+              s?.noRate ??
+              s?.LaySize1 ??
+              s?.laySize1 ??
+              s?.ls1 ??
+              s?.LS1 ??
+              s?.laySize ??
+              s?.ls ??
+              100;
+        const run = toNum(rawRun);
+        const rate = toNum(rawRate);
         return {
-          run: Number.isFinite(run) && run > 0 ? run : 0,
-          rate: Number.isFinite(rate) && rate > 0 ? rate : 100,
+          run: run > 0 ? run : 0,
+          rate: rate > 0 ? rate : 100,
         };
       };
 
@@ -10104,13 +10233,18 @@ async function startServer(): Promise<void> {
 
     // Collect market containers from all known Diamond / VazirExch response shapes
     const rawMarkets: any[] = [
+      ...(Array.isArray(payload) ? payload : []),
       ...toArray(root?.t1),
       ...toArray(root?.markets),
       ...toArray(root?.market),
+      ...toArray(root?.data),
       ...(top !== root ? toArray(top?.t1) : []),
+      ...(Array.isArray(payload?.data?.data) ? payload.data.data : []),
       ...(Array.isArray(payload?.data) ? payload.data : []),
       ...(Array.isArray(payload?.t1) ? payload.t1 : []),
       ...(Array.isArray(payload?.markets) ? payload.markets : []),
+      ...(Array.isArray(payload?.result) ? payload.result : []),
+      ...(Array.isArray(payload?.response) ? payload.response : []),
     ];
 
     const mo =
@@ -10304,12 +10438,13 @@ async function startServer(): Promise<void> {
         continue;
       }
       const secs = getSections(m);
+      const mStatus = m?.gstatus ?? m?.status ?? m?.marketStatus ?? m?.GameStatus;
       if (secs.length > 0) {
         for (const s of secs) {
-          pushFancy(parseFancyItem(s, label || 'FANCY', fancyLines.length));
+          pushFancy(parseFancyItem(s, label || 'FANCY', fancyLines.length, mStatus));
         }
-      } else if (m?.nat || m?.RunnerName || m?.name || m?.title) {
-        pushFancy(parseFancyItem(m, label || 'FANCY', fancyLines.length));
+      } else if (m?.nat || m?.nation || m?.RunnerName || m?.fancyName || m?.name || m?.title) {
+        pushFancy(parseFancyItem(m, label || 'FANCY', fancyLines.length, mStatus));
       }
     }
 
@@ -10317,15 +10452,15 @@ async function startServer(): Promise<void> {
     const sources = top !== root ? [root, top, payload] : [root, payload];
     const bucketDefs: Array<{ keys: string[]; category: string }> = [
       { keys: ['t3'], category: 'FANCY' },
-      { keys: ['t4'], category: 'EXTRA' },
-      { keys: ['fancy'], category: 'FANCY' },
+      { keys: ['t4', 't5', 't6'], category: 'EXTRA' },
+      { keys: ['fancy', 'fancyData', 'fancy_data', 'fancyList', 'fancyMarket', 'fancyMarkets', 'allFancy', 'all_fancy'], category: 'FANCY' },
       { keys: ['fancy1'], category: 'FANCY1' },
       { keys: ['fancy2'], category: 'FANCY2' },
-      { keys: ['normal'], category: 'NORMAL' },
-      { keys: ['session', 'sessions'], category: 'SESSION' },
+      { keys: ['normal', 'normalMarket'], category: 'NORMAL' },
+      { keys: ['session', 'sessions', 'sessionData', 'session_data', 'sessionList'], category: 'SESSION' },
       { keys: ['wp', 'wpMarket', 'wpmarket'], category: 'W/P MARKET' },
       { keys: ['meter'], category: 'METER' },
-      { keys: ['khado', 'khadda'], category: 'KHADO' },
+      { keys: ['khado', 'khadda', 'khada'], category: 'KHADO' },
       { keys: ['oddeven', 'oddEven'], category: 'ODD EVEN' },
       { keys: ['xtra', 'extra', 'xtraMarket'], category: 'XTRA MARKET' },
       { keys: ['overbyover', 'overByOver'], category: 'OVER BY OVER' },
@@ -10333,6 +10468,7 @@ async function startServer(): Promise<void> {
       { keys: ['player', 'players'], category: 'PLAYER' },
       { keys: ['innings', 'inning'], category: 'INNINGS' },
       { keys: ['special', 'premium'], category: 'PREMIUM' },
+      { keys: ['g1', 'g2', 'g3'], category: 'FANCY' },
     ];
     for (const src of sources) {
       if (!src || typeof src !== 'object') continue;
@@ -10342,13 +10478,14 @@ async function startServer(): Promise<void> {
           for (const entry of items) {
             if (!entry || typeof entry !== 'object') continue;
             const entryLabel = String(entry?.mname || entry?.gtype || def.category).trim();
+            const entryStatus = entry?.gstatus ?? entry?.status ?? entry?.marketStatus ?? entry?.GameStatus;
             const secs = getSections(entry);
             if (secs.length > 0) {
               for (const s of secs) {
-                pushFancy(parseFancyItem(s, entryLabel, fancyLines.length));
+                pushFancy(parseFancyItem(s, entryLabel, fancyLines.length, entryStatus));
               }
             } else {
-              pushFancy(parseFancyItem(entry, entryLabel, fancyLines.length));
+              pushFancy(parseFancyItem(entry, entryLabel, fancyLines.length, entryStatus));
             }
           }
         }
@@ -10371,13 +10508,88 @@ async function startServer(): Promise<void> {
       }
       if (!isFancyLabel(entryLabel)) continue;
       const secs = getSections(entry);
+      const entryStatus = entry?.gstatus ?? entry?.status ?? entry?.marketStatus ?? entry?.GameStatus;
       if (secs.length > 0) {
         for (const s of secs) {
-          pushFancy(parseFancyItem(s, entryLabel, fancyLines.length));
+          pushFancy(parseFancyItem(s, entryLabel, fancyLines.length, entryStatus));
         }
       } else {
-        pushFancy(parseFancyItem(entry, entryLabel, fancyLines.length));
+        pushFancy(parseFancyItem(entry, entryLabel, fancyLines.length, entryStatus));
       }
+    }
+
+    // 4. Bounded recursive safety scan (captures any nested fancy/session arrays regardless of wrapper key name)
+    if (fancyLines.length === 0) {
+      const excludedMarkets = new Set<any>([mo, bmMarket, miniBmMarket, tossMarket].filter(Boolean));
+      const isExcludedLabel = (raw: string) => {
+        const u = raw.toUpperCase();
+        return (
+          u.includes('BOOKMAKER') ||
+          u.includes('MATCH_ODDS') ||
+          u === 'MATCH ODDS' ||
+          u === 'ODDS' ||
+          u === 'BM' ||
+          u === 'BM2' ||
+          u.includes('MINIBM') ||
+          u.includes('MINI BM') ||
+          u.includes('TOSS')
+        );
+      };
+      const looksLikeFancyRow = (obj: any): boolean => {
+        if (!obj || typeof obj !== 'object') return false;
+        const hasTitle = Boolean(
+          obj.nat || obj.nation || obj.fancyName || obj.fancy_name || obj.RunnerName || obj.runnerName || obj.question || obj.title
+        );
+        if (!hasTitle) return false;
+        const hasOdds =
+          Array.isArray(obj.odds) ||
+          Array.isArray(obj.oddDatas) ||
+          obj.b1 !== undefined ||
+          obj.l1 !== undefined ||
+          obj.yesRun !== undefined ||
+          obj.noRun !== undefined ||
+          obj.BackPrice1 !== undefined ||
+          obj.LayPrice1 !== undefined ||
+          obj.back1 !== undefined ||
+          obj.lay1 !== undefined;
+        return hasOdds;
+      };
+      const visited = new Set<any>();
+      const walk = (node: any, depth: number, inheritedCat: string) => {
+        if (!node || depth > 4 || fancyLines.length >= 400 || typeof node !== 'object') return;
+        if (visited.has(node) || excludedMarkets.has(node)) return;
+        visited.add(node);
+        if (Array.isArray(node)) {
+          for (const item of node) {
+            walk(item, depth + 1, inheritedCat);
+          }
+          return;
+        }
+        const label = String(node?.mname || node?.gtype || node?.marketName || '').trim();
+        if (label && isExcludedLabel(label)) return;
+        const nextCat = label || inheritedCat;
+        const secs = getSections(node);
+        if (secs.length > 0 && !excludedMarkets.has(node) && !isExcludedLabel(nextCat)) {
+          const nStatus = node?.gstatus ?? node?.status ?? node?.marketStatus;
+          for (const s of secs) {
+            if (looksLikeFancyRow(s)) {
+              pushFancy(parseFancyItem(s, nextCat || 'FANCY', fancyLines.length, nStatus));
+            }
+          }
+          return;
+        }
+        if (looksLikeFancyRow(node) && !isExcludedLabel(nextCat)) {
+          pushFancy(parseFancyItem(node, nextCat || 'FANCY', fancyLines.length));
+          return;
+        }
+        for (const [k, v] of Object.entries(node)) {
+          if (k === 'odds' || k === 'oddDatas' || k === 'ex' || k === 'back' || k === 'lay' || k === 'score' || k === 'scoreboard') continue;
+          if (v && typeof v === 'object') {
+            walk(v, depth + 1, isFancyLabel(k) ? k.toUpperCase() : nextCat);
+          }
+        }
+      };
+      walk(payload, 0, 'FANCY');
     }
 
     return {
@@ -10813,13 +11025,18 @@ async function startServer(): Promise<void> {
       return;
     }
     const cacheKey = `${etId}:${gmid}`;
+    const attachParsed = (raw: any, parsedObj: any) =>
+      raw && typeof raw === 'object' && !Array.isArray(raw)
+        ? { ...(raw as Record<string, unknown>), _parsed: parsedObj }
+        : { data: raw, _parsed: parsedObj };
+
     const cached = diamondGameDataCache.get(cacheKey);
     if (cached && Date.now() - cached.fetchedAt < 250) {
-      const payload = cached.data;
-      if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
-        res.json({ ...(payload as Record<string, unknown>), _parsed: parseDiamondGameDataMarkets(payload) });
+      const cPayload = cached.data;
+      if (cPayload && typeof cPayload === 'object' && !Array.isArray(cPayload) && (cPayload as any)._parsed) {
+        res.json(cPayload);
       } else {
-        res.json(payload);
+        res.json(attachParsed(cPayload, parseDiamondGameDataMarkets(cPayload)));
       }
       return;
     }
@@ -10835,44 +11052,85 @@ async function startServer(): Promise<void> {
       res.status(result.status).json({ error: result.error || 'Match odds & fancy unavailable.' });
       return;
     }
-    diamondGameDataCache.set(cacheKey, { data: result.data, fetchedAt: Date.now() });
-    if (result.data && typeof result.data === 'object' && !Array.isArray(result.data)) {
-      let parsed = parseDiamondGameDataMarkets(result.data);
-      // If primary gamedataPrivate has no fancy lines, also check /vazirexch/gamedata once every 5s
-      if (!parsed.fancyLines || parsed.fancyLines.length === 0) {
-        const vKey = `vx:${gmid}`;
-        const vCached = diamondGameDataCache.get(vKey);
-        let vxData: any = vCached && Date.now() - vCached.fetchedAt < 5000 ? vCached.data : null;
-        if (!vxData) {
-          const vxRes = await diamondFetchJson('/vazirexch/gamedata', { gmid });
-          if (vxRes.ok && vxRes.data) {
-            vxData = vxRes.data;
-            diamondGameDataCache.set(vKey, { data: vxRes.data, fetchedAt: Date.now() });
-          }
-        }
-        if (vxData) {
-          const vxParsed = parseDiamondGameDataMarkets(vxData);
-          if (vxParsed.fancyLines && vxParsed.fancyLines.length > 0) {
-            parsed = {
-              ...parsed,
-              fancyLines: vxParsed.fancyLines,
-              hasFancy: true,
-              ...(!parsed.bmRunners && vxParsed.bmRunners ? { bmRunners: vxParsed.bmRunners, hasBM: true } : {}),
-              ...(!parsed.miniBmRunners && vxParsed.miniBmRunners
-                ? { miniBmRunners: vxParsed.miniBmRunners, miniBmTitle: vxParsed.miniBmTitle }
-                : {}),
-              ...(!parsed.tossRunners && vxParsed.tossRunners ? { tossRunners: vxParsed.tossRunners } : {}),
-            };
-          }
+    let parsed = parseDiamondGameDataMarkets(result.data);
+    // If primary gamedataPrivate has no fancy lines, also check /vazirexch/gamedata once every 5s
+    if (!parsed.fancyLines || parsed.fancyLines.length === 0) {
+      const vKey = `vx:${gmid}`;
+      const vCached = diamondGameDataCache.get(vKey);
+      let vxData: any = vCached && Date.now() - vCached.fetchedAt < 5000 ? vCached.data : null;
+      if (!vxData) {
+        const vxRes = await diamondFetchJson('/vazirexch/gamedata', { gmid });
+        if (vxRes.ok && vxRes.data) {
+          vxData = vxRes.data;
+          diamondGameDataCache.set(vKey, { data: vxRes.data, fetchedAt: Date.now() });
         }
       }
-      res.json({
-        ...(result.data as Record<string, unknown>),
-        _parsed: parsed,
-      });
-    } else {
-      res.json(result.data);
+      if (vxData) {
+        const vxParsed = parseDiamondGameDataMarkets(vxData);
+        if (vxParsed.fancyLines && vxParsed.fancyLines.length > 0) {
+          parsed = {
+            ...parsed,
+            fancyLines: vxParsed.fancyLines,
+            hasFancy: true,
+            ...(!parsed.bmRunners && vxParsed.bmRunners ? { bmRunners: vxParsed.bmRunners, hasBM: true } : {}),
+            ...(!parsed.miniBmRunners && vxParsed.miniBmRunners
+              ? { miniBmRunners: vxParsed.miniBmRunners, miniBmTitle: vxParsed.miniBmTitle }
+              : {}),
+            ...(!parsed.tossRunners && vxParsed.tossRunners ? { tossRunners: vxParsed.tossRunners } : {}),
+          };
+        }
+      }
     }
+    const responseBody = attachParsed(result.data, parsed);
+    diamondGameDataCache.set(cacheKey, { data: responseBody, fetchedAt: Date.now() });
+    res.json(responseBody);
+  });
+
+  // Safe SDM-only diagnostic route (never returns API key) to inspect live Diamond gamedata shape & parsed fancy counts
+  app.get('/api/admin/diamond/debug-gamedata/:etId/:gmid', requireAuth, requireAdminRole, async (req: AuthedRequest, res) => {
+    if (req.auth?.role !== 'SDM') {
+      res.status(403).json({ error: 'SDM only.' });
+      return;
+    }
+    const etId = isValidDiamondId(req.params.etId, 12);
+    const gmid = isValidDiamondGmid(req.params.gmid, 48);
+    if (!etId || !/^\d+$/.test(etId) || !gmid) {
+      res.status(400).json({ error: 'Invalid etId or gmid.' });
+      return;
+    }
+    const primary = await diamondFetchJson('/api/v/gamedataPrivate', { etId, gmid });
+    const vx = await diamondFetchJson('/vazirexch/gamedata', { gmid });
+    const summarize = (d: any) => {
+      if (!d) return null;
+      const root = (d?.data?.data && typeof d.data.data === 'object' ? d.data.data : null) || (d?.data && typeof d.data === 'object' ? d.data : null) || d;
+      const parsed = parseDiamondGameDataMarkets(d);
+      const t1 = Array.isArray(root?.t1) ? root.t1 : Array.isArray(d?.data) ? d.data : [];
+      return {
+        isArray: Array.isArray(d),
+        topKeys: typeof d === 'object' ? Object.keys(d).slice(0, 25) : [],
+        rootKeys: root && typeof root === 'object' && !Array.isArray(root) ? Object.keys(root).slice(0, 35) : [],
+        marketNames: t1.slice(0, 20).map((m: any) => String(m?.mname || m?.gtype || m?.name || '?')),
+        parsedCounts: {
+          runners: parsed.runners?.length || 0,
+          bmRunners: parsed.bmRunners?.length || 0,
+          miniBmRunners: parsed.miniBmRunners?.length || 0,
+          tossRunners: parsed.tossRunners?.length || 0,
+          fancyLines: parsed.fancyLines?.length || 0,
+        },
+        sampleFancy: (parsed.fancyLines || []).slice(0, 5),
+      };
+    };
+    res.json({
+      etId,
+      gmid,
+      primaryOk: primary.ok,
+      primaryStatus: primary.status,
+      primaryError: primary.error || null,
+      primary: primary.ok ? summarize(primary.data) : null,
+      vazirexchOk: vx.ok,
+      vazirexchStatus: vx.status,
+      vazirexch: vx.ok ? summarize(vx.data) : null,
+    });
   });
 
   app.get('/api/diamond/sports/result/:sid/:gmid', async (req, res) => {

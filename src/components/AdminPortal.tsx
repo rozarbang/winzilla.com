@@ -2364,7 +2364,11 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       const clientAccounts = subtreeAccounts.filter((a) => a.role === 'CLIENT');
       const activeUsers = clientAccounts.filter((a) => !a.userLocked).length;
       const openBranchBets = bets.filter((b) => subtreeIds.has(b.userId) && b.status === 'MATCHED');
-      const liveBetExposure = openBranchBets.reduce((sum, b) => sum + b.liability, 0);
+      const liveBetExposure = openBranchBets.reduce(
+        (sum, b) =>
+          sum + (b.cashoutLocked && typeof b.cashoutHeldExposure === 'number' ? b.cashoutHeldExposure : b.liability),
+        0
+      );
       const clientAccountExposure = clientAccounts.reduce((sum, u) => sum + u.exposure, 0);
       const totalExposure = Math.max(liveBetExposure, clientAccountExposure);
       const unsettledAccounts = subtreeAccounts.filter(
@@ -8047,7 +8051,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                         <td className="px-3 py-2.5 font-semibold">
                           {b.status === 'MATCHED' && b.cashoutLocked ? (
                             <span className="inline-block px-2 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-bold">
-                              CASHOUT LOCKED ({Number(b.cashoutPnl ?? 0) >= 0 ? `+${Number(b.cashoutPnl ?? 0)}` : Number(b.cashoutPnl ?? 0)})
+                              CASHOUT LOCKED ({Number(b.cashoutPnl ?? 0) >= 0 ? `+${Number(b.cashoutPnl ?? 0)}` : Number(b.cashoutPnl ?? 0)}
+                              {typeof b.cashoutHeldExposure === 'number' ? ` · Exp ${b.cashoutHeldExposure}` : ''})
                             </span>
                           ) : (
                             b.status

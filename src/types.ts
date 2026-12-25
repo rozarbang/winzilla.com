@@ -192,6 +192,9 @@ export interface BetRecord {
   cashoutLocked?: boolean;
   cashoutPnl?: number;
   cashoutPayout?: number;
+  cashoutHeldExposure?: number;
+  cashoutReleasedNow?: number;
+  cashoutPendingCredit?: number;
   cashoutAt?: string;
   cashoutCredited?: boolean;
   cashoutCreditedAt?: string;
