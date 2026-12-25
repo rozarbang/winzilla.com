@@ -1662,8 +1662,8 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
 
     void fetchLiveOdds();
     void fetchLiveScore();
-    const oddsTimer = setInterval(() => void fetchLiveOdds(), 1000);
-    const scoreTimer = setInterval(() => void fetchLiveScore(), 3000);
+    const oddsTimer = setInterval(() => void fetchLiveOdds(), 500);
+    const scoreTimer = setInterval(() => void fetchLiveScore(), 1500);
     return () => {
       cancelled = true;
       clearInterval(oddsTimer);
@@ -3767,7 +3767,10 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                               try {
                                 const res = await fetch(`/api/diamond/sports/tv/${encodeURIComponent(gmid)}`);
                                 const json = await res.json().catch(() => null);
-                                const safeUrl = sanitizeExternalHref(json?.iframeUrl || json?.tvUrl, false);
+                                const safeUrl = sanitizeExternalHref(
+                                  json?.playerUrl || json?.iframeUrl || json?.tvUrl,
+                                  true
+                                );
                                 if (res.ok && safeUrl) {
                                   setMatchTvUrl(safeUrl);
                                 } else {

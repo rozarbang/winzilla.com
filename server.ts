@@ -9463,6 +9463,10 @@ async function startServer(): Promise<void> {
   const diamondLatestCache: { data: unknown; fetchedAt: number } = { data: null, fetchedAt: 0 };
   const diamondHighlightsCache = new Map<string, { data: unknown; fetchedAt: number }>();
   const diamondGameDataCache = new Map<string, { data: unknown; fetchedAt: number }>();
+  const diamondGameDataInFlight = new Map<
+    string,
+    Promise<{ ok: boolean; status: number; data: any; error?: string }>
+  >();
   const diamondResultCache = new Map<string, { data: unknown; fetchedAt: number }>();
 
   const DIAMOND_ETID_TO_SPORT: Record<string, SportKey> = {
@@ -10383,7 +10387,7 @@ async function startServer(): Promise<void> {
           const hasValidOdds = m.runners.some((r) => r.backPrice > 1 || r.layPrice > 1);
           const cached = diamondGameDataCache.get(`${etId}:${gmid}`);
           let gdPayload: any =
-            cached && Date.now() - cached.fetchedAt < 4000 ? cached.data : null;
+            cached && Date.now() - cached.fetchedAt < 2000 ? cached.data : null;
           if (!gdPayload) {
             const gdRes = await diamondFetchJson('/api/v/gamedataPrivate', { etId, gmid });
             if (gdRes.ok && gdRes.data) {
@@ -10705,7 +10709,7 @@ async function startServer(): Promise<void> {
     }
     const cacheKey = `${etId}:${gmid}`;
     const cached = diamondGameDataCache.get(cacheKey);
-    if (cached && Date.now() - cached.fetchedAt < 700) {
+    if (cached && Date.now() - cached.fetchedAt < 250) {
       const payload = cached.data;
       if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
         res.json({ ...(payload as Record<string, unknown>), _parsed: parseDiamondGameDataMarkets(payload) });
@@ -10714,7 +10718,14 @@ async function startServer(): Promise<void> {
       }
       return;
     }
-    const result = await diamondFetchJson('/api/v/gamedataPrivate', { etId, gmid });
+    let pending = diamondGameDataInFlight.get(cacheKey);
+    if (!pending) {
+      pending = diamondFetchJson('/api/v/gamedataPrivate', { etId, gmid }).finally(() => {
+        diamondGameDataInFlight.delete(cacheKey);
+      });
+      diamondGameDataInFlight.set(cacheKey, pending);
+    }
+    const result = await pending;
     if (!result.ok) {
       res.status(result.status).json({ error: result.error || 'Match odds & fancy unavailable.' });
       return;
@@ -10779,24 +10790,176 @@ async function startServer(): Promise<void> {
       return;
     }
     const cached = diamondTvCache.get(gmid);
-    if (cached && Date.now() - cached.fetchedAt < 30000) {
+    if (cached && Date.now() - cached.fetchedAt < 15000) {
       res.json(cached.data);
       return;
     }
     const cfg = getDiamondConfig();
-    const result = await diamondFetchJson('/api/v/tv', { gmid });
-    if (!result.ok) {
-      res.status(result.status).json({ error: result.error || 'Virtual TV unavailable.' });
+    if (!cfg.configured) {
+      res.status(503).json({ error: 'DIAMOND_API_KEY is not configured on server.' });
       return;
     }
-    const tvPayload = {
-      gmid,
-      tvUrl: stripDiamondKeyFromUrl(result.data?.tv_url || result.data?.data?.tv_url, cfg.apiKey) || null,
-      iframeUrl:
-        stripDiamondKeyFromUrl(result.data?.iframe_url || result.data?.data?.iframe_url, cfg.apiKey) || null,
+    const result = await diamondFetchJson('/api/v/tv', { gmid });
+    const rawData = result.data?.data && typeof result.data.data === 'object' ? result.data.data : result.data;
+    const rawIframeUrl = String(rawData?.iframe_url || rawData?.iframeUrl || '').trim();
+    const rawTvUrl = String(rawData?.tv_url || rawData?.tvUrl || rawData?.url || '').trim();
+    const rawIframeHtml = String(rawData?.iframe_html || rawData?.iframeHtml || '').trim();
+    const proxyUrl = `/api/diamond/sports/tv-player/${encodeURIComponent(gmid)}`;
+
+    // Always route authenticated/provider TV through our server-side player proxy so the API key stays hidden
+    if (result.ok && (rawIframeUrl || rawTvUrl || rawIframeHtml)) {
+      const safeCleanTv = stripDiamondKeyFromUrl(rawTvUrl, cfg.apiKey) || null;
+      const tvPayload = {
+        gmid,
+        available: true,
+        playerUrl: proxyUrl,
+        iframeUrl: proxyUrl,
+        tvUrl: safeCleanTv || proxyUrl,
+      };
+      diamondTvCache.set(gmid, { data: tvPayload, fetchedAt: Date.now() });
+      res.json(tvPayload);
+      return;
+    }
+
+    // Fallback check: try Diamond direct virtual mediaplayer endpoint server-side
+    try {
+      const mpUrl = new URL(`${cfg.baseUrl}/mediaplayer/virtual/${encodeURIComponent(gmid)}`);
+      mpUrl.searchParams.set('key', cfg.apiKey);
+      const mpRes = await fetch(mpUrl.toString(), {
+        headers: { 'x-client-license-key': cfg.apiKey },
+      });
+      if (mpRes.ok) {
+        const tvPayload = {
+          gmid,
+          available: true,
+          playerUrl: proxyUrl,
+          iframeUrl: proxyUrl,
+          tvUrl: proxyUrl,
+        };
+        diamondTvCache.set(gmid, { data: tvPayload, fetchedAt: Date.now() });
+        res.json(tvPayload);
+        return;
+      }
+    } catch {
+      // Ignore fallback probe errors and return upstream error message below
+    }
+
+    res.status(result.ok ? 404 : result.status).json({
+      error: result.error || 'Live / Virtual TV stream is not active for this match right now.',
+    });
+  });
+
+  app.get('/api/diamond/sports/tv-player/:gmid', async (req, res) => {
+    const gmid = isValidDiamondGmid(req.params.gmid, 48);
+    if (!gmid) {
+      res.status(400).send('Invalid match ID.');
+      return;
+    }
+    const cfg = getDiamondConfig();
+    if (!cfg.configured) {
+      res.status(503).send('Live TV service is not configured on server.');
+      return;
+    }
+
+    const renderWrapperHtml = (embedUrl: string) => {
+      const escaped = embedUrl.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+      return `<!doctype html><html><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><style>html,body{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hidden}iframe{width:100%;height:100%;border:0}</style></head><body><iframe src="${escaped}" allow="autoplay; encrypted-media; fullscreen" allowfullscreen referrerpolicy="no-referrer"></iframe></body></html>`;
     };
-    diamondTvCache.set(gmid, { data: tvPayload, fetchedAt: Date.now() });
-    res.json(tvPayload);
+
+    const isSafeHttpUrl = (raw: string): URL | null => {
+      try {
+        const u = new URL(raw);
+        return u.protocol === 'https:' || u.protocol === 'http:' ? u : null;
+      } catch {
+        return null;
+      }
+    };
+
+    const sendProxiedHtml = (html: string, origin: string) => {
+      const hasBase = /<base\s/i.test(html);
+      const output = hasBase
+        ? html
+        : html.replace(/<head([^>]*)>/i, `<head$1><base href="${origin}/">`);
+      res.removeHeader('X-Frame-Options');
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(output);
+    };
+
+    try {
+      const tvInfo = await diamondFetchJson('/api/v/tv', { gmid });
+      const rawData = tvInfo.data?.data && typeof tvInfo.data.data === 'object' ? tvInfo.data.data : tvInfo.data;
+      const rawIframeUrl = String(rawData?.iframe_url || rawData?.iframeUrl || '').trim();
+      const rawTvUrl = String(rawData?.tv_url || rawData?.tvUrl || rawData?.url || '').trim();
+      const candidateUrls = [
+        rawIframeUrl,
+        rawTvUrl,
+        `${cfg.baseUrl}/mediaplayer/virtual/${encodeURIComponent(gmid)}?key=${encodeURIComponent(cfg.apiKey)}`,
+        `${cfg.baseUrl}/api/v/tv?gmid=${encodeURIComponent(gmid)}&mode=html&key=${encodeURIComponent(cfg.apiKey)}`,
+      ].filter(Boolean);
+
+      const diamondHost = new URL(cfg.baseUrl).hostname.toLowerCase();
+
+      for (const rawTarget of candidateUrls) {
+        const target = isSafeHttpUrl(rawTarget);
+        if (!target) continue;
+        const isDiamondTarget = target.hostname.toLowerCase() === diamondHost;
+        if (isDiamondTarget) {
+          if (!target.searchParams.get('key')) {
+            target.searchParams.set('key', cfg.apiKey);
+          }
+          const resp = await fetch(target.toString(), {
+            headers: {
+              'x-client-license-key': cfg.apiKey,
+              Accept: 'text/html,application/xhtml+xml,*/*;q=0.8',
+            },
+          });
+          if (!resp.ok) continue;
+          const ct = String(resp.headers.get('content-type') || '').toLowerCase();
+          if (ct.includes('html')) {
+            const html = await resp.text();
+            if (html && html.trim().length > 20) {
+              sendProxiedHtml(html, target.origin);
+              return;
+            }
+          }
+        } else {
+          // External stream / embed URL (no Diamond license key attached)
+          res.removeHeader('X-Frame-Options');
+          res.setHeader('Content-Type', 'text/html; charset=utf-8');
+          res.setHeader('Cache-Control', 'no-store');
+          res.send(renderWrapperHtml(target.toString()));
+          return;
+        }
+      }
+
+      const fallbackHtml = String(rawData?.iframe_html || rawData?.iframeHtml || '').trim();
+      if (fallbackHtml && /<iframe/i.test(fallbackHtml)) {
+        const matchSrc = fallbackHtml.match(/src=["']([^"']+)["']/i);
+        const safeSrc = matchSrc ? isSafeHttpUrl(matchSrc[1]) : null;
+        if (safeSrc) {
+          res.removeHeader('X-Frame-Options');
+          res.setHeader('Content-Type', 'text/html; charset=utf-8');
+          res.setHeader('Cache-Control', 'no-store');
+          res.send(renderWrapperHtml(safeSrc.toString()));
+          return;
+        }
+      }
+
+      res
+        .status(404)
+        .setHeader('Content-Type', 'text/html; charset=utf-8')
+        .send(
+          `<!doctype html><html><body style="margin:0;background:#000;color:#fde68a;font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;text-align:center;padding:16px;font-size:13px;">Live / Virtual TV stream is currently unavailable for this match.</body></html>`
+        );
+    } catch {
+      res
+        .status(502)
+        .setHeader('Content-Type', 'text/html; charset=utf-8')
+        .send(
+          `<!doctype html><html><body style="margin:0;background:#000;color:#fca5a5;font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;text-align:center;padding:16px;font-size:13px;">Unable to connect to TV stream right now.</body></html>`
+        );
+    }
   });
 
   app.get('/api/diamond/casino/games', async (req, res) => {
