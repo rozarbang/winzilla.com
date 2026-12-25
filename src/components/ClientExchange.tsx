@@ -6147,21 +6147,6 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                       <span>For Withdraw Password Related Issues Click Here</span>
                       <MessageCircle className="w-4 h-4 text-white" />
                     </a>
-                    {clientAccount.hasWithdrawPassword && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setWdrPwError('');
-                          setWdrOldPw('');
-                          setWdrNewPw('');
-                          setWdrConfirmPw('');
-                          setChangeWdrPwOpen(true);
-                        }}
-                        className="w-full py-2 px-3 rounded-lg bg-[#1d190d] hover:bg-[#2b2513] border border-[#f5cc2e]/40 text-[#f5cc2e] font-bold text-[11px] transition-colors"
-                      >
-                        Update Withdraw Password (Old → New)
-                      </button>
-                    )}
                   </div>
                 );
               })()}
