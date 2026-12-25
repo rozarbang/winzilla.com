@@ -7585,8 +7585,10 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
           />
 
           {/* One-Time / Manual Withdraw Password Update Modal (Old -> New) */}
-          {(changeWdrPwOpen || Boolean(clientAccount.mustChangeWithdrawPassword)) && (
-            <div className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-black/80">
+          {(changeWdrPwOpen ||
+            (Boolean(clientAccount.mustChangeWithdrawPassword) &&
+              Boolean(clientAccount.hasWithdrawPassword))) && (
+            <div className="fixed inset-0 z-[120] flex items-center justify-center p-4 bg-black/85">
               <div className="w-full max-w-sm rounded-2xl bg-[#18150c] border border-[#f5cc2e]/45 shadow-2xl overflow-hidden">
                 <div className="px-4 py-3 bg-[#241f0c] border-b border-[#f5cc2e]/25 flex items-center justify-between gap-2">
                   <div className="min-w-0">
@@ -7595,7 +7597,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                     </h3>
                     <p className="text-[11px] text-[#e5dec2] mt-0.5">
                       {clientAccount.mustChangeWithdrawPassword
-                        ? 'Your Withdraw Password was reset. Set a new password once to continue.'
+                        ? 'Your Withdraw Password was reset via Support/WhatsApp. Enter the reset (old) password and set a new password once — this popup will close automatically.'
                         : 'Enter your old and new Withdraw Password.'}
                     </p>
                   </div>

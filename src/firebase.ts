@@ -314,6 +314,8 @@ function buildSubcollectionItems(
         phone: acc.phone ? clipStr(acc.phone, 32) : undefined,
         otpChannel: acc.otpChannel === 'WHATSAPP' || acc.otpChannel === 'SMS' ? acc.otpChannel : undefined,
         mustChangePassword: typeof acc.mustChangePassword === 'boolean' ? acc.mustChangePassword : undefined,
+        mustChangeWithdrawPassword:
+          typeof acc.mustChangeWithdrawPassword === 'boolean' ? acc.mustChangeWithdrawPassword : undefined,
         buttonValues: Array.isArray(acc.buttonValues)
           ? acc.buttonValues.slice(0, 10).map((n: unknown) => numVal(n, 100))
           : undefined,

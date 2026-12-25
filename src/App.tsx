@@ -375,7 +375,10 @@ export default function App() {
       authToken={authToken}
       initialAuthModal={initialSignupOpen && !currentAccount ? 'signup' : null}
       onClientAuthSuccess={handleAuthSuccess}
-      onClientAccountPatched={(acc) => setCurrentAccount(acc)}
+      onClientAccountPatched={(acc) => {
+        setCurrentAccount(acc);
+        if (authToken) writeStoredSession(portalRoute, authToken, acc);
+      }}
       onRefreshClientData={async () => {
         if (authToken) await fetchClientMe(authToken);
       }}

@@ -491,7 +491,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
 
   // Client Withdraw Password Reset Modal (SDM / Authorized Multi-Login)
   const [resetWdrPwTarget, setResetWdrPwTarget] = useState<AccountPublic | null>(null);
-  const [resetWdrPwMode, setResetWdrPwMode] = useState<'CLEAR' | 'SET'>('CLEAR');
+  const [resetWdrPwMode, setResetWdrPwMode] = useState<'CLEAR' | 'SET'>('SET');
   const [resetWdrPwNew, setResetWdrPwNew] = useState('');
   const [resetWdrPwShowNew, setResetWdrPwShowNew] = useState(false);
   const [resetWdrPwCallerPw, setResetWdrPwCallerPw] = useState('');
@@ -2884,8 +2884,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       } else {
         setAdminToast(
           resetWdrPwMode === 'SET'
-            ? `Withdraw Password updated for ${resetWdrPwTarget.username}.`
-            : `Withdraw Password cleared for ${resetWdrPwTarget.username}. Client can create a new password on Add Account.`
+            ? `Withdraw Password reset for ${resetWdrPwTarget.username}. Client will see the one-time Old & New Update popup automatically.`
+            : `Withdraw Password cleared for ${resetWdrPwTarget.username}. Client can create a new password inside Withdraw.`
         );
         setResetWdrPwTarget(null);
         setResetWdrPwNew('');
