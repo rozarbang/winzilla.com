@@ -162,6 +162,8 @@ export interface MatchMarket {
   source: 'api' | 'managed';
   runners: OddsRunner[];
   bmRunners?: OddsRunner[];
+  miniBmRunners?: OddsRunner[];
+  miniBmTitle?: string;
   fancyLines?: FancyLine[];
 }
 

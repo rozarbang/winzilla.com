@@ -2555,16 +2555,6 @@ export const DashboardDeskPortal: React.FC<DashboardDeskPortalProps> = ({
                                 >
                                   WITHDRAW
                                 </button>
-                                {!isMultiLoginStaff && (
-                                  <button
-                                    type="button"
-                                    title="Reset Client Password"
-                                    onClick={() => onOpenResetPwTarget(c)}
-                                    className="px-2 py-1 rounded bg-slate-700 hover:bg-slate-800 text-white font-bold text-[10px]"
-                                  >
-                                    P
-                                  </button>
-                                )}
                               </div>
                             </td>
                           </tr>

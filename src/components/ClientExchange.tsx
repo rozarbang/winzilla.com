@@ -473,14 +473,29 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
 
   const betnexSearchedGames = useMemo(() => {
     const q = betnexSearch.trim().toLowerCase();
-    if (!q) return betnexGames;
-    return betnexGames.filter(
-      (g) =>
-        g.name.toLowerCase().includes(q) ||
-        g.type.toLowerCase().includes(q) ||
-        (g.category || '').toLowerCase().includes(q) ||
-        (g.providerName || g.provider).toLowerCase().includes(q)
-    );
+    const filtered = !q
+      ? betnexGames
+      : betnexGames.filter(
+          (g) =>
+            g.name.toLowerCase().includes(q) ||
+            g.type.toLowerCase().includes(q) ||
+            (g.category || '').toLowerCase().includes(q) ||
+            (g.providerName || g.provider).toLowerCase().includes(q)
+        );
+    const seenNames = new Set<string>();
+    const unique: BetnexCatalogGame[] = [];
+    for (const g of filtered) {
+      const canon = (g.name || '')
+        .toLowerCase()
+        .replace(/\bmac\s*88\b/g, '')
+        .replace(/\blive\b/g, '')
+        .replace(/[^a-z0-9]/g, '');
+      const key = canon || `${g.provider}-${g.id}`;
+      if (seenNames.has(key)) continue;
+      seenNames.add(key);
+      unique.push(g);
+    }
+    return unique;
   }, [betnexGames, betnexSearch]);
 
   const betnexActiveCategories = useMemo(() => {
@@ -592,15 +607,24 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
       if (c.includes('live') || c.includes('table') || c.includes('card')) s += 20;
       return s;
     };
-    const seen = new Set<string>();
+    const canonName = (raw: string): string =>
+      raw
+        .toLowerCase()
+        .replace(/\bmac\s*88\b/g, '')
+        .replace(/\blive\b/g, '')
+        .replace(/[^a-z0-9]/g, '');
+
+    // Sort first so the highest-priority version (e.g. MAC88) wins when deduplicating by name
+    const sorted = [...source].sort((a, b) => scoreGame(b) - scoreGame(a));
+    const seenKeys = new Set<string>();
     const deduped: BetnexCatalogGame[] = [];
-    for (const g of source) {
-      const key = `${g.provider}-${g.id}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
+    for (const g of sorted) {
+      const ck = canonName(g.name || '') || `${g.provider}-${g.id}`;
+      if (seenKeys.has(ck)) continue;
+      seenKeys.add(ck);
       deduped.push(g);
     }
-    return deduped.sort((a, b) => scoreGame(b) - scoreGame(a));
+    return deduped;
   }, [betnexGames, featuredHomeGames]);
 
   const isVirtualMatch = (m: MatchMarket): boolean => {
@@ -1139,6 +1163,8 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
     scoreText?: string;
     runners?: OddsRunner[];
     bmRunners?: OddsRunner[];
+    miniBmRunners?: OddsRunner[];
+    miniBmTitle?: string;
     fancyLines?: FancyLine[];
   } | null>(null);
 
@@ -1157,7 +1183,20 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
         const res = await fetch('/api/diamond/casino/games');
         const json = await res.json().catch(() => null);
         if (!cancelled && json && Array.isArray(json.games)) {
-          setDiamondCasinoGames(json.games);
+          const seen = new Set<string>();
+          const unique: DiamondCasinoGameItem[] = [];
+          for (const g of json.games as DiamondCasinoGameItem[]) {
+            const ck = (g.name || '')
+              .toLowerCase()
+              .replace(/\bmac\s*88\b/g, '')
+              .replace(/\blive\b/g, '')
+              .replace(/[^a-z0-9]/g, '');
+            const key = ck || `${g.gType}-${g.gmid}`;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            unique.push(g);
+          }
+          setDiamondCasinoGames(unique);
         }
       } catch {
         // Ignore if Diamond casino isn't configured on this server
@@ -1508,12 +1547,24 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
           }
         }
 
-        if (!cancelled && (runners || bmRunners || fancyLines.length > 0)) {
+        const miniBmRunners: OddsRunner[] | undefined =
+          Array.isArray(serverParsed?.miniBmRunners) && serverParsed.miniBmRunners.length > 0
+            ? serverParsed.miniBmRunners
+            : undefined;
+        const miniBmTitle: string | undefined =
+          typeof serverParsed?.miniBmTitle === 'string' && serverParsed.miniBmTitle.trim()
+            ? serverParsed.miniBmTitle.trim()
+            : undefined;
+
+        if (!cancelled && (runners || bmRunners || miniBmRunners || fancyLines.length > 0)) {
           setDiamondMatchOverlay((prev) => ({
             matchId,
             scoreText: prev?.matchId === matchId ? prev.scoreText : undefined,
             runners: runners || (prev?.matchId === matchId ? prev.runners : undefined),
             bmRunners: bmRunners || (prev?.matchId === matchId ? prev.bmRunners : undefined),
+            miniBmRunners:
+              miniBmRunners || (prev?.matchId === matchId ? prev.miniBmRunners : undefined),
+            miniBmTitle: miniBmTitle || (prev?.matchId === matchId ? prev.miniBmTitle : undefined),
             fancyLines: fancyLines.length > 0 ? fancyLines : prev?.matchId === matchId ? prev.fancyLines : undefined,
           }));
         }
@@ -1534,6 +1585,8 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
             scoreText: score,
             runners: prev?.matchId === matchId ? prev.runners : undefined,
             bmRunners: prev?.matchId === matchId ? prev.bmRunners : undefined,
+            miniBmRunners: prev?.matchId === matchId ? prev.miniBmRunners : undefined,
+            miniBmTitle: prev?.matchId === matchId ? prev.miniBmTitle : undefined,
             fancyLines: prev?.matchId === matchId ? prev.fancyLines : undefined,
           }));
         }
@@ -1563,6 +1616,12 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
       ...(diamondMatchOverlay.scoreText ? { scoreText: diamondMatchOverlay.scoreText } : {}),
       ...(diamondMatchOverlay.runners ? { runners: diamondMatchOverlay.runners } : {}),
       ...(diamondMatchOverlay.bmRunners ? { bmRunners: diamondMatchOverlay.bmRunners } : {}),
+      ...(diamondMatchOverlay.miniBmRunners
+        ? {
+            miniBmRunners: diamondMatchOverlay.miniBmRunners,
+            miniBmTitle: diamondMatchOverlay.miniBmTitle || 'Mini Bookmaker',
+          }
+        : {}),
       ...(diamondMatchOverlay.fancyLines ? { fancyLines: diamondMatchOverlay.fancyLines, hasFancy: true } : {}),
     };
   }, [baseSelectedMatch, diamondMatchOverlay]);
@@ -3694,6 +3753,54 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                     </div>
                   )}
 
+                  {/* 2B. MINI BOOKMAKER / BOOKMAKER 2 MARKET */}
+                  {selectedMatch.miniBmRunners &&
+                    selectedMatch.miniBmRunners.length > 0 &&
+                    !selectedMatch.betLocked && (
+                    <div className="rounded-xl bg-[#252110] border border-[#f5cc2e]/25 overflow-hidden">
+                      <div className="bg-[#14120a] px-4 py-2.5 border-b border-[#f5cc2e]/20 flex items-center justify-between">
+                        <span className="font-display font-bold text-sm text-[#f5cc2e] uppercase">
+                          {selectedMatch.miniBmTitle || 'Mini Bookmaker'}
+                        </span>
+                        <span className="text-[11px] font-mono text-[#c7bfa2]">Min 100 · Max 100,000</span>
+                      </div>
+                      <div className="divide-y divide-white/10">
+                        {selectedMatch.miniBmRunners.map((bmRunner) => (
+                          <div
+                            key={`minibm-${bmRunner.name}`}
+                            className="px-4 py-2.5 grid grid-cols-12 items-center gap-2 hover:bg-white/5"
+                          >
+                            <div className="col-span-6 font-bold text-sm text-white truncate">
+                              {bmRunner.name}
+                            </div>
+                            <div className="col-span-3">
+                              <button
+                                type="button"
+                                disabled={bmRunner.backPrice <= 1}
+                                onClick={() => handleSelectOdds(selectedMatch, bmRunner, 'BACK', 'BM')}
+                                className="w-full py-1.5 rounded bg-[#72bbef] hover:bg-[#52acee] text-[#111827] text-center font-mono tabular-nums disabled:opacity-50 disabled:cursor-not-allowed"
+                              >
+                                <div className="text-xs font-extrabold">{bmRunner.backPrice > 1 ? bmRunner.backPrice : '-'}</div>
+                                <div className="text-[9px] font-semibold text-slate-800">{bmRunner.backPrice > 1 ? bmRunner.backSize : ''}</div>
+                              </button>
+                            </div>
+                            <div className="col-span-3">
+                              <button
+                                type="button"
+                                disabled={bmRunner.layPrice <= 1}
+                                onClick={() => handleSelectOdds(selectedMatch, bmRunner, 'LAY', 'BM')}
+                                className="w-full py-1.5 rounded bg-[#faa9ba] hover:bg-[#f78da4] text-[#111827] text-center font-mono tabular-nums disabled:opacity-50 disabled:cursor-not-allowed"
+                              >
+                                <div className="text-xs font-extrabold">{bmRunner.layPrice > 1 ? bmRunner.layPrice : '-'}</div>
+                                <div className="text-[9px] font-semibold text-slate-800">{bmRunner.layPrice > 1 ? bmRunner.laySize : ''}</div>
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
                   {/* 3. FANCY / SESSION MARKET */}
                   {selectedMatch.hasFancy && !selectedMatch.betLocked && (
                     <div className="rounded-xl bg-[#252110] border border-[#f5cc2e]/25 overflow-hidden">
@@ -4496,11 +4603,28 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                       );
                     }
 
+                    const canonName = (raw: string) =>
+                      raw
+                        .toLowerCase()
+                        .replace(/\bmac\s*88\b/g, '')
+                        .replace(/\blive\b/g, '')
+                        .replace(/[^a-z0-9]/g, '');
                     const showDiamondInline =
                       betnexSelectedProvider === 'ALL' &&
                       betnexSelectedCategory === 'ALL' &&
                       filteredDiamondTables.length > 0;
-                    const showBetnexInline = betnexConfigured && filteredBetnexGames.length > 0;
+                    const diamondKeys = new Set(
+                      showDiamondInline
+                        ? filteredDiamondTables.map((tbl) => canonName(tbl.name || '')).filter(Boolean)
+                        : []
+                    );
+                    const uniqueBetnexInlineGames = showDiamondInline
+                      ? filteredBetnexGames.filter((g) => {
+                          const ck = canonName(g.name || '');
+                          return !ck || !diamondKeys.has(ck);
+                        })
+                      : filteredBetnexGames;
+                    const showBetnexInline = betnexConfigured && uniqueBetnexInlineGames.length > 0;
 
                     if (!showDiamondInline && !showBetnexInline) {
                       return (
@@ -4544,7 +4668,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                             ))}
 
                           {showBetnexInline &&
-                            filteredBetnexGames.slice(0, betnexVisibleCount).map((game) => (
+                            uniqueBetnexInlineGames.slice(0, betnexVisibleCount).map((game) => (
                               <button
                                 key={`${game.provider}-${game.id}`}
                                 type="button"
@@ -4570,14 +4694,14 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                             ))}
                         </div>
 
-                        {showBetnexInline && filteredBetnexGames.length > betnexVisibleCount && (
+                        {showBetnexInline && uniqueBetnexInlineGames.length > betnexVisibleCount && (
                           <div className="flex justify-center pt-1">
                             <button
                               type="button"
                               onClick={() => setBetnexVisibleCount((c) => c + 36)}
                               className="px-5 py-2 rounded-lg bg-[#241f0c] hover:bg-[#332c11] border border-[#f5cc2e]/45 text-[#f5cc2e] text-xs font-bold"
                             >
-                              Show More ({filteredBetnexGames.length - betnexVisibleCount})
+                              Show More ({uniqueBetnexInlineGames.length - betnexVisibleCount})
                             </button>
                           </div>
                         )}
@@ -4601,115 +4725,134 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                       </button>
                     </div>
                   )}
-                  {(diamondCasinoGames.length > 0 || (betnexConfigured && homeCasinoShowcase.length > 0)) && (
-                    <section className="space-y-1">
-                      <div className="grid grid-cols-4 gap-0.5 sm:gap-1">
-                        {diamondCasinoGames.slice(0, 8).map((tbl) => (
-                          <button
-                            key={`home-dm-${tbl.gType}-${tbl.gmid}`}
-                            type="button"
-                            onClick={() => setActiveDiamondTable(tbl)}
-                            className="group relative aspect-square overflow-hidden bg-[#1e1a0d]"
-                            title={tbl.name}
-                          >
-                            {tbl.thumbnail ? (
-                              <img
-                                src={tbl.thumbnail}
-                                alt={tbl.name}
-                                loading="lazy"
-                                className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                              />
-                            ) : (
-                              <div className="w-full h-full flex flex-col items-center justify-center p-1 text-center text-[#f5cc2e]/80">
-                                <Dice5 className="w-5 h-5" />
-                                <span className="text-[9px] font-bold text-white line-clamp-2 mt-0.5">{tbl.name}</span>
-                              </div>
-                            )}
-                            <span className="absolute top-1 right-1 px-1 py-[1px] rounded bg-rose-600 text-white text-[8px] font-extrabold uppercase">
-                              LIVE
-                            </span>
-                          </button>
-                        ))}
-                        {betnexConfigured &&
-                          homeCasinoShowcase.slice(0, 12).map((game) => (
-                            <button
-                              key={`home-tile-${game.provider}-${game.id}`}
-                              type="button"
-                              disabled={betnexLaunching}
-                              onClick={() => void handleLaunchBetnexGame(game)}
-                              className="group relative aspect-square overflow-hidden bg-[#1e1a0d]"
-                              title={game.name}
-                            >
-                              {game.img ? (
-                                <img
-                                  src={game.img}
-                                  alt={game.name}
-                                  loading="lazy"
-                                  className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                                />
-                              ) : (
-                                <div className="w-full h-full flex flex-col items-center justify-center p-1 text-center text-[#f5cc2e]/80">
-                                  <Dice5 className="w-5 h-5" />
-                                  <span className="text-[9px] font-bold text-white line-clamp-2 mt-0.5">{game.name}</span>
-                                </div>
-                              )}
-                            </button>
-                          ))}
-                      </div>
-                    </section>
-                  )}
+                  {(() => {
+                    const homeCanon = (raw: string) =>
+                      raw
+                        .toLowerCase()
+                        .replace(/\bmac\s*88\b/g, '')
+                        .replace(/\blive\b/g, '')
+                        .replace(/[^a-z0-9]/g, '');
+                    const homeDiamondKeys = new Set(
+                      diamondCasinoGames.map((tbl) => homeCanon(tbl.name || '')).filter(Boolean)
+                    );
+                    const homeUniqueBetnex = homeCasinoShowcase.filter((g) => {
+                      const ck = homeCanon(g.name || '');
+                      return !ck || !homeDiamondKeys.has(ck);
+                    });
+                    return (
+                      <>
+                        {(diamondCasinoGames.length > 0 || (betnexConfigured && homeUniqueBetnex.length > 0)) && (
+                          <section className="space-y-1">
+                            <div className="grid grid-cols-4 gap-0.5 sm:gap-1">
+                              {diamondCasinoGames.slice(0, 8).map((tbl) => (
+                                <button
+                                  key={`home-dm-${tbl.gType}-${tbl.gmid}`}
+                                  type="button"
+                                  onClick={() => setActiveDiamondTable(tbl)}
+                                  className="group relative aspect-square overflow-hidden bg-[#1e1a0d]"
+                                  title={tbl.name}
+                                >
+                                  {tbl.thumbnail ? (
+                                    <img
+                                      src={tbl.thumbnail}
+                                      alt={tbl.name}
+                                      loading="lazy"
+                                      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                                    />
+                                  ) : (
+                                    <div className="w-full h-full flex flex-col items-center justify-center p-1 text-center text-[#f5cc2e]/80">
+                                      <Dice5 className="w-5 h-5" />
+                                      <span className="text-[9px] font-bold text-white line-clamp-2 mt-0.5">{tbl.name}</span>
+                                    </div>
+                                  )}
+                                  <span className="absolute top-1 right-1 px-1 py-[1px] rounded bg-rose-600 text-white text-[8px] font-extrabold uppercase">
+                                    LIVE
+                                  </span>
+                                </button>
+                              ))}
+                              {betnexConfigured &&
+                                homeUniqueBetnex.slice(0, 12).map((game) => (
+                                  <button
+                                    key={`home-tile-${game.provider}-${game.id}`}
+                                    type="button"
+                                    disabled={betnexLaunching}
+                                    onClick={() => void handleLaunchBetnexGame(game)}
+                                    className="group relative aspect-square overflow-hidden bg-[#1e1a0d]"
+                                    title={game.name}
+                                  >
+                                    {game.img ? (
+                                      <img
+                                        src={game.img}
+                                        alt={game.name}
+                                        loading="lazy"
+                                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                                      />
+                                    ) : (
+                                      <div className="w-full h-full flex flex-col items-center justify-center p-1 text-center text-[#f5cc2e]/80">
+                                        <Dice5 className="w-5 h-5" />
+                                        <span className="text-[9px] font-bold text-white line-clamp-2 mt-0.5">{game.name}</span>
+                                      </div>
+                                    )}
+                                  </button>
+                                ))}
+                            </div>
+                          </section>
+                        )}
 
-                  {betnexConfigured && homeCasinoShowcase.length > 12 && (
-                    <section className="space-y-1">
-                      <div className="bg-[#00685b] text-white px-2.5 py-1.5 flex items-center justify-between">
-                        <span className="text-sm font-extrabold uppercase tracking-wide">
-                          MAC88 &amp; LIVE CASINO
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setBetnexSelectedProvider('ALL');
-                            setBetnexSelectedCategory('ALL');
-                            setBetnexSearch('');
-                            setActiveBottomTab('casino');
-                          }}
-                          className="text-[11px] font-bold text-[#f5cc2e] hover:underline"
-                        >
-                          View All →
-                        </button>
-                      </div>
-                      <div className="grid grid-cols-4 gap-0.5 sm:gap-1">
-                        {homeCasinoShowcase.slice(12, 48).map((game) => (
-                          <button
-                            key={`home-new-${game.provider}-${game.id}`}
-                            type="button"
-                            disabled={betnexLaunching}
-                            onClick={() => void handleLaunchBetnexGame(game)}
-                            className="group flex flex-col overflow-hidden bg-[#1e1a0d]"
-                            title={game.name}
-                          >
-                            <div className="relative aspect-square w-full overflow-hidden">
-                              {game.img ? (
-                                <img
-                                  src={game.img}
-                                  alt={game.name}
-                                  loading="lazy"
-                                  className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                                />
-                              ) : (
-                                <div className="w-full h-full flex items-center justify-center text-[#f5cc2e]/60">
-                                  <Dice5 className="w-6 h-6" />
-                                </div>
-                              )}
+                        {betnexConfigured && homeUniqueBetnex.length > 12 && (
+                          <section className="space-y-1">
+                            <div className="bg-[#00685b] text-white px-2.5 py-1.5 flex items-center justify-between">
+                              <span className="text-sm font-extrabold uppercase tracking-wide">
+                                MAC88 &amp; LIVE CASINO
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setBetnexSelectedProvider('ALL');
+                                  setBetnexSelectedCategory('ALL');
+                                  setBetnexSearch('');
+                                  setActiveBottomTab('casino');
+                                }}
+                                className="text-[11px] font-bold text-[#f5cc2e] hover:underline"
+                              >
+                                View All →
+                              </button>
                             </div>
-                            <div className="bg-[#4b451f] text-white text-[9.5px] font-bold uppercase text-center px-1 py-1 truncate w-full">
-                              {game.name}
+                            <div className="grid grid-cols-4 gap-0.5 sm:gap-1">
+                              {homeUniqueBetnex.slice(12, 48).map((game) => (
+                                <button
+                                  key={`home-new-${game.provider}-${game.id}`}
+                                  type="button"
+                                  disabled={betnexLaunching}
+                                  onClick={() => void handleLaunchBetnexGame(game)}
+                                  className="group flex flex-col overflow-hidden bg-[#1e1a0d]"
+                                  title={game.name}
+                                >
+                                  <div className="relative aspect-square w-full overflow-hidden">
+                                    {game.img ? (
+                                      <img
+                                        src={game.img}
+                                        alt={game.name}
+                                        loading="lazy"
+                                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                                      />
+                                    ) : (
+                                      <div className="w-full h-full flex items-center justify-center text-[#f5cc2e]/60">
+                                        <Dice5 className="w-6 h-6" />
+                                      </div>
+                                    )}
+                                  </div>
+                                  <div className="bg-[#4b451f] text-white text-[9.5px] font-bold uppercase text-center px-1 py-1 truncate w-full">
+                                    {game.name}
+                                  </div>
+                                </button>
+                              ))}
                             </div>
-                          </button>
-                        ))}
-                      </div>
-                    </section>
-                  )}
+                          </section>
+                        )}
+                      </>
+                    );
+                  })()}
 
                   {diamondCasinoGames.length > 8 && (
                     <section className="space-y-1">

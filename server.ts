@@ -5955,12 +5955,15 @@ async function startServer(): Promise<void> {
       res.status(400).json({ error: 'Use Change Password in your profile to update your own password.' });
       return;
     }
+    if (target.role === 'CLIENT' && caller.role !== 'SDM') {
+      res.status(403).json({ error: 'Client password reset (P) can only be performed from SDM.' });
+      return;
+    }
     if (
       caller.role === 'DASHBOARD' &&
-      !(target.isMultiLogin && target.multiLoginParentId === caller.id) &&
-      target.role !== 'CLIENT'
+      !(target.isMultiLogin && target.multiLoginParentId === caller.id)
     ) {
-      res.status(403).json({ error: 'Dashboard desk can only reset passwords for its Multi-Login staff or connected Clients.' });
+      res.status(403).json({ error: 'Dashboard desk can only reset passwords for its Multi-Login staff.' });
       return;
     }
     if (target.role === 'SDM' && (caller.role !== 'SDM' || caller.isMultiLogin || !target.isMultiLogin)) {
@@ -9816,6 +9819,8 @@ async function startServer(): Promise<void> {
   const parseDiamondGameDataMarkets = (payload: any): {
     runners?: OddsRunner[];
     bmRunners?: OddsRunner[];
+    miniBmRunners?: OddsRunner[];
+    miniBmTitle?: string;
     fancyLines?: FancyLine[];
     hasMO?: boolean;
     hasBM?: boolean;
@@ -9973,17 +9978,6 @@ async function startServer(): Promise<void> {
       }) ||
       rawMarkets[0];
 
-    const bmMarket =
-      rawMarkets.find((m) => {
-        const mn = String(m?.mname || m?.gtype || '').toUpperCase();
-        return mn.includes('BOOKMAKER');
-      }) ||
-      toArray(root?.t2)[0] ||
-      toArray(root?.bookmaker)[0] ||
-      toArray(root?.bm)[0] ||
-      toArray(payload?.t2)[0] ||
-      null;
-
     const getSections = (m: any): any[] =>
       Array.isArray(m?.section)
         ? m.section
@@ -9992,6 +9986,55 @@ async function startServer(): Promise<void> {
           : Array.isArray(m?.oddDatas)
             ? m.oddDatas
             : [];
+
+    const allBookmakerMarkets = [
+      ...rawMarkets,
+      ...toArray(root?.t2),
+      ...toArray(root?.bookmaker),
+      ...toArray(root?.bm),
+      ...toArray(root?.miniBookmaker),
+      ...toArray(root?.minibookmaker),
+      ...toArray(root?.mini_bookmaker),
+      ...toArray(payload?.t2),
+    ].filter((m) => {
+      if (!m || typeof m !== 'object') return false;
+      const mn = String(m?.mname || m?.gtype || m?.name || '').toUpperCase();
+      return (
+        mn.includes('BOOKMAKER') ||
+        mn.includes('MINI BM') ||
+        mn.includes('MINIBM') ||
+        mn.includes('MINI_BM') ||
+        mn === 'BM' ||
+        mn === 'BM2'
+      );
+    });
+
+    const isMiniBmLabel = (m: any): boolean => {
+      const mn = String(m?.mname || m?.gtype || m?.name || '').toUpperCase();
+      return (
+        mn.includes('MINI') ||
+        mn.includes('BOOKMAKER 2') ||
+        mn.includes('BOOKMAKER2') ||
+        mn.includes('BM 2') ||
+        mn.includes('BM2')
+      );
+    };
+
+    const bmMarket =
+      allBookmakerMarkets.find((m) => !isMiniBmLabel(m)) ||
+      toArray(root?.t2)[0] ||
+      toArray(root?.bookmaker)[0] ||
+      toArray(root?.bm)[0] ||
+      toArray(payload?.t2)[0] ||
+      null;
+
+    const miniBmMarket =
+      allBookmakerMarkets.find((m) => m !== bmMarket && isMiniBmLabel(m)) ||
+      allBookmakerMarkets.find((m) => m !== bmMarket && getSections(m).length > 0) ||
+      toArray(root?.miniBookmaker)[0] ||
+      toArray(root?.minibookmaker)[0] ||
+      toArray(root?.mini_bookmaker)[0] ||
+      null;
 
     const parseRunnerList = (m: any, maxCount: number): OddsRunner[] | undefined => {
       const secs = getSections(m);
@@ -10037,6 +10080,11 @@ async function startServer(): Promise<void> {
           })
         : undefined);
 
+    const miniBmRunners = miniBmMarket ? parseRunnerList(miniBmMarket, 4) : undefined;
+    const miniBmTitle = miniBmMarket
+      ? String(miniBmMarket?.mname || miniBmMarket?.name || 'Mini Bookmaker').replace(/_/g, ' ').trim()
+      : undefined;
+
     const fancyLines: FancyLine[] = [];
     const seenFancy = new Set<string>();
     const pushFancy = (line: FancyLine | null) => {
@@ -10049,7 +10097,7 @@ async function startServer(): Promise<void> {
 
     // 1. Fancy markets inside t1 / markets[]
     for (const m of rawMarkets) {
-      if (m === mo || m === bmMarket) continue;
+      if (m === mo || m === bmMarket || m === miniBmMarket) continue;
       const label = String(m?.mname || m?.gtype || '').trim();
       const labelUpper = label.toUpperCase();
       if (labelUpper.includes('BOOKMAKER') || labelUpper.includes('MATCH_ODDS') || labelUpper === 'MATCH ODDS') {
@@ -10117,6 +10165,9 @@ async function startServer(): Promise<void> {
     return {
       runners,
       bmRunners,
+      ...(miniBmRunners && miniBmRunners.length > 0
+        ? { miniBmRunners, miniBmTitle: miniBmTitle || 'Mini Bookmaker' }
+        : {}),
       fancyLines: fancyLines.length > 0 ? fancyLines : undefined,
       hasMO: Boolean(runners && runners.length > 0),
       hasBM: Boolean(bmRunners && bmRunners.length > 0),
@@ -10238,6 +10289,10 @@ async function startServer(): Promise<void> {
           if (parsed.bmRunners) {
             m.bmRunners = parsed.bmRunners;
             m.hasBM = true;
+          }
+          if (parsed.miniBmRunners) {
+            m.miniBmRunners = parsed.miniBmRunners;
+            m.miniBmTitle = parsed.miniBmTitle || 'Mini Bookmaker';
           }
           if (parsed.fancyLines) {
             m.fancyLines = parsed.fancyLines;

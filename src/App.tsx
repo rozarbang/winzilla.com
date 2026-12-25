@@ -112,13 +112,62 @@ function detectInitialSignupFlag(): boolean {
   );
 }
 
+const SESSION_KEY_CLIENT = 'winzilla_session_client';
+const SESSION_KEY_ADMIN = 'winzilla_session_admin';
+
+function getSessionKeyForPortal(route: PortalRoute): string {
+  return route === 'client' ? SESSION_KEY_CLIENT : SESSION_KEY_ADMIN;
+}
+
+function readStoredSession(route: PortalRoute): { token: string; account: AccountPublic } | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(getSessionKeyForPortal(route));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { token?: unknown; account?: unknown };
+    if (
+      typeof parsed?.token === 'string' &&
+      parsed.token.length > 0 &&
+      parsed?.account &&
+      typeof parsed.account === 'object'
+    ) {
+      return { token: parsed.token, account: parsed.account as AccountPublic };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredSession(route: PortalRoute, token: string, account: AccountPublic): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(
+      getSessionKeyForPortal(route),
+      JSON.stringify({ token, account })
+    );
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function clearStoredSession(route: PortalRoute): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(getSessionKeyForPortal(route));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 export default function App() {
   const [portalRoute, setPortalRoute] = useState<PortalRoute>(detectPortalFromLocation);
   const [initialSignupOpen] = useState<boolean>(detectInitialSignupFlag);
+  const initialSession = readStoredSession(detectPortalFromLocation());
 
   const [bootstrap, setBootstrap] = useState<ClientExchangeBootstrap>(INITIAL_BOOTSTRAP);
-  const [authToken, setAuthToken] = useState<string | null>(null);
-  const [currentAccount, setCurrentAccount] = useState<AccountPublic | null>(null);
+  const [authToken, setAuthToken] = useState<string | null>(initialSession?.token ?? null);
+  const [currentAccount, setCurrentAccount] = useState<AccountPublic | null>(initialSession?.account ?? null);
   const [clientBets, setClientBets] = useState<BetRecord[]>([]);
   const [clientLedger, setClientLedger] = useState<LedgerEntry[]>([]);
   const [clientDwRequests, setClientDwRequests] = useState<DepositWithdrawRequest[]>([]);
@@ -141,14 +190,27 @@ export default function App() {
 
   const cloudSync = useCloudBackup(fetchBootstrap);
 
-  const fetchClientMe = useCallback(async (tok: string) => {
+  const fetchClientMe = useCallback(async (tok: string, routeForClear: PortalRoute = portalRoute) => {
     try {
       const res = await fetch('/api/client/me', {
         headers: { Authorization: `Bearer ${tok}` },
       });
+      if (res.status === 401) {
+        clearStoredSession(routeForClear);
+        setAuthToken(null);
+        setCurrentAccount(null);
+        setClientBets([]);
+        setClientLedger([]);
+        setClientDwRequests([]);
+        setBranchPaymentDetails(null);
+        setBranchPaymentAccounts([]);
+        setBranchSupportContact(null);
+        return;
+      }
       if (res.ok) {
         const data = await res.json();
         setCurrentAccount(data.account);
+        writeStoredSession(routeForClear, tok, data.account);
         setClientBets(data.bets || []);
         setClientLedger(data.ledger || []);
         setClientDwRequests(data.dwRequests || []);
@@ -165,9 +227,9 @@ export default function App() {
         }
       }
     } catch {
-      // Ignore transient error
+      // Ignore transient network errors so refresh never logs users out
     }
-  }, []);
+  }, [portalRoute]);
 
   useEffect(() => {
     fetchBootstrap();
@@ -215,13 +277,26 @@ export default function App() {
     };
   }, [portalRoute, authToken, fetchBootstrap, fetchClientMe]);
 
+  // Hydrate client/admin session immediately on mount or refresh
+  useEffect(() => {
+    const stored = readStoredSession(portalRoute);
+    if (stored) {
+      setAuthToken((prev) => prev || stored.token);
+      setCurrentAccount((prev) => prev || stored.account);
+      void fetchClientMe(stored.token, portalRoute);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [portalRoute]);
+
   const handleAuthSuccess = (token: string, account: AccountPublic) => {
+    writeStoredSession(portalRoute, token, account);
     setAuthToken(token);
     setCurrentAccount(account);
-    fetchClientMe(token);
+    void fetchClientMe(token, portalRoute);
   };
 
   const handleLogout = () => {
+    clearStoredSession(portalRoute);
     setAuthToken(null);
     setCurrentAccount(null);
     setClientBets([]);
@@ -235,7 +310,10 @@ export default function App() {
   const switchPortal = useCallback((target: PortalRoute) => {
     if (isDedicatedClientHost() && target !== 'client') return;
     if (FIXED_SITE_MODE === 'master' && target === 'client') return;
+    const stored = readStoredSession(target);
     setPortalRoute(target);
+    setAuthToken(stored?.token ?? null);
+    setCurrentAccount(stored?.account ?? null);
     if (typeof window !== 'undefined') {
       const nextPath =
         target === 'client' ? (FIXED_SITE_MODE === 'master' ? '/client' : '/') : `/${target}`;

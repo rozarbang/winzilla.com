@@ -5872,38 +5872,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                   />
                   <Search className="w-3.5 h-3.5 text-amber-600 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                 </div>
-                <select
-                  value={roleFilter}
-                  onChange={(e) => setRoleFilter(e.target.value as 'ALL' | UserRole)}
-                  className="px-2.5 py-1.5 rounded-md border border-slate-300 text-xs bg-white"
-                >
-                  <option value="ALL">
-                    {inspectParentId
-                      ? 'Clients in Selected Dashboard'
-                      : isAdminRoot
-                      ? 'Created Masters / Branches (Default)'
-                      : 'Dashboard Users (Default)'}
-                  </option>
-                  {isAdminRoot ? (
-                    <>
-                      <option value="SM">SM (Super Master)</option>
-                      <option value="M">M (Master)</option>
-                      <option value="BR">BR (Branch)</option>
-                      <option value="DASHBOARD">DASHBOARD (Pending D/W Desk)</option>
-                      <option value="CLIENT">CLIENT (All Players)</option>
-                      <option value="SDM">SDM (Main Admin &amp; Multi-Login)</option>
-                    </>
-                  ) : (
-                    <>
-                      <option value="DASHBOARD">DASHBOARD (Connected Desks)</option>
-                      <option value="CLIENT">CLIENT (All Branch Players)</option>
-                      {account.role === 'SM' && <option value="M">M (Sub-Masters)</option>}
-                      {(account.role === 'SM' || account.role === 'M') && (
-                        <option value="BR">BR (Sub-Branches)</option>
-                      )}
-                    </>
-                  )}
-                </select>
                 {isAdminRoot && !inspectParentId && (
                   <div className="inline-flex rounded-md bg-slate-100 p-0.5 border border-slate-200 text-[11px]">
                     <button
@@ -8549,13 +8517,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             ) => {
               const expanded = maExpandedPanel[sectionKey] || null;
               const openMarketBets = marketBets.filter((b) => b.status === 'MATCHED');
-              const byUser = new Map<string, { username: string; count: number; liability: number }>();
-              for (const b of openMarketBets) {
-                const prev = byUser.get(b.username) || { username: b.username, count: 0, liability: 0 };
-                prev.count += 1;
-                prev.liability += b.liability || 0;
-                byUser.set(b.username, prev);
-              }
               return (
                 <div className="rounded-lg bg-white border border-slate-200 shadow-sm overflow-hidden">
                   <div className="bg-[#0b0b0b] text-white px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
@@ -8563,20 +8524,34 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                       {title}
                     </span>
                     <div className="flex items-center gap-1.5">
-                      {(['USER_BOOK', 'BOOK', 'BETS'] as const).map((mode) => (
-                        <button
-                          key={mode}
-                          type="button"
-                          onClick={() => togglePanel(sectionKey, mode)}
-                          className={`px-2.5 py-1 rounded-full text-[11px] font-bold transition-colors ${
-                            expanded === mode
-                              ? 'bg-amber-300 text-slate-950'
-                              : 'bg-[#f59e0b] hover:bg-[#fbbf24] text-slate-950'
-                          }`}
-                        >
-                          {mode === 'USER_BOOK' ? 'User Book' : mode === 'BOOK' ? 'Book' : `Bets (${marketBets.length})`}
-                        </button>
-                      ))}
+                      {(['USER_BOOK', 'BOOK', 'BETS'] as const).map((mode) =>
+                        mode === 'BOOK' ? (
+                          <button
+                            key={mode}
+                            type="button"
+                            disabled
+                            aria-disabled="true"
+                            title="Book option is locked"
+                            className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-[#f59e0b]/55 text-slate-900/70 cursor-not-allowed inline-flex items-center gap-1 select-none"
+                          >
+                            <Lock className="w-3 h-3" />
+                            <span>Book</span>
+                          </button>
+                        ) : (
+                          <button
+                            key={mode}
+                            type="button"
+                            onClick={() => togglePanel(sectionKey, mode)}
+                            className={`px-2.5 py-1 rounded-full text-[11px] font-bold transition-colors ${
+                              expanded === mode
+                                ? 'bg-amber-300 text-slate-950'
+                                : 'bg-[#f59e0b] hover:bg-[#fbbf24] text-slate-950'
+                            }`}
+                          >
+                            {mode === 'USER_BOOK' ? 'User Book' : `Bets (${marketBets.length})`}
+                          </button>
+                        )
+                      )}
                     </div>
                   </div>
                   <div className="divide-y divide-slate-200">
@@ -8634,31 +8609,36 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                     ))}
                   </div>
                   {expanded === 'USER_BOOK' && (
-                    <div className="border-t border-slate-200 bg-slate-50 p-3 text-xs space-y-1.5">
-                      <div className="font-bold text-slate-700">User Book (Read-Only)</div>
-                      {byUser.size === 0 ? (
-                        <div className="text-slate-500">No open exposure from users on this market.</div>
+                    <div className="border-t border-slate-200 bg-slate-50 p-3 text-xs space-y-2 overflow-x-auto">
+                      <div className="font-bold text-slate-700">User Book · User Bets Breakdown</div>
+                      {openMarketBets.length === 0 ? (
+                        <div className="text-slate-500">No open user bets on this market.</div>
                       ) : (
-                        Array.from(byUser.values()).map((u) => (
-                          <div key={u.username} className="flex items-center justify-between py-1 border-b border-slate-200/70 last:border-0">
-                            <span className="font-bold text-slate-800">{u.username}</span>
-                            <span className="font-mono text-slate-600">
-                              {u.count} Bets · Exp: <strong className="text-rose-700">{u.liability.toFixed(2)}</strong>
-                            </span>
-                          </div>
-                        ))
+                        <table className="w-full text-left border-collapse">
+                          <thead>
+                            <tr className="text-[10px] uppercase text-slate-500 border-b border-slate-200">
+                              <th className="py-1.5 pr-2">User</th>
+                              <th className="py-1.5 pr-2">Runner</th>
+                              <th className="py-1.5 pr-2">Side</th>
+                              <th className="py-1.5 pr-2 text-right">Odds</th>
+                              <th className="py-1.5 pr-2 text-right">Amount</th>
+                              <th className="py-1.5 text-right">Exposure</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-200/70">
+                            {openMarketBets.map((b) => (
+                              <tr key={b.id}>
+                                <td className="py-1.5 pr-2 font-bold text-slate-900">{b.username}</td>
+                                <td className="py-1.5 pr-2 text-slate-700">{b.runnerName}</td>
+                                <td className={`py-1.5 pr-2 font-bold ${b.side === 'BACK' ? 'text-sky-700' : 'text-rose-700'}`}>{b.side}</td>
+                                <td className="py-1.5 pr-2 text-right font-mono">{b.odds}</td>
+                                <td className="py-1.5 pr-2 text-right font-mono font-bold text-slate-900">{b.stake}</td>
+                                <td className="py-1.5 text-right font-mono font-bold text-rose-700">{(b.liability || 0).toFixed(2)}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
                       )}
-                    </div>
-                  )}
-                  {expanded === 'BOOK' && (
-                    <div className="border-t border-slate-200 bg-slate-50 p-3 text-xs space-y-1.5">
-                      <div className="font-bold text-slate-700">Runner Exposure Book</div>
-                      {rows.map((r, idx) => (
-                        <div key={`bk-${idx}`} className="flex items-center justify-between py-1 border-b border-slate-200/70 last:border-0">
-                          <span className="font-semibold text-slate-800 truncate">{r.name}</span>
-                          <span className="font-mono font-bold text-slate-900">{r.exposure.toFixed(2)}</span>
-                        </div>
-                      ))}
                     </div>
                   )}
                   {expanded === 'BETS' && (
@@ -8716,23 +8696,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                       {detailMatch.league} · {detailMatch.startTime}
                     </div>
                   </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="px-2.5 py-1 rounded bg-white/10 border border-white/20 text-[11px] font-bold text-amber-300 inline-flex items-center gap-1">
-                      <Lock className="w-3 h-3" />
-                      Read-Only · Betting Disabled
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => handleToggleMatchLock(detailMatch)}
-                      className={`px-3 py-1.5 rounded text-xs font-bold ${
-                        detailMatch.betLocked
-                          ? 'bg-rose-600 text-white'
-                          : 'bg-emerald-600 text-white hover:bg-emerald-700'
-                      }`}
-                    >
-                      {detailMatch.betLocked ? 'Locked (Click Unlock)' : 'Active (Lock Bets)'}
-                    </button>
-                  </div>
                 </div>
 
                 <div className="inline-flex rounded-full bg-slate-200 p-1 text-xs font-bold">
@@ -8783,6 +8746,22 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                             ? detailMatch.bmRunners
                             : detailMatch.runners
                           ).map((r) => ({
+                            name: r.name,
+                            backPrice: r.backPrice,
+                            backSize: r.backSize,
+                            layPrice: r.layPrice,
+                            laySize: r.laySize,
+                            exposure: computeRunnerExposure(bmBets, r.name),
+                            locked: detailMatch.betLocked || (r.backPrice <= 1 && r.layPrice <= 1),
+                          }))
+                        )}
+
+                      {detailMatch.miniBmRunners && detailMatch.miniBmRunners.length > 0 &&
+                        renderMarketSection(
+                          `${detailMatch.id}-minibm`,
+                          (detailMatch.miniBmTitle || 'MINI BOOKMAKER').toUpperCase(),
+                          bmBets,
+                          detailMatch.miniBmRunners.map((r) => ({
                             name: r.name,
                             backPrice: r.backPrice,
                             backSize: r.backSize,
@@ -8911,10 +8890,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                 <div className="flex flex-wrap items-center justify-between gap-2 px-1">
                   <div className="text-white font-display font-bold text-sm uppercase tracking-wide flex items-center gap-2">
                     <span>Market Analysis</span>
-                    <span className="px-2 py-0.5 rounded bg-white/10 text-amber-300 text-[10px] font-bold inline-flex items-center gap-1">
-                      <Lock className="w-3 h-3" />
-                      Read-Only · No Betting
-                    </span>
                   </div>
                   <button
                     type="button"
