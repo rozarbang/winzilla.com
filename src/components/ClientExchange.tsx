@@ -1174,6 +1174,22 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
   const [diamondMatchOverlay, setDiamondMatchOverlay] = useState<{
     matchId: string;
     scoreText?: string;
+    scorecard?: {
+      team1?: string;
+      team2?: string;
+      score1?: string;
+      score2?: string;
+      crr?: string;
+      rrr?: string;
+      target?: string;
+      statusText?: string;
+      toss?: string;
+      venue?: string;
+      lastBalls?: string[];
+      batsmen?: Array<{ name: string; runs: string; balls: string; fours: string; sixes: string; sr: string }>;
+      bowlers?: Array<{ name: string; overs: string; runs: string; wickets: string; econ: string }>;
+      summaryText?: string;
+    } | null;
     runners?: OddsRunner[];
     bmRunners?: OddsRunner[];
     miniBmRunners?: OddsRunner[];
@@ -1642,6 +1658,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
           setDiamondMatchOverlay((prev) => ({
             matchId,
             scoreText: prev?.matchId === matchId ? prev.scoreText : undefined,
+            scorecard: prev?.matchId === matchId ? prev.scorecard : undefined,
             runners: runners || (prev?.matchId === matchId ? prev.runners : undefined),
             bmRunners: bmRunners || (prev?.matchId === matchId ? prev.bmRunners : undefined),
             miniBmRunners:
@@ -1660,14 +1677,18 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
 
     const fetchLiveScore = async () => {
       try {
-        const res = await fetch(`/api/diamond/sports/scoreboard/${encodeURIComponent(gmid)}`);
+        const res = await fetch(
+          `/api/diamond/sports/scoreboard/${encodeURIComponent(gmid)}?etId=${encodeURIComponent(etId)}`
+        );
         if (!res.ok || cancelled) return;
         const json = await res.json();
-        const score = extractScoreText(json);
-        if (!cancelled && score) {
+        const sc = json?.scorecard || null;
+        const score = sc?.summaryText || extractScoreText(json);
+        if (!cancelled && (score || sc)) {
           setDiamondMatchOverlay((prev) => ({
             matchId,
-            scoreText: score,
+            scoreText: score || (prev?.matchId === matchId ? prev.scoreText : undefined),
+            scorecard: sc || (prev?.matchId === matchId ? prev.scorecard : undefined),
             runners: prev?.matchId === matchId ? prev.runners : undefined,
             bmRunners: prev?.matchId === matchId ? prev.bmRunners : undefined,
             miniBmRunners: prev?.matchId === matchId ? prev.miniBmRunners : undefined,
@@ -1792,7 +1813,10 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
   };
 
   const estimateCashoutPnl = (bet: BetRecord): number => {
-    const match = bootstrap.matches.find((m) => m.id === bet.matchId);
+    const match =
+      selectedMatch && selectedMatch.id === bet.matchId
+        ? selectedMatch
+        : bootstrap.matches.find((m) => m.id === bet.matchId);
     const sourceRunners =
       bet.marketType === 'BM' && match ? getBookmakerRunners(match) : match?.runners;
     const runner = sourceRunners?.find((r) => r.name === bet.runnerName);
@@ -1806,6 +1830,87 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
       -bet.liability,
       Math.min(bet.potentialProfit, Math.round(rawPnl * 100) / 100)
     );
+  };
+
+  const estimateEqualizedMarketCashout = (
+    marketBets: BetRecord[],
+    marketType: 'MO' | 'BM'
+  ): number => {
+    if (marketBets.length === 0) return 0;
+    const matchId = marketBets[0].matchId;
+    const match =
+      selectedMatch && selectedMatch.id === matchId
+        ? selectedMatch
+        : bootstrap.matches.find((m) => m.id === matchId);
+    const sourceRunners =
+      marketType === 'BM' && match
+        ? getBookmakerRunners(match)
+        : match?.runners || [];
+
+    const runnerNames: string[] = [];
+    const seen = new Set<string>();
+    for (const r of sourceRunners) {
+      if (r.name && !seen.has(r.name)) {
+        seen.add(r.name);
+        runnerNames.push(r.name);
+      }
+    }
+    for (const b of marketBets) {
+      if (b.runnerName && !seen.has(b.runnerName)) {
+        seen.add(b.runnerName);
+        runnerNames.push(b.runnerName);
+      }
+    }
+    if (runnerNames.length === 0) return 0;
+
+    const pnlByRunner = runnerNames.map((rName) => {
+      let pnl = 0;
+      for (const b of marketBets) {
+        const won =
+          (b.side === 'BACK' && b.runnerName === rName) ||
+          (b.side === 'LAY' && b.runnerName !== rName);
+        pnl += won ? b.potentialProfit : -b.liability;
+      }
+      return { name: rName, pnl: Math.round(pnl * 100) / 100 };
+    });
+
+    const vals = pnlByRunner.map((x) => x.pnl);
+    const minP = Math.min(...vals);
+    const maxP = Math.max(...vals);
+    const totalLiability = marketBets.reduce((s, b) => s + Math.max(0, Number(b.liability) || 0), 0);
+    let raw = minP;
+    if (Math.abs(maxP - minP) < 0.01) {
+      raw = minP;
+    } else if (pnlByRunner.length === 2) {
+      const [a, b] = pnlByRunner;
+      const leader = a.pnl >= b.pnl ? a : b;
+      const trailer = a.pnl >= b.pnl ? b : a;
+      const lRunner = sourceRunners.find((r) => r.name === leader.name);
+      const tRunner = sourceRunners.find((r) => r.name === trailer.name);
+      const liveLayLeader = lRunner && lRunner.layPrice > 1.01 ? lRunner.layPrice : 0;
+      const liveBackTrailer = tRunner && tRunner.backPrice > 1.01 ? tRunner.backPrice : 0;
+      if (liveLayLeader > 1.01) {
+        raw = trailer.pnl + (leader.pnl - trailer.pnl) / liveLayLeader;
+      } else if (liveBackTrailer > 1.01) {
+        raw = leader.pnl - (leader.pnl - trailer.pnl) / liveBackTrailer;
+      } else {
+        raw = (leader.pnl + trailer.pnl) / 2;
+      }
+    } else {
+      let wSum = 0;
+      let wpSum = 0;
+      for (const item of pnlByRunner) {
+        const rObj = sourceRunners.find((r) => r.name === item.name);
+        const refOdds = rObj && rObj.backPrice > 1.01 ? rObj.backPrice : rObj && rObj.layPrice > 1.01 ? rObj.layPrice : 0;
+        if (refOdds > 1.01) {
+          const w = 1 / refOdds;
+          wSum += w;
+          wpSum += w * item.pnl;
+        }
+      }
+      raw = wSum > 0 ? wpSum / wSum : minP;
+    }
+    return Math.max(-totalLiability, Math.max(minP, Math.min(maxP, Math.round(raw * 100) / 100)));
   };
 
   const submitDirectBet = async (
@@ -1922,45 +2027,36 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
     }
   };
 
-  const handleCashOutMarket = async (marketBets: BetRecord[]) => {
+  const handleCashOutMarket = async (marketBets: BetRecord[], marketType: 'MO' | 'BM' = 'MO') => {
     if (!authToken || marketBets.length === 0) return;
+    const matchId = marketBets[0].matchId;
     setCashoutBusyId('market');
     setBetFeedback(null);
-    let okCount = 0;
-    let totalPnl = 0;
-    let totalReleased = 0;
-    let totalHeld = 0;
-    let lastErr = '';
     try {
-      for (const b of marketBets) {
-        const res = await fetch(`/api/client/bets/${b.id}/cashout`, {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${authToken}` },
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) {
-          lastErr = data?.error || 'Cash Out failed.';
-          continue;
-        }
-        okCount += 1;
-        totalPnl += Number(data.cashoutPnl || 0);
-        totalReleased += Number(data.releasedNow || 0);
-        totalHeld += Number(data.heldExposure || 0);
-      }
-      if (okCount > 0) {
-        const roundedPnl = Math.round(totalPnl * 100) / 100;
-        const roundedRel = Math.round(totalReleased * 100) / 100;
-        const roundedHeld = Math.round(totalHeld * 100) / 100;
+      const res = await fetch(`/api/client/matches/${encodeURIComponent(matchId)}/cashout-market`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({ marketType }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setBetFeedback({ type: 'err', text: data?.error || 'Cash Out failed.' });
+      } else {
+        const roundedPnl = Number(data.cashoutPnl || 0);
+        const roundedRel = Number(data.releasedNow || 0);
+        const roundedHeld = Number(data.heldExposure || 0);
+        const pendProfit = Number(data.pendingCreditAtMatchOff || 0);
         setBetFeedback({
           type: 'ok',
           text:
             roundedPnl < 0
-              ? `Cash Out locked (${roundedPnl} P/L): ${roundedRel} credited to main ID now · ${roundedHeld} held in exposure until match off.`
-              : `Cash Out locked (+${roundedPnl} P/L): ${roundedRel} stake credited to main ID now · +${roundedPnl} profit credits after match off.`,
+              ? `Equalized Cash Out locked (${roundedPnl.toLocaleString()} P/L both sides): ${roundedRel.toLocaleString()} credited to main ID now · ${roundedHeld.toLocaleString()} held in exposure until match complete.`
+              : `Equalized Cash Out locked (+${roundedPnl.toLocaleString()} P/L both sides): ${roundedRel.toLocaleString()} stake released to main ID now · +${pendProfit.toLocaleString()} profit credits on match complete.`,
         });
         await onRefreshClientData();
-      } else {
-        setBetFeedback({ type: 'err', text: lastErr || 'Cash Out failed.' });
       }
     } catch {
       setBetFeedback({ type: 'err', text: 'Network error during Cash Out.' });
@@ -3661,9 +3757,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                       : false;
                     const estMarketPnl =
                       eligibleCashoutBets.length > 0
-                        ? Math.round(
-                            eligibleCashoutBets.reduce((s, b) => s + estimateCashoutPnl(b), 0) * 100
-                          ) / 100
+                        ? estimateEqualizedMarketCashout(eligibleCashoutBets, marketType)
                         : 0;
 
                     return (
@@ -3685,12 +3779,12 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                           <button
                             type="button"
                             disabled={eligibleCashoutBets.length === 0 || cashoutBusyId !== null}
-                            onClick={() => handleCashOutMarket(eligibleCashoutBets)}
+                            onClick={() => handleCashOutMarket(eligibleCashoutBets, marketType)}
                             title={
                               eligibleCashoutBets.length > 0
-                                ? `Cash Out (${estMarketPnl >= 0 ? `+${estMarketPnl}` : estMarketPnl})`
+                                ? `Equalized Cash Out (${estMarketPnl >= 0 ? `+${estMarketPnl}` : estMarketPnl} on both sides)`
                                 : hasLockedCashout
-                                ? 'Already cashed out (settles after match off)'
+                                ? 'Already cashed out (settles on match complete)'
                                 : 'Place a matched bet to enable Cashout'
                             }
                             className={`px-3 py-1 rounded text-[11px] font-extrabold tracking-wide leading-none shrink-0 transition-colors tabular-nums ${
@@ -3851,7 +3945,19 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                     setMatchTvLoading(true);
                     setMatchTvError('');
                     try {
-                      const res = await fetch(`/api/diamond/sports/tv/${encodeURIComponent(gmid)}`);
+                      const sportToEtId: Record<string, string> = {
+                        cricket: '4',
+                        football: '1',
+                        tennis: '2',
+                        horserace: '7',
+                        greyhound: '4339',
+                        basketball: '7522',
+                        baseball: '7511',
+                      };
+                      const tvEtId = sportToEtId[selectedMatch.sport] || '';
+                      const res = await fetch(
+                        `/api/diamond/sports/tv/${encodeURIComponent(gmid)}${tvEtId ? `?etId=${encodeURIComponent(tvEtId)}` : ''}`
+                      );
                       const json = await res.json().catch(() => null);
                       const safeUrl = sanitizeExternalHref(
                         json?.playerUrl || json?.iframeUrl || json?.tvUrl,
@@ -4008,6 +4114,102 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                         </div>
                       </div>
 
+                      {/* Rich Live Scorecard Panel (auto-populated from Diamond scoreboard) */}
+                      {(() => {
+                        const sc =
+                          diamondMatchOverlay && diamondMatchOverlay.matchId === selectedMatch.id
+                            ? diamondMatchOverlay.scorecard
+                            : null;
+                        if (!sc && !selectedMatch.scoreText) return null;
+                        return (
+                          <div className="bg-gradient-to-r from-[#0b1f29] via-[#112d3b] to-[#0b1f29] text-white border-b border-slate-700 px-3 py-2 text-[11px]">
+                            <div className="flex items-center justify-between gap-2 flex-wrap">
+                              <div className="flex items-center gap-1.5 font-extrabold text-[#f5cc2e] uppercase text-[10px] tracking-wider">
+                                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                                Live Scorecard
+                              </div>
+                              {(sc?.crr || sc?.rrr || sc?.target) && (
+                                <div className="flex items-center gap-2 text-[10px] font-mono text-cyan-200">
+                                  {sc.crr && <span>CRR: {sc.crr}</span>}
+                                  {sc.rrr && <span>RRR: {sc.rrr}</span>}
+                                  {sc.target && <span>TGT: {sc.target}</span>}
+                                </div>
+                              )}
+                            </div>
+                            {sc && (sc.team1 || sc.score1 || sc.team2 || sc.score2) ? (
+                              <div className="mt-1.5 grid grid-cols-2 gap-2">
+                                <div className="bg-black/35 rounded px-2 py-1 border border-white/10">
+                                  <div className="text-[10px] text-slate-300 truncate">{sc.team1 || teamACode}</div>
+                                  <div className="text-[13px] font-extrabold font-mono text-white tabular-nums">
+                                    {sc.score1 || '-'}
+                                  </div>
+                                </div>
+                                <div className="bg-black/35 rounded px-2 py-1 border border-white/10 text-right">
+                                  <div className="text-[10px] text-slate-300 truncate">{sc.team2 || teamBCode}</div>
+                                  <div className="text-[13px] font-extrabold font-mono text-white tabular-nums">
+                                    {sc.score2 || '-'}
+                                  </div>
+                                </div>
+                              </div>
+                            ) : (
+                              <div className="mt-1 text-[11.5px] font-semibold text-slate-100">
+                                {sc?.statusText || selectedMatch.scoreText}
+                              </div>
+                            )}
+                            {sc?.lastBalls && sc.lastBalls.length > 0 && (
+                              <div className="mt-1.5 flex items-center gap-1 flex-wrap">
+                                <span className="text-[9.5px] uppercase text-slate-400 font-bold mr-0.5">Balls:</span>
+                                {sc.lastBalls.slice(-10).map((b, i) => {
+                                  const up = b.toUpperCase();
+                                  const cls =
+                                    up.includes('W')
+                                      ? 'bg-rose-600 text-white'
+                                      : up === '6'
+                                      ? 'bg-purple-600 text-white'
+                                      : up === '4'
+                                      ? 'bg-emerald-600 text-white'
+                                      : 'bg-slate-700 text-slate-100';
+                                  return (
+                                    <span
+                                      key={`${b}-${i}`}
+                                      className={`min-w-[20px] h-5 px-1 rounded-full text-[9.5px] font-extrabold flex items-center justify-center ${cls}`}
+                                    >
+                                      {b}
+                                    </span>
+                                  );
+                                })}
+                              </div>
+                            )}
+                            {sc?.batsmen && sc.batsmen.length > 0 && (
+                              <div className="mt-1.5 grid grid-cols-1 sm:grid-cols-2 gap-1 text-[10px] font-mono text-slate-200">
+                                {sc.batsmen.slice(0, 2).map((bat, idx) => (
+                                  <div key={`${bat.name}-${idx}`} className="bg-black/25 rounded px-2 py-0.5 flex items-center justify-between gap-2">
+                                    <span className="truncate font-sans font-semibold">{bat.name}</span>
+                                    <span className="shrink-0 text-amber-300">
+                                      {bat.runs}{bat.balls ? ` (${bat.balls})` : ''}
+                                    </span>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                            {sc?.bowlers && sc.bowlers.length > 0 && (
+                              <div className="mt-1 text-[10px] text-slate-300 flex items-center gap-2 flex-wrap">
+                                {sc.bowlers.slice(0, 1).map((bw, idx) => (
+                                  <span key={`${bw.name}-${idx}`}>
+                                    Bowling: <strong className="text-white">{bw.name}</strong> {bw.overs ? `${bw.overs} ov` : ''} {bw.wickets || bw.runs ? `${bw.wickets}/${bw.runs}` : ''}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                            {(sc?.statusText && (sc.team1 || sc.score1 || sc.team2 || sc.score2)) && (
+                              <div className="mt-1 text-[10px] text-amber-200 font-semibold">
+                                {sc.statusText}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
+
                       {/* Top Dark Tab Bar: ODDS / MATCHED BET (n) */}
                       <div className="bg-black text-white px-2 pt-1.5 grid grid-cols-2 divide-x divide-white/25">
                         <button
@@ -4045,11 +4247,25 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                               title={`${selectedMatch.title} TV`}
                               className="w-full h-[240px] sm:h-[320px] border-0"
                               allowFullScreen
-                              allow="autoplay; encrypted-media; fullscreen"
+                              allow="autoplay; encrypted-media; fullscreen; picture-in-picture"
                             />
                           ) : (
-                            <div className="py-6 px-4 text-center text-xs text-amber-200">
-                              {matchTvError || 'Live / Virtual TV stream unavailable right now.'}
+                            <div className="py-5 px-4 text-center space-y-2">
+                              <div className="text-xs text-amber-200">
+                                {matchTvError || 'Live / Virtual TV stream unavailable right now.'}
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setMatchTvOpen(false);
+                                  setTimeout(() => {
+                                    void toggleMatchLiveTv();
+                                  }, 80);
+                                }}
+                                className="px-3 py-1 rounded bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-[11px] font-extrabold uppercase"
+                              >
+                                Retry Live TV
+                              </button>
                             </div>
                           )}
                         </div>
