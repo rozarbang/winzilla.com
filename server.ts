@@ -10094,6 +10094,10 @@ async function startServer(): Promise<void> {
     error: null,
   };
   const diamondScoreboardCache = new Map<string, { data: unknown; fetchedAt: number }>();
+  const diamondInningsMemory = new Map<
+    string,
+    { firstScore: string; firstRuns: number; firstOvers: number; lastRuns: number; lastOvers: number; updatedAt: number }
+  >();
   const diamondTvCache = new Map<string, { data: unknown; fetchedAt: number }>();
   const diamondTableCache = new Map<string, { data: unknown; fetchedAt: number }>();
   let diamondLastSyncedAt: string | null = null;
@@ -11923,7 +11927,10 @@ async function startServer(): Promise<void> {
     return undefined;
   };
 
-  const extractStructuredScorecard = (payloads: any[]) => {
+  const extractStructuredScorecard = (
+    payloads: any[],
+    opts?: { gmid?: string; runner1?: string; runner2?: string }
+  ) => {
     const roots: any[] = [];
     const seenObjs = new Set<any>();
     const pushObj = (obj: any, depth = 0) => {
@@ -12062,40 +12069,182 @@ async function startServer(): Promise<void> {
       }
     }
 
-    const crr1 = pickStr('spnrunrate1');
-    const crr2 = pickStr('spnrunrate2');
-    const rrr1 = pickStr('spnreqrate1');
-    const rrr2 = pickStr('spnreqrate2');
+    let crr1 = pickStr('spnrunrate1');
+    let crr2 = pickStr('spnrunrate2');
+    let rrr1 = pickStr('spnreqrate1');
+    let rrr2 = pickStr('spnreqrate2');
     const crr = pickStr('spnrunrate2', 'spnrunrate1', 'crr', 'runRate', 'run_rate', 'rr', 'current_rr');
     const rrr = pickStr('spnreqrate2', 'spnreqrate1', 'rrr', 'reqRate', 'req_rate', 'required_rr');
-    const target = pickStr('spntarget', 'target', 'targetScore', 'target_score');
+    let target = pickStr('spntarget', 'target', 'targetScore', 'target_score');
 
-    // Accurately detect which team (1 or 2) is CURRENTLY batting!
     const normTeamCmp = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
+    const teamInitials = (s: string) =>
+      s
+        .toLowerCase()
+        .replace(/[^a-z0-9\s]/g, ' ')
+        .split(/\s+/)
+        .filter(Boolean)
+        .map((w) => (w === 'women' || w === 'womens' ? 'w' : w === 'south' || w === 'north' || w === 'new' || w === 'west' || w === 'sri' ? w[0] : w[0]))
+        .join('');
+    const teamCoreWord = (s: string) =>
+      s
+        .toLowerCase()
+        .replace(/\b(w|women|womens|u19|a|xi|fc|cc|sc|the|cricket|team)\b/gi, '')
+        .replace(/[^a-z0-9]/g, '');
+    const fuzzyTeamMatch = (a: string, b: string): boolean => {
+      if (!a || !b) return false;
+      const na = normTeamCmp(a);
+      const nb = normTeamCmp(b);
+      if (!na || !nb) return false;
+      if (na === nb) return true;
+      if (na.length >= 4 && nb.length >= 4 && (na.includes(nb) || nb.includes(na))) return true;
+      const ca = teamCoreWord(a);
+      const cb = teamCoreWord(b);
+      if (ca.length >= 4 && cb.length >= 4 && (ca === cb || ca.includes(cb) || cb.includes(ca))) return true;
+      const ia = teamInitials(a);
+      const ib = teamInitials(b);
+      if (ia.length >= 2 && ib.length >= 2 && ia === ib) return true;
+      // Handle "IND W" vs "India W" / "SA W" vs "South Africa W"
+      if (ca.startsWith('ind') && cb.startsWith('ind')) return true;
+      if ((ca.startsWith('sa') || ca.startsWith('southafrica') || ca === 'rsa') && (cb.startsWith('sa') || cb.startsWith('southafrica') || cb === 'rsa')) return true;
+      if (ca.startsWith('aus') && cb.startsWith('aus')) return true;
+      if (ca.startsWith('eng') && cb.startsWith('eng')) return true;
+      if (ca.startsWith('pak') && cb.startsWith('pak')) return true;
+      if (ca.startsWith('ban') && cb.startsWith('ban')) return true;
+      if ((ca.startsWith('nz') || ca.startsWith('newzealand')) && (cb.startsWith('nz') || cb.startsWith('newzealand'))) return true;
+      if ((ca.startsWith('sl') || ca.startsWith('srilanka')) && (cb.startsWith('sl') || cb.startsWith('srilanka'))) return true;
+      if ((ca.startsWith('wi') || ca.startsWith('westindies')) && (cb.startsWith('wi') || cb.startsWith('westindies'))) return true;
+      return false;
+    };
+
+    const runner1 = String(opts?.runner1 || '').trim();
+    const runner2 = String(opts?.runner2 || '').trim();
     const activeNat1 = pickStr('activenation1', 'active_nation1', 'is_batting1');
     const activeNat2 = pickStr('activenation2', 'active_nation2', 'is_batting2');
-    const explicitBatTeam = pickStr('battingTeam', 'batting_team', 'spnbatting', 'current_batting', 'bat_team', 'batting_side');
+    const explicitBatTeam = pickStr(
+      'battingTeam',
+      'batting_team',
+      'spnbatting',
+      'current_batting',
+      'bat_team',
+      'batting_side',
+      'inning_team',
+      'inningTeam',
+      'current_team',
+      'currentTeam',
+      'team',
+      'teamName',
+      'team_name',
+      'nation'
+    );
     const curInnRaw = pickStr('currentInning', 'current_inning', 'currentInnings', 'current_innings', 'inning', 'innings_no', 'inn');
+    const hintText = `${pickStr('spnmessage', 'status_note', 'message', 'matchStatus', 'match_status')} ${pickStr('toss', 'spntoss', 'toss_info', 'toss_result')}`.trim();
     const isScorePopulated = (sc: string) => {
       const t = sc.trim().toUpperCase();
       if (!t || t === 'YTB' || t === '-' || t === '—' || t === '0' || t === '0/0' || t === '0/0 (0.0)' || t === '0/0 (0)') return false;
       return /\d/.test(t);
     };
+    const parseScoreTuple = (sc: string): { runs: number; wkts: number; overs: number } | null => {
+      const m = sc.match(/(\d+)\s*(?:\/\s*(\d+))?(?:\s*\((\d+(?:\.\d+)?))?/);
+      if (!m) return null;
+      return {
+        runs: Number(m[1]),
+        wkts: m[2] !== undefined ? Number(m[2]) : 0,
+        overs: m[3] !== undefined ? Number(m[3]) : 0,
+      };
+    };
+
+    // Align upstream team order against actual match runners if upstream swapped team1 <-> team2
+    if (runner1 && runner2 && team1 && team2) {
+      if (fuzzyTeamMatch(team1, runner2) && fuzzyTeamMatch(team2, runner1)) {
+        [team1, team2] = [team2, team1];
+        [score1, score2] = [score2, score1];
+        [crr1, crr2] = [crr2, crr1];
+        [rrr1, rrr2] = [rrr2, rrr1];
+      }
+    }
+    if (!team1 && runner1) team1 = runner1;
+    if (!team2 && runner2) team2 = runner2;
+
     let battingSide: 1 | 2 = 1;
+    const matchedSingleBatSide = ((): 1 | 2 | 0 => {
+      if (explicitBatTeam) {
+        if (team2 && fuzzyTeamMatch(explicitBatTeam, team2)) return 2;
+        if (team1 && fuzzyTeamMatch(explicitBatTeam, team1)) return 1;
+      }
+      if (hintText && team1 && team2) {
+        const hl = hintText.toLowerCase();
+        const t1Core = teamCoreWord(team1);
+        const t2Core = teamCoreWord(team2);
+        // e.g. "India W need 81 runs" or "IND W batting"
+        if (t2Core.length >= 3 && (new RegExp(`${t2Core}[^.]{0,20}(need|needs|trail|batting|won the toss and (opt|chose|elected) to bat)`, 'i').test(hl) || hl.includes(`${t2Core} w need`))) return 2;
+        if (t1Core.length >= 3 && (new RegExp(`${t1Core}[^.]{0,20}(need|needs|trail|batting|won the toss and (opt|chose|elected) to bat)`, 'i').test(hl) || hl.includes(`${t1Core} w need`))) return 1;
+      }
+      return 0;
+    })();
+
+    const singleScoreOnly = isScorePopulated(score1) && !isScorePopulated(score2);
+    const hasSecondInnSignal =
+      activeNat2 === '1' ||
+      activeNat2.toLowerCase() === 'true' ||
+      curInnRaw === '2' ||
+      /^2(nd)?$/i.test(curInnRaw) ||
+      matchedSingleBatSide === 2 ||
+      (Boolean(rrr2) && !rrr1) ||
+      (Boolean(crr2) && !crr1);
+
+    // Handle single-score feeds (e.g. /vazirexch/gamedata returning only current innings score)
+    if (singleScoreOnly) {
+      const curParsed = parseScoreTuple(score1);
+      const memKey = opts?.gmid || '';
+      const mem = memKey ? diamondInningsMemory.get(memKey) : undefined;
+      const rolledOverTo2nd = Boolean(
+        curParsed &&
+          mem &&
+          ((mem.firstOvers > 0 && mem.firstScore) ||
+            (mem.lastOvers >= 10 && curParsed.overs + 2 < mem.lastOvers && curParsed.runs < mem.lastRuns))
+      );
+
+      if (hasSecondInnSignal) {
+        score2 = score1;
+        score1 = mem?.firstScore || '';
+        if (!target && mem?.firstRuns) target = String(mem.firstRuns + 1);
+        battingSide = 2;
+      } else if (rolledOverTo2nd && mem) {
+        if (!mem.firstScore && mem.lastOvers >= 10) {
+          mem.firstScore = `${mem.lastRuns}${mem.firstOvers ? ` (${mem.lastOvers})` : ''}`;
+          mem.firstRuns = mem.lastRuns;
+          mem.firstOvers = mem.lastOvers;
+        }
+        score2 = score1;
+        score1 = mem.firstScore || '';
+        if (!target && mem.firstRuns) target = String(mem.firstRuns + 1);
+        battingSide = 2;
+      } else if (curParsed && memKey) {
+        if (diamondInningsMemory.size > 500) {
+          const oldest = diamondInningsMemory.keys().next().value;
+          if (oldest) diamondInningsMemory.delete(oldest);
+        }
+        diamondInningsMemory.set(memKey, {
+          firstScore: mem?.firstScore || '',
+          firstRuns: mem?.firstRuns || 0,
+          firstOvers: mem?.firstOvers || 0,
+          lastRuns: Math.max(mem?.lastRuns || 0, curParsed.runs),
+          lastOvers: Math.max(mem?.lastOvers || 0, curParsed.overs),
+          updatedAt: Date.now(),
+        });
+      }
+    }
+
     if (activeNat2 === '1' || activeNat2.toLowerCase() === 'true') {
       battingSide = 2;
     } else if (activeNat1 === '1' || activeNat1.toLowerCase() === 'true') {
       battingSide = 1;
-    } else if (explicitBatTeam) {
-      const eb = normTeamCmp(explicitBatTeam);
-      const t1c = normTeamCmp(team1);
-      const t2c = normTeamCmp(team2);
-      if (t2c && (eb === t2c || eb.includes(t2c) || t2c.includes(eb))) battingSide = 2;
-      else if (t1c && (eb === t1c || eb.includes(t1c) || t1c.includes(eb))) battingSide = 1;
+    } else if (matchedSingleBatSide) {
+      battingSide = matchedSingleBatSide;
     } else if (curInnRaw === '2' || /^2(nd)?$/i.test(curInnRaw)) {
       battingSide = 2;
     } else if (isScorePopulated(score2) && (isScorePopulated(score1) || !score1)) {
-      // In cricket score feeds, if both scores exist and team2 has started batting, team2 is chasing (2nd innings)
       battingSide = 2;
     } else if (crr2 && !crr1) {
       battingSide = 2;
@@ -12145,7 +12294,10 @@ async function startServer(): Promise<void> {
     }
     const toss = pickStr('toss', 'spntoss', 'toss_info', 'toss_result');
     const venue = pickStr('venue', 'stadium', 'ground');
-    const matchFormat = pickStr('matchFormat', 'match_format', 'format', 'matchType', 'match_type', 'gtype');
+    let matchFormat = pickStr('matchFormat', 'match_format', 'format', 'matchType', 'match_type', 'gtype');
+    if (/^(match|game|live|sports|sport)$/i.test(matchFormat.trim())) {
+      matchFormat = '';
+    }
     const totalOvers = pickStr('totalOvers', 'total_overs', 'maxOvers', 'max_overs', 'oversLimit', 'overs_limit');
 
     let extras = pickStr('extras', 'extra', 'ex', 'extra_runs', 'extraRuns');
@@ -12734,7 +12886,14 @@ async function startServer(): Promise<void> {
     }
     const redact = (txt: string) => (cfg.apiKey ? txt.split(cfg.apiKey).join('[REDACTED]') : txt);
     const vxRes = await diamondFetchJson('/vazirexch/gamedata', { gmid });
-    const parsedScorecard = vxRes.ok ? extractStructuredScorecard([vxRes.data]) : null;
+    const dbgMatch = db.matches.find((m) => m.id.endsWith(`-${gmid}`));
+    const parsedScorecard = vxRes.ok
+      ? extractStructuredScorecard([vxRes.data], {
+          gmid,
+          runner1: dbgMatch?.runners?.[0]?.name || '',
+          runner2: dbgMatch?.runners?.[1]?.name || '',
+        })
+      : null;
     const rawObj = vxRes.ok && vxRes.data && typeof vxRes.data === 'object' ? vxRes.data : null;
     const nestedDataObj = rawObj?.data && typeof rawObj.data === 'object' && !Array.isArray(rawObj.data) ? rawObj.data : null;
     res.json({
@@ -12766,10 +12925,16 @@ async function startServer(): Promise<void> {
       res.json(cached.data);
       return;
     }
+    const matchObj = db.matches.find((m) => m.id.endsWith(`-${gmid}`));
+    const scOpts = {
+      gmid,
+      runner1: String(matchObj?.runners?.[0]?.name || req.query.t1 || '').trim(),
+      runner2: String(matchObj?.runners?.[1]?.name || req.query.t2 || '').trim(),
+    };
     // Primary: exact documented Live Match Scoreboard endpoint (/vazirexch/gamedata?gmid=...)
     const vxRes = await diamondFetchJson('/vazirexch/gamedata', { gmid });
     const sources: any[] = vxRes.ok ? [vxRes.data] : [];
-    let scorecard = vxRes.ok ? extractStructuredScorecard(sources) : null;
+    let scorecard = vxRes.ok ? extractStructuredScorecard(sources, scOpts) : null;
     let primaryData: any = vxRes.ok ? vxRes.data : null;
 
     // Also probe gamedataPrivate & dedicated scorecard endpoints if batters/bowlers/balls are still missing
@@ -12795,7 +12960,7 @@ async function startServer(): Promise<void> {
         }
       }
       if (sources.length > 0) {
-        scorecard = extractStructuredScorecard(sources);
+        scorecard = extractStructuredScorecard(sources, scOpts);
       }
     }
 

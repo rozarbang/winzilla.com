@@ -1907,6 +1907,8 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
         const scQs = new URLSearchParams();
         if (force) scQs.set('refresh', '1');
         if (etId) scQs.set('etId', etId);
+        if (baseSelectedMatch.runners?.[0]?.name) scQs.set('t1', baseSelectedMatch.runners[0].name);
+        if (baseSelectedMatch.runners?.[1]?.name) scQs.set('t2', baseSelectedMatch.runners[1].name);
         const res = await fetch(
           `/api/diamond/sports/scoreboard/${encodeURIComponent(gmid)}${scQs.toString() ? `?${scQs.toString()}` : ''}`
         );
@@ -4368,7 +4370,15 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                   const activeScoreObj = isTeam2Batting ? s2 : s1;
                   const activeScoreOvDisplay = isTeam2Batting ? displayScore2Ov : displayScore1Ov;
                   const activeInnsLabel = isTeam2Batting ? '2nd inns' : '1st inns';
-                  const formatLabel = sc?.matchFormat || (selectedMatch.sport === 'cricket' ? 'CRICKET' : selectedMatch.sport.toUpperCase());
+                  const rawFmt = String(sc?.matchFormat || '').trim();
+                  const formatLabel =
+                    rawFmt && !/^(match|game|live|sports|sport)$/i.test(rawFmt)
+                      ? rawFmt
+                      : /twenty20|t20/i.test(selectedMatch.league || '')
+                      ? 'T20'
+                      : selectedMatch.sport === 'cricket'
+                      ? 'CRICKET'
+                      : selectedMatch.sport.toUpperCase();
                   const venueLine = [formatLabel, sc?.venue || selectedMatch.league].filter(Boolean).join(' • ');
 
                   const ballDecisionMeta = (token?: string, isRunning?: boolean) => {
@@ -4453,11 +4463,13 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                       baseball: '7511',
                     };
                     const scEtId = scEtMap[selectedMatch.sport] || '';
+                    const scQs = new URLSearchParams({ refresh: '1' });
+                    if (scEtId) scQs.set('etId', scEtId);
+                    if (selectedMatch.runners?.[0]?.name) scQs.set('t1', selectedMatch.runners[0].name);
+                    if (selectedMatch.runners?.[1]?.name) scQs.set('t2', selectedMatch.runners[1].name);
                     try {
                       const r = await fetch(
-                        `/api/diamond/sports/scoreboard/${encodeURIComponent(gmid)}?refresh=1${
-                          scEtId ? `&etId=${encodeURIComponent(scEtId)}` : ''
-                        }`
+                        `/api/diamond/sports/scoreboard/${encodeURIComponent(gmid)}?${scQs.toString()}`
                       );
                       if (!r.ok) return;
                       const j = await r.json();
@@ -4748,7 +4760,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                     ))
                                   ) : (
                                     <div className="px-2.5 py-3 text-[11px] text-slate-400 font-semibold">
-                                      Live batters updating...
+                                      {activeScoreObj.main ? 'Player feed not provided for this match' : 'Live batters updating...'}
                                     </div>
                                   )}
                                 </div>
