@@ -11488,15 +11488,15 @@ async function startServer(): Promise<void> {
   };
 
   const getCuratedCasinoGames = () => [
-    { gType: '1day-dragon-tiger', gmid: 'dt-1day', name: '1 Day Dragon Tiger', category: 'Dragon Tiger', provider: 'Diamond', minBet: 100, maxBet: 200000, thumbnail: 'https://images.unsplash.com/photo-1511193311914-0346f16efe90?w=400&q=80' },
-    { gType: 'dragon-tiger', gmid: 'dt-live', name: 'Dragon Tiger', category: 'Dragon Tiger', provider: 'Diamond', minBet: 100, maxBet: 200000, thumbnail: 'https://images.unsplash.com/photo-1518609878373-06d740f60d8b?w=400&q=80' },
-    { gType: 'aviator-spribe', gmid: 'av-01', name: 'Aviator', category: 'Crash', provider: 'Spribe', minBet: 10, maxBet: 100000, thumbnail: 'https://images.unsplash.com/photo-1541185933-ef5d8ed016c2?w=400&q=80' },
-    { gType: 'gates-of-olympus', gmid: 'slot-goo', name: 'Gates of Olympus', category: 'Slots', provider: 'Pragmatic Play', minBet: 10, maxBet: 50000, thumbnail: 'https://images.unsplash.com/photo-1518709268805-4e9042af9f23?w=400&q=80' },
-    { gType: 'sweet-bonanza', gmid: 'slot-sb', name: 'Sweet Bonanza', category: 'Slots', provider: 'Pragmatic Play', minBet: 10, maxBet: 50000, thumbnail: 'https://images.unsplash.com/photo-1579783900882-c0d3dad7b119?w=400&q=80' },
-    { gType: 'fortune-tiger', gmid: 'slot-ft', name: 'Fortune Tiger', category: 'Slots', provider: 'PG Soft', minBet: 10, maxBet: 50000, thumbnail: 'https://images.unsplash.com/photo-1563089145-599997674d42?w=400&q=80' },
-    { gType: 'spaceman', gmid: 'crash-sp', name: 'Spaceman', category: 'Crash', provider: 'Pragmatic Play', minBet: 10, maxBet: 100000, thumbnail: 'https://images.unsplash.com/photo-1451187580459-43490279c0fa?w=400&q=80' },
-    { gType: 'andar-bahar', gmid: 'ab-live', name: 'Andar Bahar', category: 'Card', provider: 'Diamond', minBet: 100, maxBet: 200000, thumbnail: 'https://images.unsplash.com/photo-1522069169874-c58ec4b76be5?w=400&q=80' },
-    { gType: 'teen-patti-2020', gmid: 'tp-20', name: 'Teen Patti 20-20', category: 'Card', provider: 'Diamond', minBet: 100, maxBet: 200000, thumbnail: 'https://images.unsplash.com/photo-1534447677768-be436bb09401?w=400&q=80' },
+    { gType: 'aviator-spribe', gmid: 'av-01', name: 'Aviator', category: 'Crash', provider: 'Spribe', minBet: 10, maxBet: 100000, thumbnail: '' },
+    { gType: '1day-dragon-tiger', gmid: 'dt-1day', name: '1 Day Dragon Tiger', category: 'Dragon Tiger', provider: 'Diamond', minBet: 100, maxBet: 200000, thumbnail: '' },
+    { gType: 'dragon-tiger', gmid: 'dt-live', name: 'Dragon Tiger', category: 'Dragon Tiger', provider: 'Diamond', minBet: 100, maxBet: 200000, thumbnail: '' },
+    { gType: 'gates-of-olympus', gmid: 'slot-goo', name: 'Gates of Olympus', category: 'Slots', provider: 'Pragmatic Play', minBet: 10, maxBet: 50000, thumbnail: '' },
+    { gType: 'sweet-bonanza', gmid: 'slot-sb', name: 'Sweet Bonanza', category: 'Slots', provider: 'Pragmatic Play', minBet: 10, maxBet: 50000, thumbnail: '' },
+    { gType: 'fortune-tiger', gmid: 'slot-ft', name: 'Fortune Tiger', category: 'Slots', provider: 'PG Soft', minBet: 10, maxBet: 50000, thumbnail: '' },
+    { gType: 'spaceman', gmid: 'crash-sp', name: 'Spaceman', category: 'Crash', provider: 'Pragmatic Play', minBet: 10, maxBet: 100000, thumbnail: '' },
+    { gType: 'andar-bahar', gmid: 'ab-live', name: 'Andar Bahar', category: 'Card', provider: 'Diamond', minBet: 100, maxBet: 200000, thumbnail: '' },
+    { gType: 'teen-patti-2020', gmid: 'tp-20', name: 'Teen Patti 20-20', category: 'Card', provider: 'Diamond', minBet: 100, maxBet: 200000, thumbnail: '' },
   ];
 
   const fetchDiamondCasinoMasterList = async (force = false) => {
