@@ -57,6 +57,7 @@ import type {
   MatchMarket,
   NexxIntegrationStatus,
   PLTrends30d,
+  RefillBonusRecord,
   SdmMultiPermission,
   SettlementRecord,
   ShortLinkItem,
@@ -96,7 +97,9 @@ type AdminView =
   | 'pl_statement'
   | 'affiliate_report'
   | 'market_analysis'
-  | 'game_apis';
+  | 'game_apis'
+  | 'whatsapp_link'
+  | 'bonus';
 
 interface AdminPortalProps {
   token: string | null;
@@ -302,6 +305,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const [ledger, setLedger] = useState<LedgerEntry[]>([]);
   const [settlements, setSettlements] = useState<SettlementRecord[]>([]);
   const [dwRequests, setDwRequests] = useState<DepositWithdrawRequest[]>([]);
+  const [refillBonusRecords, setRefillBonusRecords] = useState<RefillBonusRecord[]>([]);
   const [history, setHistory] = useState<UserHistoryEntry[]>([]);
   const [plTrends30d, setPlTrends30d] = useState<PLTrends30d>({ branches: [], series: [] });
   const [lastAutoSettlementSummary, setLastAutoSettlementSummary] = useState<AutoSettlementSummary | null>(null);
@@ -318,6 +322,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const [supportDirty, setSupportDirty] = useState(false);
   const [supportBusy, setSupportBusy] = useState(false);
   const [supportError, setSupportError] = useState('');
+  const [branchWhatsappDrafts, setBranchWhatsappDrafts] = useState<Record<string, string>>({});
+  const [branchWhatsappBusyId, setBranchWhatsappBusyId] = useState<string | null>(null);
+  const [branchWhatsappError, setBranchWhatsappError] = useState('');
+  const [branchWhatsappSearch, setBranchWhatsappSearch] = useState('');
 
   // Main Admin (SDM) Live Bonus Campaign Editor state
   const [bonusConfigDraft, setBonusConfigDraft] = useState<BonusConfig>({
@@ -331,10 +339,13 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     maxBonusAmount: 15000,
     minDeposit: 500,
     wagerMultiplier: 3,
+    refillBonusEnabled: false,
+    refillBonusPercent: 5,
   });
   const [bonusDirty, setBonusDirty] = useState(false);
   const [bonusBusy, setBonusBusy] = useState(false);
   const [bonusError, setBonusError] = useState('');
+  const [bonusListSearch, setBonusListSearch] = useState('');
 
   // Main Admin (SDM) Live Domain, Backup Mirrors & Short Link Manager state
   const [domainConfigDraft, setDomainConfigDraft] = useState<DomainConfig>({
@@ -611,8 +622,11 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         return hasSdmPerm('reports');
       case 'market_analysis':
         return hasSdmPerm('risk_management');
+      case 'bonus':
+        return hasSdmPerm('dashboard');
       case 'branch_hierarchy':
       case 'game_apis':
+      case 'whatsapp_link':
         return isPrimarySdm;
       default:
         return false;
@@ -645,7 +659,12 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     } else if (!isAdminRoot) {
       if (activeView === 'settlement_page') {
         setActiveView('settlement_report');
-      } else if (activeView === 'branch_hierarchy' || activeView === 'game_apis' || activeView === 'dw_requests') {
+      } else if (
+        activeView === 'branch_hierarchy' ||
+        activeView === 'game_apis' ||
+        activeView === 'dw_requests' ||
+        activeView === 'whatsapp_link'
+      ) {
         setActiveView('dashboard');
       }
     } else if (isMultiLoginStaff) {
@@ -766,7 +785,19 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         setLedger(data.ledger || []);
         setSettlements(data.settlements || []);
         setDwRequests(data.dwRequests || []);
+        setRefillBonusRecords(data.refillBonusRecords || []);
         setHistory(data.history || []);
+        if (Array.isArray(data.accounts)) {
+          setBranchWhatsappDrafts((prev) => {
+            const next = { ...prev };
+            for (const acc of data.accounts as AccountPublic[]) {
+              if ((acc.role === 'SM' || acc.role === 'M' || acc.role === 'BR') && next[acc.id] === undefined) {
+                next[acc.id] = acc.supportWhatsapp || '';
+              }
+            }
+            return next;
+          });
+        }
         if (data.plTrends30d) {
           setPlTrends30d(data.plTrends30d);
         }
@@ -993,6 +1024,44 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       setSupportError('Network error while saving support settings.');
     } finally {
       setSupportBusy(false);
+    }
+  };
+
+  const handleSaveBranchWhatsapp = async (branch: AccountPublic) => {
+    if (!token || !isAdminRoot) return;
+    setBranchWhatsappError('');
+    setBranchWhatsappBusyId(branch.id);
+    const linkVal = (branchWhatsappDrafts[branch.id] ?? branch.supportWhatsapp ?? '').trim();
+    try {
+      const res = await fetch(`/api/admin/branches/${encodeURIComponent(branch.id)}/whatsapp-support`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          supportWhatsapp: linkVal,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setBranchWhatsappError(data.error || `Unable to update WhatsApp link for ${branch.username}.`);
+      } else {
+        const updatedWa = data.branch?.supportWhatsapp || '';
+        setBranchWhatsappDrafts((prev) => ({ ...prev, [branch.id]: updatedWa }));
+        await loadOverview(token);
+        await onBootstrapRefresh();
+        cloudSync?.syncNow();
+        setAdminToast(
+          updatedWa
+            ? `${branch.username} WhatsApp Support ACTIVE! All clients under ${branch.username} now see this link.`
+            : `${branch.username} WhatsApp Support cleared (clients will use Site Default).`
+        );
+      }
+    } catch {
+      setBranchWhatsappError('Network error while updating branch WhatsApp link.');
+    } finally {
+      setBranchWhatsappBusyId(null);
     }
   };
 
@@ -1984,8 +2053,14 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         setDwActionModal(null);
         setDwActionReason('');
         setDwActionPayoutUtr('');
+        const rb = data.refillBonus;
+        const bonusNote = rb?.applied
+          ? ` · Bonus +${Number(rb.bonusAmount).toLocaleString()} (${rb.bonusPercent}%) added & cut from Dashboard`
+          : rb?.warning
+          ? ` · Note: ${rb.warning}`
+          : '';
         setAdminToast(
-          `${r.status}: ${r.type} of ${r.amount.toLocaleString()} for ${r.username} (${r.decisionReason || 'Updated'}) — by ${r.processedBy}.`
+          `${r.status}: ${r.type} of ${r.amount.toLocaleString()} for ${r.username} (${r.decisionReason || 'Updated'}) — by ${r.processedBy}${bonusNote}.`
         );
         await loadOverview(token);
       }
@@ -3394,6 +3469,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           primaryDashboard={primaryDashboard || undefined}
           accounts={accounts}
           dwRequests={dwRequests}
+          bonusConfig={bonusConfigDraft}
+          refillBonusRecords={refillBonusRecords}
           sessionExpiresAt={sessionExpiresAt}
           loadingOverview={loadingOverview}
           adminToast={adminToast}
@@ -3755,6 +3832,45 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                       <span>Game APIs &amp; Casino</span>
                     </button>
                   )}
+
+                  {isAdminRoot && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveView('whatsapp_link');
+                        setOpenDropdown(null);
+                      }}
+                      className={`px-3.5 py-1.5 rounded-md border text-xs sm:text-sm font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
+                        activeView === 'whatsapp_link'
+                          ? 'border-emerald-400 bg-emerald-500/20 text-emerald-300'
+                          : 'border-emerald-400/50 text-emerald-300 hover:border-emerald-300'
+                      }`}
+                    >
+                      <MessageCircle className="w-3.5 h-3.5" />
+                      <span>WhatsApp Link</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveView('bonus');
+                      setOpenDropdown(null);
+                    }}
+                    className={`px-3.5 py-1.5 rounded-md border text-xs sm:text-sm font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
+                      activeView === 'bonus'
+                        ? 'border-violet-400 bg-violet-500/20 text-violet-200'
+                        : 'border-violet-400/50 text-violet-200 hover:border-violet-300'
+                    }`}
+                  >
+                    <Gift className="w-3.5 h-3.5" />
+                    <span>Bonus</span>
+                    <span
+                      className={`w-2 h-2 rounded-full ${
+                        bonusConfigDraft.refillBonusEnabled ? 'bg-emerald-400' : 'bg-slate-400'
+                      }`}
+                    />
+                  </button>
                 </>
               )}
             </nav>
@@ -3911,6 +4027,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               {activeView === 'affiliate_report' && 'Affiliate Daily Report'}
               {activeView === 'market_analysis' && 'Market Analysis & Exposure'}
               {activeView === 'game_apis' && 'Per-Game Custom API & Casino Hub'}
+              {activeView === 'whatsapp_link' && 'WhatsApp Link & Branch Customer Support'}
+              {activeView === 'bonus' && 'Refill Bonus (5%) & Promo History'}
             </h1>
             <div className="text-xs text-neutral-300 mt-1 tabular-nums flex flex-wrap items-center gap-x-4 gap-y-1">
               <span>
@@ -4698,350 +4816,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               </>
             )}
 
-            {/* SDM Global Site Support (Mobile / WhatsApp Link) & Direct APK Download URL */}
-            {isAdminRoot && (
-              <section className="rounded-lg bg-white border border-amber-300 shadow-sm overflow-hidden">
-                <div className="bg-[#14120a] text-white px-5 py-3 flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <h2 className="font-display font-bold text-base text-[#f5cc2e] flex items-center gap-2">
-                      <Smartphone className="w-4 h-4 text-[#f5cc2e]" />
-                      <span>Site Support (WhatsApp / Mobile) &amp; Android APK Download</span>
-                    </h2>
-                    <p className="text-[11px] text-neutral-300">
-                      Update Customer Support Mobile Number, WhatsApp Link, and direct Android APK URL directly across the entire Client Exchange site.
-                    </p>
-                  </div>
-                </div>
-                <form onSubmit={handleSaveSupportSettings} className="p-4 sm:p-5 space-y-3 text-xs">
-                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
-                    <div>
-                      <label className="block font-bold text-slate-700 mb-1 flex items-center gap-1.5">
-                        <Phone className="w-3.5 h-3.5 text-amber-700" />
-                        Site Support Mobile Number
-                      </label>
-                      <input
-                        type="text"
-                        value={supportPhoneDraft}
-                        onChange={(e) => {
-                          setSupportDirty(true);
-                          setSupportPhoneDraft(e.target.value);
-                        }}
-                        placeholder="+919876543210"
-                        className="w-full px-3 py-2 rounded-md border border-slate-300 font-mono text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500"
-                      />
-                    </div>
-                    <div>
-                      <label className="block font-bold text-slate-700 mb-1 flex items-center gap-1.5">
-                        <MessageCircle className="w-3.5 h-3.5 text-emerald-700" />
-                        Site WhatsApp Link or Number
-                      </label>
-                      <input
-                        type="text"
-                        value={supportWhatsappDraft}
-                        onChange={(e) => {
-                          setSupportDirty(true);
-                          setSupportWhatsappDraft(e.target.value);
-                        }}
-                        placeholder="https://wa.me/919876543210"
-                        className="w-full px-3 py-2 rounded-md border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500"
-                      />
-                    </div>
-                    <div>
-                      <label className="block font-bold text-slate-700 mb-1 flex items-center gap-1.5">
-                        <MessageCircle className="w-3.5 h-3.5 text-amber-700" />
-                        Withdraw Password Reset Link
-                      </label>
-                      <input
-                        type="text"
-                        value={withdrawPwResetUrlDraft}
-                        onChange={(e) => {
-                          setSupportDirty(true);
-                          setWithdrawPwResetUrlDraft(e.target.value);
-                        }}
-                        placeholder="https://wa.me/919876543210 (blank = Site WhatsApp)"
-                        className="w-full px-3 py-2 rounded-md border border-amber-300 bg-amber-50/40 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500"
-                      />
-                    </div>
-                    <div>
-                      <label className="block font-bold text-slate-700 mb-1 flex items-center gap-1.5">
-                        <Download className="w-3.5 h-3.5 text-sky-700" />
-                        Android APK Download URL (Optional)
-                      </label>
-                      <input
-                        type="text"
-                        value={apkDownloadUrlDraft}
-                        onChange={(e) => {
-                          setSupportDirty(true);
-                          setApkDownloadUrlDraft(e.target.value);
-                        }}
-                        placeholder="https://.../winzilla.apk (or leave blank for WebAPK install)"
-                        className="w-full px-3 py-2 rounded-md border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500"
-                      />
-                    </div>
-                  </div>
-                  <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-                    <div className="flex flex-wrap items-center gap-3">
-                      <label className="inline-flex items-center gap-2 font-semibold text-slate-700 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={applySupportToAll}
-                          onChange={(e) => setApplySupportToAll(e.target.checked)}
-                          className="rounded border-slate-300 text-amber-600 focus:ring-amber-500"
-                        />
-                        <span>Apply Support Mobile &amp; WhatsApp directly to all Masters &amp; all Client IDs on site</span>
-                      </label>
-                      {supportWhatsappDraft.trim() && (
-                        <a
-                          href={
-                            /^(https?:\/\/)/i.test(supportWhatsappDraft.trim())
-                              ? supportWhatsappDraft.trim()
-                              : /^(wa\.me|api\.whatsapp\.com|chat\.whatsapp\.com|whatsapp\.com)\//i.test(
-                                  supportWhatsappDraft.trim()
-                                )
-                              ? `https://${supportWhatsappDraft.trim()}`
-                              : `https://wa.me/${supportWhatsappDraft.replace(/\D/g, '')}`
-                          }
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-100 text-emerald-800 font-bold hover:bg-emerald-200"
-                        >
-                          <MessageCircle className="w-3.5 h-3.5" />
-                          <span>Test WhatsApp Link</span>
-                        </a>
-                      )}
-                      {(() => {
-                        const raw = withdrawPwResetUrlDraft.trim();
-                        if (!raw) return null;
-                        const candidate = /^(https?:\/\/)/i.test(raw)
-                          ? raw
-                          : /^(wa\.me|api\.whatsapp\.com|chat\.whatsapp\.com|whatsapp\.com)\//i.test(raw)
-                          ? `https://${raw}`
-                          : /^[+\d\s()-]{8,24}$/.test(raw)
-                          ? `https://wa.me/${raw.replace(/\D/g, '')}`
-                          : '';
-                        if (!candidate) return null;
-                        try {
-                          const parsed = new URL(candidate);
-                          if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
-                        } catch {
-                          return null;
-                        }
-                        return (
-                          <a
-                            href={candidate}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-amber-100 text-amber-900 font-bold hover:bg-amber-200"
-                          >
-                            <MessageCircle className="w-3.5 h-3.5" />
-                            <span>Test W-PW Reset Link</span>
-                          </a>
-                        );
-                      })()}
-                    </div>
-                    <button
-                      type="submit"
-                      disabled={supportBusy}
-                      className="px-5 py-2.5 rounded-md bg-[#f5cc2e] hover:bg-[#eab308] text-[#14120a] font-extrabold text-xs shadow-sm disabled:opacity-60"
-                    >
-                      {supportBusy ? 'Updating Site...' : 'Save & Activate Live Now'}
-                    </button>
-                  </div>
-                  {supportError && (
-                    <div className="p-2.5 rounded bg-rose-50 border border-rose-200 text-rose-700 font-semibold">
-                      {supportError}
-                    </div>
-                  )}
-                </form>
-              </section>
-            )}
-
-            {/* SDM Live Bonus Campaign Editor (Saves & Publishes Live to Client Site Immediately) */}
-            {isAdminRoot && (
-              <section className="rounded-lg bg-white border border-violet-300 shadow-sm overflow-hidden">
-                <div className="bg-[#1b112c] text-white px-5 py-3 flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <h2 className="font-display font-bold text-base text-[#f5cc2e] flex items-center gap-2">
-                      <Gift className="w-4 h-4 text-violet-300" />
-                      <span>Client Bonus Code &amp; 3x Wagering Campaign (Live)</span>
-                    </h2>
-                    <p className="text-[11px] text-violet-200">
-                      Set how much bonus to give, the promo code, and wagering multiplier (default 3x real-money bet before bonus unlocks to withdraw or play). Saving pushes live immediately.
-                    </p>
-                  </div>
-                  <label className="inline-flex items-center gap-2 text-xs font-bold bg-white/10 px-3 py-1.5 rounded-md cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={bonusConfigDraft.enabled}
-                      onChange={(e) => {
-                        setBonusDirty(true);
-                        setBonusConfigDraft((prev) => ({ ...prev, enabled: e.target.checked }));
-                      }}
-                      className="rounded border-white/30 text-violet-500"
-                    />
-                    <span>{bonusConfigDraft.enabled ? 'Campaign LIVE' : 'Campaign PAUSED'}</span>
-                  </label>
-                </div>
-
-                <form onSubmit={handleSaveBonusConfig} className="p-4 sm:p-5 space-y-3 text-xs">
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                    <div>
-                      <label className="block font-bold text-slate-700 mb-1">Bonus Code (Client Applies)</label>
-                      <input
-                        type="text"
-                        value={bonusConfigDraft.bonusCode}
-                        onChange={(e) => {
-                          setBonusDirty(true);
-                          setBonusConfigDraft((prev) => ({
-                            ...prev,
-                            bonusCode: e.target.value.toUpperCase(),
-                          }));
-                        }}
-                        placeholder="WIN500"
-                        className="w-full px-3 py-2 rounded-md border border-slate-300 font-mono uppercase text-sm font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-violet-500"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block font-bold text-slate-700 mb-1">Bonus Type</label>
-                      <select
-                        value={bonusConfigDraft.bonusMode}
-                        onChange={(e) => {
-                          setBonusDirty(true);
-                          setBonusConfigDraft((prev) => ({
-                            ...prev,
-                            bonusMode: e.target.value === 'FIXED' ? 'FIXED' : 'PERCENT_DEPOSIT',
-                          }));
-                        }}
-                        className="w-full px-3 py-2 rounded-md border border-slate-300 text-sm text-slate-900 bg-white focus:outline-none focus:ring-2 focus:ring-violet-500"
-                      >
-                        <option value="PERCENT_DEPOSIT">% on Deposit Amount</option>
-                        <option value="FIXED">Fixed Bonus Amount (₹ / Pts)</option>
-                      </select>
-                    </div>
-
-                    {bonusConfigDraft.bonusMode === 'FIXED' ? (
-                      <div>
-                        <label className="block font-bold text-slate-700 mb-1">Fixed Bonus Amount</label>
-                        <input
-                          type="number"
-                          min={1}
-                          value={bonusConfigDraft.fixedAmount}
-                          onChange={(e) => {
-                            setBonusDirty(true);
-                            setBonusConfigDraft((prev) => ({ ...prev, fixedAmount: Number(e.target.value) }));
-                          }}
-                          className="w-full px-3 py-2 rounded-md border border-slate-300 font-mono text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-violet-500"
-                        />
-                      </div>
-                    ) : (
-                      <div>
-                        <label className="block font-bold text-slate-700 mb-1">Bonus Percentage (%)</label>
-                        <input
-                          type="number"
-                          min={1}
-                          max={1000}
-                          value={bonusConfigDraft.bonusPercent}
-                          onChange={(e) => {
-                            setBonusDirty(true);
-                            setBonusConfigDraft((prev) => ({ ...prev, bonusPercent: Number(e.target.value) }));
-                          }}
-                          className="w-full px-3 py-2 rounded-md border border-slate-300 font-mono text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-violet-500"
-                        />
-                      </div>
-                    )}
-
-                    <div>
-                      <label className="block font-bold text-slate-700 mb-1">Real-Money Wager Multiplier (x)</label>
-                      <input
-                        type="number"
-                        min={1}
-                        max={50}
-                        value={bonusConfigDraft.wagerMultiplier}
-                        onChange={(e) => {
-                          setBonusDirty(true);
-                          setBonusConfigDraft((prev) => ({ ...prev, wagerMultiplier: Number(e.target.value) }));
-                        }}
-                        className="w-full px-3 py-2 rounded-md border border-slate-300 font-mono text-sm font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-violet-500"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                    <div>
-                      <label className="block font-bold text-slate-700 mb-1">Max Bonus Cap (0 = No Cap)</label>
-                      <input
-                        type="number"
-                        min={0}
-                        value={bonusConfigDraft.maxBonusAmount}
-                        onChange={(e) => {
-                          setBonusDirty(true);
-                          setBonusConfigDraft((prev) => ({ ...prev, maxBonusAmount: Number(e.target.value) }));
-                        }}
-                        className="w-full px-3 py-2 rounded-md border border-slate-300 font-mono text-sm text-slate-900"
-                      />
-                    </div>
-                    <div>
-                      <label className="block font-bold text-slate-700 mb-1">Min Qualifying Deposit</label>
-                      <input
-                        type="number"
-                        min={0}
-                        value={bonusConfigDraft.minDeposit}
-                        onChange={(e) => {
-                          setBonusDirty(true);
-                          setBonusConfigDraft((prev) => ({ ...prev, minDeposit: Number(e.target.value) }));
-                        }}
-                        className="w-full px-3 py-2 rounded-md border border-slate-300 font-mono text-sm text-slate-900"
-                      />
-                    </div>
-                    <div>
-                      <label className="block font-bold text-slate-700 mb-1">Banner Title</label>
-                      <input
-                        type="text"
-                        value={bonusConfigDraft.title}
-                        onChange={(e) => {
-                          setBonusDirty(true);
-                          setBonusConfigDraft((prev) => ({ ...prev, title: e.target.value }));
-                        }}
-                        placeholder="Welcome Joining Bonus"
-                        className="w-full px-3 py-2 rounded-md border border-slate-300 text-sm text-slate-900"
-                      />
-                    </div>
-                    <div>
-                      <label className="block font-bold text-slate-700 mb-1">Subtitle / Terms Note</label>
-                      <input
-                        type="text"
-                        value={bonusConfigDraft.subtitle}
-                        onChange={(e) => {
-                          setBonusDirty(true);
-                          setBonusConfigDraft((prev) => ({ ...prev, subtitle: e.target.value }));
-                        }}
-                        placeholder="Complete 3x real-money bets to unlock"
-                        className="w-full px-3 py-2 rounded-md border border-slate-300 text-sm text-slate-900"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-                    <span className="text-[11px] text-slate-600">
-                      Rule: Player applies <strong>{bonusConfigDraft.bonusCode}</strong> → bonus goes to Locked Bonus Wallet → player places <strong>{bonusConfigDraft.wagerMultiplier}x</strong> real-money bets first → bonus auto-unlocks for betting or withdrawal.
-                    </span>
-                    <button
-                      type="submit"
-                      disabled={bonusBusy}
-                      className="px-5 py-2.5 rounded-md bg-violet-700 hover:bg-violet-800 text-white font-extrabold text-xs shadow-sm disabled:opacity-60"
-                    >
-                      {bonusBusy ? 'Publishing Live...' : 'Save Bonus & Publish Live'}
-                    </button>
-                  </div>
-                  {bonusError && (
-                    <div className="p-2.5 rounded bg-rose-50 border border-rose-200 text-rose-700 font-semibold">
-                      {bonusError}
-                    </div>
-                  )}
-                </form>
-              </section>
-            )}
+            {/* Site Support & Bonus editors moved to dedicated WhatsApp Link & Bonus tabs */}
 
             {/* SDM Live Domains, Backup Mirrors & Short Link Manager (/c, /m, /go/:slug) */}
             {isAdminRoot && (() => {
@@ -5839,6 +5614,655 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             )}
           </>
         )}
+
+        {/* 1A. DEDICATED WHATSAPP LINK TAB (SDM ONLY: Site Support + Per-Master/Branch WhatsApp List) */}
+        {activeView === 'whatsapp_link' && isAdminRoot && (() => {
+          const branchList = accounts
+            .filter((u) => (u.role === 'SM' || u.role === 'M' || u.role === 'BR') && !u.isMultiLogin)
+            .filter((u) => {
+              const q = branchWhatsappSearch.trim().toLowerCase();
+              if (!q) return true;
+              return (
+                u.username.toLowerCase().includes(q) ||
+                (u.branchName || '').toLowerCase().includes(q) ||
+                (u.displayName || '').toLowerCase().includes(q)
+              );
+            })
+            .sort((a, b) => a.username.localeCompare(b.username));
+          const toSafeWaHref = (raw: string) => {
+            const v = raw.trim();
+            if (!v) return '';
+            const candidate = /^(https?:\/\/)/i.test(v)
+              ? v
+              : /^(wa\.me|api\.whatsapp\.com|chat\.whatsapp\.com|whatsapp\.com)\//i.test(v)
+              ? `https://${v}`
+              : /^[+\d\s()-]{8,24}$/.test(v)
+              ? `https://wa.me/${v.replace(/\D/g, '')}`
+              : '';
+            if (!candidate) return '';
+            try {
+              const p = new URL(candidate);
+              return p.protocol === 'https:' || p.protocol === 'http:' ? p.toString() : '';
+            } catch {
+              return '';
+            }
+          };
+          return (
+            <div className="space-y-5">
+              {/* Site Support (WhatsApp / Mobile) & Android APK Download */}
+              <section className="rounded-lg bg-white border border-amber-300 shadow-sm overflow-hidden">
+                <div className="bg-[#14120a] text-white px-5 py-3 flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 className="font-display font-bold text-base text-[#f5cc2e] flex items-center gap-2">
+                      <Smartphone className="w-4 h-4 text-[#f5cc2e]" />
+                      <span>Site Support (WhatsApp / Mobile) &amp; Android APK Download</span>
+                    </h2>
+                    <p className="text-[11px] text-neutral-300">
+                      Update global Customer Support / Branch Support fallback number, WhatsApp Link, Withdraw PW Reset link, and direct Android APK URL.
+                    </p>
+                  </div>
+                </div>
+                <form onSubmit={handleSaveSupportSettings} className="p-4 sm:p-5 space-y-3 text-xs">
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1 flex items-center gap-1.5">
+                        <Phone className="w-3.5 h-3.5 text-amber-700" />
+                        Site Support Mobile Number
+                      </label>
+                      <input
+                        type="text"
+                        value={supportPhoneDraft}
+                        onChange={(e) => {
+                          setSupportDirty(true);
+                          setSupportPhoneDraft(e.target.value);
+                        }}
+                        placeholder="+919876543210"
+                        className="w-full px-3 py-2 rounded-md border border-slate-300 font-mono text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1 flex items-center gap-1.5">
+                        <MessageCircle className="w-3.5 h-3.5 text-emerald-700" />
+                        Site WhatsApp Link or Number
+                      </label>
+                      <input
+                        type="text"
+                        value={supportWhatsappDraft}
+                        onChange={(e) => {
+                          setSupportDirty(true);
+                          setSupportWhatsappDraft(e.target.value);
+                        }}
+                        placeholder="https://wa.me/919876543210"
+                        className="w-full px-3 py-2 rounded-md border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1 flex items-center gap-1.5">
+                        <MessageCircle className="w-3.5 h-3.5 text-amber-700" />
+                        Withdraw Password Reset Link
+                      </label>
+                      <input
+                        type="text"
+                        value={withdrawPwResetUrlDraft}
+                        onChange={(e) => {
+                          setSupportDirty(true);
+                          setWithdrawPwResetUrlDraft(e.target.value);
+                        }}
+                        placeholder="https://wa.me/919876543210 (blank = Site WhatsApp)"
+                        className="w-full px-3 py-2 rounded-md border border-amber-300 bg-amber-50/40 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1 flex items-center gap-1.5">
+                        <Download className="w-3.5 h-3.5 text-sky-700" />
+                        Android APK Download URL (Optional)
+                      </label>
+                      <input
+                        type="text"
+                        value={apkDownloadUrlDraft}
+                        onChange={(e) => {
+                          setSupportDirty(true);
+                          setApkDownloadUrlDraft(e.target.value);
+                        }}
+                        placeholder="https://.../winzilla.apk (or blank for WebAPK)"
+                        className="w-full px-3 py-2 rounded-md border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500"
+                      />
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                    <div className="flex flex-wrap items-center gap-3">
+                      <label className="inline-flex items-center gap-2 font-semibold text-slate-700 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={applySupportToAll}
+                          onChange={(e) => setApplySupportToAll(e.target.checked)}
+                          className="rounded border-slate-300 text-amber-600 focus:ring-amber-500"
+                        />
+                        <span>Apply to all Masters &amp; Clients right now (uncheck to keep custom per-branch links)</span>
+                      </label>
+                      {toSafeWaHref(supportWhatsappDraft) && (
+                        <a
+                          href={toSafeWaHref(supportWhatsappDraft)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-100 text-emerald-800 font-bold hover:bg-emerald-200"
+                        >
+                          <MessageCircle className="w-3.5 h-3.5" />
+                          <span>Test WhatsApp Link</span>
+                        </a>
+                      )}
+                      {toSafeWaHref(withdrawPwResetUrlDraft) && (
+                        <a
+                          href={toSafeWaHref(withdrawPwResetUrlDraft)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-amber-100 text-amber-900 font-bold hover:bg-amber-200"
+                        >
+                          <MessageCircle className="w-3.5 h-3.5" />
+                          <span>Test W-PW Reset Link</span>
+                        </a>
+                      )}
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={supportBusy}
+                      className="px-5 py-2.5 rounded-md bg-[#f5cc2e] hover:bg-[#eab308] text-[#14120a] font-extrabold text-xs shadow-sm disabled:opacity-60"
+                    >
+                      {supportBusy ? 'Updating Site...' : 'Save & Activate Live Now'}
+                    </button>
+                  </div>
+                  {supportError && (
+                    <div className="p-2.5 rounded bg-rose-50 border border-rose-200 text-rose-700 font-semibold">
+                      {supportError}
+                    </div>
+                  )}
+                </form>
+              </section>
+
+              {/* Master / Branch Individual WhatsApp Support List */}
+              <section className="rounded-lg bg-white border border-emerald-300 shadow-sm overflow-hidden">
+                <div className="bg-[#064e3b] text-white px-5 py-3 flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 className="font-display font-bold text-base text-emerald-100 flex items-center gap-2">
+                      <MessageCircle className="w-4 h-4 text-emerald-300" />
+                      <span>Master / Branch WhatsApp Support List ({branchList.length})</span>
+                    </h2>
+                    <p className="text-[11px] text-emerald-200">
+                      Har Master / Branch (jaise winz101, winz102) ke samne WhatsApp link update karein — update hote hi us branch ke saare clients ko ACTIVE Customer Support / Branch Support link mil jayega.
+                    </p>
+                  </div>
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-emerald-200" />
+                    <input
+                      type="text"
+                      value={branchWhatsappSearch}
+                      onChange={(e) => setBranchWhatsappSearch(e.target.value)}
+                      placeholder="Search winz101..."
+                      className="pl-8 pr-3 py-1.5 rounded-md bg-white/10 border border-emerald-300/40 text-xs text-white placeholder-emerald-200/70 focus:outline-none focus:ring-2 focus:ring-emerald-300"
+                    />
+                  </div>
+                </div>
+                {branchWhatsappError && (
+                  <div className="mx-5 mt-3 p-2.5 rounded bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold">
+                    {branchWhatsappError}
+                  </div>
+                )}
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs border-collapse">
+                    <thead>
+                      <tr className="bg-emerald-50 border-b border-emerald-200 text-emerald-950 uppercase text-[11px]">
+                        <th className="px-4 py-3">Master / Branch</th>
+                        <th className="px-4 py-3">Role</th>
+                        <th className="px-4 py-3 min-w-[280px]">WhatsApp Support Link / Number</th>
+                        <th className="px-4 py-3 text-center">Action</th>
+                        <th className="px-4 py-3 text-center">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200">
+                      {branchList.length === 0 ? (
+                        <tr>
+                          <td colSpan={5} className="py-10 text-center text-slate-500 font-semibold">
+                            No Master / Branch accounts found.
+                          </td>
+                        </tr>
+                      ) : (
+                        branchList.map((branch) => {
+                          const draftVal = branchWhatsappDrafts[branch.id] ?? branch.supportWhatsapp ?? '';
+                          const savedWa = (branch.supportWhatsapp || '').trim();
+                          const isBusy = branchWhatsappBusyId === branch.id;
+                          const testHref = toSafeWaHref(draftVal || savedWa);
+                          return (
+                            <tr key={branch.id} className="hover:bg-slate-50">
+                              <td className="px-4 py-3">
+                                <div className="font-mono font-extrabold text-slate-900">{branch.username}</div>
+                                <div className="text-[11px] text-slate-500">{branch.branchName || branch.displayName}</div>
+                              </td>
+                              <td className="px-4 py-3">
+                                <span className="px-2 py-0.5 rounded bg-slate-100 border border-slate-300 font-bold text-[10px] text-slate-700">
+                                  {branch.role}
+                                </span>
+                              </td>
+                              <td className="px-4 py-3">
+                                <div className="flex items-center gap-2">
+                                  <input
+                                    type="text"
+                                    value={draftVal}
+                                    onChange={(e) =>
+                                      setBranchWhatsappDrafts((prev) => ({
+                                        ...prev,
+                                        [branch.id]: e.target.value,
+                                      }))
+                                    }
+                                    placeholder="https://wa.me/919876543210 or 9876543210"
+                                    className="w-full px-3 py-1.5 rounded border border-slate-300 font-mono text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                                  />
+                                  {testHref && (
+                                    <a
+                                      href={testHref}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="p-1.5 rounded bg-emerald-100 hover:bg-emerald-200 text-emerald-800 shrink-0"
+                                      title="Test WhatsApp Link"
+                                    >
+                                      <ExternalLink className="w-3.5 h-3.5" />
+                                    </a>
+                                  )}
+                                </div>
+                              </td>
+                              <td className="px-4 py-3 text-center whitespace-nowrap">
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => void handleSaveBranchWhatsapp(branch)}
+                                  className="px-4 py-1.5 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs shadow-sm disabled:opacity-60"
+                                >
+                                  {isBusy ? 'Updating...' : 'Update'}
+                                </button>
+                              </td>
+                              <td className="px-4 py-3 text-center whitespace-nowrap">
+                                {savedWa ? (
+                                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300 text-[11px] font-extrabold">
+                                    <span className="w-2 h-2 rounded-full bg-emerald-500" />
+                                    ACTIVE
+                                  </span>
+                                ) : (
+                                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-slate-100 text-slate-600 border border-slate-300 text-[11px] font-bold">
+                                    Site Default
+                                  </span>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+            </div>
+          );
+        })()}
+
+        {/* 1B. DEDICATED BONUS TAB (SDM: Settings + All List · Master: View Branch Status + Bonus List) */}
+        {activeView === 'bonus' && (() => {
+          const filteredBonus = refillBonusRecords.filter((r) => {
+            const q = bonusListSearch.trim().toLowerCase();
+            if (!q) return true;
+            return (
+              r.clientUsername.toLowerCase().includes(q) ||
+              r.branchUsername.toLowerCase().includes(q) ||
+              r.dashboardUsername.toLowerCase().includes(q) ||
+              (r.reference || '').toLowerCase().includes(q)
+            );
+          });
+          const totalBonusGiven = filteredBonus.reduce((s, r) => s + Number(r.bonusAmount || 0), 0);
+          const totalRefillVolume = filteredBonus.reduce((s, r) => s + Number(r.refillAmount || 0), 0);
+          const uniqueClients = new Set(filteredBonus.map((r) => r.clientId)).size;
+          const activePct = Number(bonusConfigDraft.refillBonusPercent ?? 5);
+          return (
+            <div className="space-y-5">
+              {/* Every-Refill Bonus Control Card (5% ON/OFF — SDM controls, Master sees live status) */}
+              <section className="rounded-lg bg-white border border-emerald-300 shadow-sm overflow-hidden">
+                <div className="bg-gradient-to-r from-[#064e3b] to-[#1e1b4b] text-white px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 className="font-display font-bold text-base text-[#f5cc2e] flex items-center gap-2">
+                      <Gift className="w-4 h-4 text-emerald-300" />
+                      <span>Every-Refill Bonus ({activePct}% Auto Bonus · Cut From Dashboard)</span>
+                    </h2>
+                    <p className="text-[11px] text-emerald-100">
+                      Example: Client ₹100 refill kare → {activePct}% (₹{((100 * activePct) / 100).toFixed(2)}) automatically client ID mein add hoga aur connected Dashboard Desk balance se cut hoga.
+                    </p>
+                  </div>
+                  <span
+                    className={`px-3 py-1 rounded-full text-xs font-extrabold border ${
+                      bonusConfigDraft.refillBonusEnabled
+                        ? 'bg-emerald-500 text-white border-emerald-300'
+                        : 'bg-slate-700 text-slate-200 border-slate-500'
+                    }`}
+                  >
+                    {bonusConfigDraft.refillBonusEnabled ? `BONUS ON (${activePct}%)` : 'BONUS OFF'}
+                  </span>
+                </div>
+
+                {isAdminRoot && (
+                  <form onSubmit={handleSaveBonusConfig} className="p-4 sm:p-5 flex flex-wrap items-end justify-between gap-4 text-xs">
+                    <div className="flex flex-wrap items-end gap-4">
+                      <div>
+                        <label className="block font-bold text-slate-700 mb-1">Every-Refill Bonus Toggle</label>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setBonusDirty(true);
+                            setBonusConfigDraft((prev) => ({
+                              ...prev,
+                              refillBonusEnabled: !prev.refillBonusEnabled,
+                            }));
+                          }}
+                          className={`px-4 py-2 rounded-md font-extrabold text-xs border transition-colors ${
+                            bonusConfigDraft.refillBonusEnabled
+                              ? 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-700'
+                              : 'bg-slate-200 hover:bg-slate-300 text-slate-800 border-slate-300'
+                          }`}
+                        >
+                          {bonusConfigDraft.refillBonusEnabled ? '● ON (Click to Turn OFF)' : '○ OFF (Click to Turn ON)'}
+                        </button>
+                      </div>
+                      <div>
+                        <label className="block font-bold text-slate-700 mb-1">Refill Bonus % (Default 5%)</label>
+                        <input
+                          type="number"
+                          min={0}
+                          max={50}
+                          step={0.5}
+                          value={bonusConfigDraft.refillBonusPercent ?? 5}
+                          onChange={(e) => {
+                            setBonusDirty(true);
+                            setBonusConfigDraft((prev) => ({
+                              ...prev,
+                              refillBonusPercent: Number(e.target.value),
+                            }));
+                          }}
+                          className="w-32 px-3 py-2 rounded-md border border-slate-300 font-mono text-sm font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                        />
+                      </div>
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={bonusBusy}
+                      className="px-5 py-2.5 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs shadow-sm disabled:opacity-60"
+                    >
+                      {bonusBusy ? 'Saving...' : 'Save Bonus ON/OFF & %'}
+                    </button>
+                  </form>
+                )}
+              </section>
+
+              {/* Summary KPIs */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div className="rounded-lg bg-white border border-slate-200 p-4 shadow-sm">
+                  <div className="text-[11px] font-bold text-slate-500 uppercase">Total Bonus Given</div>
+                  <div className="text-2xl font-extrabold font-mono text-emerald-700 mt-1">
+                    ₹{totalBonusGiven.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  </div>
+                </div>
+                <div className="rounded-lg bg-white border border-slate-200 p-4 shadow-sm">
+                  <div className="text-[11px] font-bold text-slate-500 uppercase">Total Qualifying Refills</div>
+                  <div className="text-2xl font-extrabold font-mono text-slate-900 mt-1">
+                    ₹{totalRefillVolume.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  </div>
+                </div>
+                <div className="rounded-lg bg-white border border-slate-200 p-4 shadow-sm">
+                  <div className="text-[11px] font-bold text-slate-500 uppercase">Clients Who Received Bonus</div>
+                  <div className="text-2xl font-extrabold font-mono text-violet-700 mt-1">
+                    {uniqueClients} <span className="text-xs font-semibold text-slate-500">({filteredBonus.length} refills)</span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Refill Bonus History Table */}
+              <section className="rounded-lg bg-white border border-slate-200 shadow-sm overflow-hidden">
+                <div className="bg-slate-900 text-white px-5 py-3 flex flex-wrap items-center justify-between gap-3">
+                  <h3 className="font-display font-bold text-sm text-[#f5cc2e]">
+                    Refill Bonus List ({filteredBonus.length})
+                  </h3>
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                    <input
+                      type="text"
+                      value={bonusListSearch}
+                      onChange={(e) => setBonusListSearch(e.target.value)}
+                      placeholder="Search client / branch / UTR..."
+                      className="pl-8 pr-3 py-1.5 rounded bg-white/10 border border-white/20 text-xs text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-[#f5cc2e]"
+                    />
+                  </div>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs border-collapse">
+                    <thead>
+                      <tr className="bg-slate-50 border-b border-slate-200 text-slate-700 uppercase text-[11px]">
+                        <th className="px-4 py-3">Date &amp; Time</th>
+                        <th className="px-4 py-3">Client</th>
+                        <th className="px-4 py-3">Branch / Master</th>
+                        <th className="px-4 py-3 text-right">Refill Amount</th>
+                        <th className="px-4 py-3 text-center">Bonus %</th>
+                        <th className="px-4 py-3 text-right">Bonus Amount</th>
+                        <th className="px-4 py-3">Deducted From Dashboard</th>
+                        <th className="px-4 py-3">Ref / UTR</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200 tabular-nums">
+                      {filteredBonus.length === 0 ? (
+                        <tr>
+                          <td colSpan={8} className="py-10 text-center text-slate-500 font-semibold">
+                            No refill bonus records yet. Turn Bonus ON to auto-credit on every approved refill.
+                          </td>
+                        </tr>
+                      ) : (
+                        filteredBonus.map((rec) => (
+                          <tr key={rec.id} className="hover:bg-slate-50">
+                            <td className="px-4 py-3 whitespace-nowrap text-slate-600">
+                              {new Date(rec.createdAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })}
+                            </td>
+                            <td className="px-4 py-3 font-mono font-bold text-slate-900">{rec.clientUsername}</td>
+                            <td className="px-4 py-3 font-mono text-slate-700">{rec.branchUsername}</td>
+                            <td className="px-4 py-3 text-right font-mono font-bold text-slate-900">
+                              ₹{Number(rec.refillAmount).toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                            </td>
+                            <td className="px-4 py-3 text-center">
+                              <span className="px-2 py-0.5 rounded bg-violet-100 text-violet-800 font-extrabold text-[11px]">
+                                {rec.bonusPercent}%
+                              </span>
+                            </td>
+                            <td className="px-4 py-3 text-right font-mono font-extrabold text-emerald-700">
+                              +₹{Number(rec.bonusAmount).toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                            </td>
+                            <td className="px-4 py-3 font-mono text-rose-700 font-bold">{rec.dashboardUsername}</td>
+                            <td className="px-4 py-3 font-mono text-slate-600">{rec.reference || rec.method}</td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+
+              {/* SDM Promo Code Campaign Editor */}
+              {isAdminRoot && (
+                <section className="rounded-lg bg-white border border-violet-300 shadow-sm overflow-hidden">
+                  <div className="bg-[#1b112c] text-white px-5 py-3 flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <h2 className="font-display font-bold text-base text-[#f5cc2e] flex items-center gap-2">
+                        <Gift className="w-4 h-4 text-violet-300" />
+                        <span>Client Bonus Code &amp; 3x Wagering Campaign (Live)</span>
+                      </h2>
+                      <p className="text-[11px] text-violet-200">
+                        Promo code &amp; wagering multiplier settings for client site banner.
+                      </p>
+                    </div>
+                    <label className="inline-flex items-center gap-2 text-xs font-bold bg-white/10 px-3 py-1.5 rounded-md cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={bonusConfigDraft.enabled}
+                        onChange={(e) => {
+                          setBonusDirty(true);
+                          setBonusConfigDraft((prev) => ({ ...prev, enabled: e.target.checked }));
+                        }}
+                        className="rounded border-white/30 text-violet-500"
+                      />
+                      <span>{bonusConfigDraft.enabled ? 'Campaign LIVE' : 'Campaign PAUSED'}</span>
+                    </label>
+                  </div>
+                  <form onSubmit={handleSaveBonusConfig} className="p-4 sm:p-5 space-y-3 text-xs">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                      <div>
+                        <label className="block font-bold text-slate-700 mb-1">Bonus Code (Client Applies)</label>
+                        <input
+                          type="text"
+                          value={bonusConfigDraft.bonusCode}
+                          onChange={(e) => {
+                            setBonusDirty(true);
+                            setBonusConfigDraft((prev) => ({ ...prev, bonusCode: e.target.value.toUpperCase() }));
+                          }}
+                          className="w-full px-3 py-2 rounded-md border border-slate-300 font-mono uppercase text-sm font-bold text-slate-900"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-bold text-slate-700 mb-1">Bonus Type</label>
+                        <select
+                          value={bonusConfigDraft.bonusMode}
+                          onChange={(e) => {
+                            setBonusDirty(true);
+                            setBonusConfigDraft((prev) => ({
+                              ...prev,
+                              bonusMode: e.target.value === 'FIXED' ? 'FIXED' : 'PERCENT_DEPOSIT',
+                            }));
+                          }}
+                          className="w-full px-3 py-2 rounded-md border border-slate-300 text-sm text-slate-900 bg-white"
+                        >
+                          <option value="PERCENT_DEPOSIT">% on Deposit Amount</option>
+                          <option value="FIXED">Fixed Bonus Amount</option>
+                        </select>
+                      </div>
+                      {bonusConfigDraft.bonusMode === 'FIXED' ? (
+                        <div>
+                          <label className="block font-bold text-slate-700 mb-1">Fixed Bonus Amount</label>
+                          <input
+                            type="number"
+                            min={1}
+                            value={bonusConfigDraft.fixedAmount}
+                            onChange={(e) => {
+                              setBonusDirty(true);
+                              setBonusConfigDraft((prev) => ({ ...prev, fixedAmount: Number(e.target.value) }));
+                            }}
+                            className="w-full px-3 py-2 rounded-md border border-slate-300 font-mono text-sm text-slate-900"
+                          />
+                        </div>
+                      ) : (
+                        <div>
+                          <label className="block font-bold text-slate-700 mb-1">Bonus Percentage (%)</label>
+                          <input
+                            type="number"
+                            min={1}
+                            max={1000}
+                            value={bonusConfigDraft.bonusPercent}
+                            onChange={(e) => {
+                              setBonusDirty(true);
+                              setBonusConfigDraft((prev) => ({ ...prev, bonusPercent: Number(e.target.value) }));
+                            }}
+                            className="w-full px-3 py-2 rounded-md border border-slate-300 font-mono text-sm text-slate-900"
+                          />
+                        </div>
+                      )}
+                      <div>
+                        <label className="block font-bold text-slate-700 mb-1">Real-Money Wager Multiplier (x)</label>
+                        <input
+                          type="number"
+                          min={1}
+                          max={50}
+                          value={bonusConfigDraft.wagerMultiplier}
+                          onChange={(e) => {
+                            setBonusDirty(true);
+                            setBonusConfigDraft((prev) => ({ ...prev, wagerMultiplier: Number(e.target.value) }));
+                          }}
+                          className="w-full px-3 py-2 rounded-md border border-slate-300 font-mono text-sm font-bold text-slate-900"
+                        />
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                      <div>
+                        <label className="block font-bold text-slate-700 mb-1">Max Bonus Cap (0 = No Cap)</label>
+                        <input
+                          type="number"
+                          min={0}
+                          value={bonusConfigDraft.maxBonusAmount}
+                          onChange={(e) => {
+                            setBonusDirty(true);
+                            setBonusConfigDraft((prev) => ({ ...prev, maxBonusAmount: Number(e.target.value) }));
+                          }}
+                          className="w-full px-3 py-2 rounded-md border border-slate-300 font-mono text-sm text-slate-900"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-bold text-slate-700 mb-1">Min Qualifying Deposit</label>
+                        <input
+                          type="number"
+                          min={0}
+                          value={bonusConfigDraft.minDeposit}
+                          onChange={(e) => {
+                            setBonusDirty(true);
+                            setBonusConfigDraft((prev) => ({ ...prev, minDeposit: Number(e.target.value) }));
+                          }}
+                          className="w-full px-3 py-2 rounded-md border border-slate-300 font-mono text-sm text-slate-900"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-bold text-slate-700 mb-1">Banner Title</label>
+                        <input
+                          type="text"
+                          value={bonusConfigDraft.title}
+                          onChange={(e) => {
+                            setBonusDirty(true);
+                            setBonusConfigDraft((prev) => ({ ...prev, title: e.target.value }));
+                          }}
+                          className="w-full px-3 py-2 rounded-md border border-slate-300 text-sm text-slate-900"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-bold text-slate-700 mb-1">Subtitle / Terms Note</label>
+                        <input
+                          type="text"
+                          value={bonusConfigDraft.subtitle}
+                          onChange={(e) => {
+                            setBonusDirty(true);
+                            setBonusConfigDraft((prev) => ({ ...prev, subtitle: e.target.value }));
+                          }}
+                          className="w-full px-3 py-2 rounded-md border border-slate-300 text-sm text-slate-900"
+                        />
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                      <span className="text-[11px] text-slate-600">
+                        Rule: Player applies <strong>{bonusConfigDraft.bonusCode}</strong> → bonus goes to Locked Bonus Wallet → player places <strong>{bonusConfigDraft.wagerMultiplier}x</strong> real-money bets first.
+                      </span>
+                      <button
+                        type="submit"
+                        disabled={bonusBusy}
+                        className="px-5 py-2.5 rounded-md bg-violet-700 hover:bg-violet-800 text-white font-extrabold text-xs shadow-sm disabled:opacity-60"
+                      >
+                        {bonusBusy ? 'Publishing Live...' : 'Save Bonus & Publish Live'}
+                      </button>
+                    </div>
+                    {bonusError && (
+                      <div className="p-2.5 rounded bg-rose-50 border border-rose-200 text-rose-700 font-semibold">
+                        {bonusError}
+                      </div>
+                    )}
+                  </form>
+                </section>
+              )}
+            </div>
+          );
+        })()}
 
         {/* 1B. DEDICATED UPLINE–DOWNLINE HIERARCHY TREE VIEW */}
         {activeView === 'upline_tree' && isViewAllowedForSdmMulti('upline_tree') && (

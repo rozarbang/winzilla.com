@@ -39,6 +39,7 @@ import type {
   OddsRunner,
   PaymentAccountDetails,
   PLTrends30d,
+  RefillBonusRecord,
   SettlementRecord,
   ShortLinkItem,
   SportKey,
@@ -203,6 +204,7 @@ interface WinzillDatabase {
   dwRequests: DepositWithdrawRequest[];
   history: UserHistoryEntry[];
   dailyBranchHistory: DailyBranchPLEntry[];
+  refillBonusRecords?: RefillBonusRecord[];
   apilxTransactions?: ApilxTransactionRecord[];
   betnexRounds?: BetnexRoundRecord[];
   betnexCallbackLogs?: BetnexCallbackLogEntry[];
@@ -924,6 +926,8 @@ function createDefaultBonusConfig(): BonusConfig {
     maxBonusAmount: 15000,
     minDeposit: 500,
     wagerMultiplier: 3,
+    refillBonusEnabled: false,
+    refillBonusPercent: 5,
     updatedAt: new Date().toISOString(),
   };
 }
@@ -990,6 +994,7 @@ function createSeedDatabase(): WinzillDatabase {
     dwRequests: [],
     history: [],
     dailyBranchHistory: [],
+    refillBonusRecords: [],
     apilxTransactions: [],
   };
 }
@@ -1137,6 +1142,27 @@ function normalizeLoadedDb(parsed: Partial<WinzillDatabase>): {
     }
   }
 
+  // Reconcile stuck/ghost exposures directly against active MATCHED bets
+  const loadedBets = Array.isArray(parsed.bets) ? parsed.bets : seed.bets;
+  const expectedExpByUser = new Map<string, number>();
+  for (const b of loadedBets) {
+    if (!b || b.status !== 'MATCHED') continue;
+    const add = b.cashoutLocked
+      ? typeof b.cashoutHeldExposure === 'number'
+        ? Math.max(0, Number(b.cashoutHeldExposure) || 0)
+        : 0
+      : Math.max(0, Number(b.liability) || 0);
+    expectedExpByUser.set(b.userId, (expectedExpByUser.get(b.userId) || 0) + add);
+  }
+  for (const acc of accounts) {
+    const expected = Math.round((expectedExpByUser.get(acc.id) || 0) * 100) / 100;
+    const current = Math.round((Number(acc.exposure) || 0) * 100) / 100;
+    if (Math.abs(current - expected) >= 0.01) {
+      acc.exposure = expected;
+      fixedLegacySettlement = true;
+    }
+  }
+
   const merged: WinzillDatabase = {
     siteName: parsed.siteName || 'WINZILLA BOOK',
     newsTicker: parsed.newsTicker || seed.newsTicker,
@@ -1155,6 +1181,13 @@ function normalizeLoadedDb(parsed: Partial<WinzillDatabase>): {
           ...parsed.bonusConfig,
           bonusCode: String(parsed.bonusConfig.bonusCode || 'WIN500').trim().toUpperCase(),
           wagerMultiplier: Math.max(1, Number(parsed.bonusConfig.wagerMultiplier) || 3),
+          refillBonusEnabled: Boolean(parsed.bonusConfig.refillBonusEnabled),
+          refillBonusPercent:
+            Number.isFinite(Number(parsed.bonusConfig.refillBonusPercent)) &&
+            Number(parsed.bonusConfig.refillBonusPercent) >= 0 &&
+            Number(parsed.bonusConfig.refillBonusPercent) <= 50
+              ? Math.round(Number(parsed.bonusConfig.refillBonusPercent) * 100) / 100
+              : 5,
         }
       : createDefaultBonusConfig(),
     domainConfig: (() => {
@@ -1175,6 +1208,9 @@ function normalizeLoadedDb(parsed: Partial<WinzillDatabase>): {
     dailyBranchHistory: Array.isArray(parsed.dailyBranchHistory)
       ? parsed.dailyBranchHistory
       : createSeedDailyBranchHistory(accounts),
+    refillBonusRecords: Array.isArray(parsed.refillBonusRecords)
+      ? parsed.refillBonusRecords.slice(0, 5000)
+      : [],
     apilxTransactions: Array.isArray(parsed.apilxTransactions)
       ? parsed.apilxTransactions.slice(0, 5000)
       : [],
@@ -1320,20 +1356,114 @@ async function verifyFirebaseOwnerToken(
 }
 
 function saveDatabase(): void {
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
+  try {
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
+    if (fs.existsSync(DB_PATH)) {
+      try {
+        fs.copyFileSync(DB_PATH, DB_BACKUP_PATH);
+      } catch {
+        // Non-fatal if backup copy temporarily fails
+      }
+    }
+    const tmpPath = `${DB_PATH}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(db, null, 2), 'utf8');
+    fs.renameSync(tmpPath, DB_PATH);
+    dbRevision += 1;
+  } catch (err) {
+    console.error('[DB] Non-fatal saveDatabase error (data remains safe in memory):', err);
   }
-  if (fs.existsSync(DB_PATH)) {
-    try {
-      fs.copyFileSync(DB_PATH, DB_BACKUP_PATH);
-    } catch {
-      // Non-fatal if backup copy temporarily fails
+}
+
+function computeExpectedExposure(userId: string): number {
+  let total = 0;
+  for (const b of db.bets) {
+    if (b.userId !== userId || b.status !== 'MATCHED') continue;
+    if (b.cashoutLocked) {
+      total +=
+        typeof b.cashoutHeldExposure === 'number'
+          ? Math.max(0, Number(b.cashoutHeldExposure) || 0)
+          : 0;
+    } else {
+      total += Math.max(0, Number(b.liability) || 0);
     }
   }
-  const tmpPath = `${DB_PATH}.tmp`;
-  fs.writeFileSync(tmpPath, JSON.stringify(db, null, 2), 'utf8');
-  fs.renameSync(tmpPath, DB_PATH);
-  dbRevision += 1;
+  return Math.round(total * 100) / 100;
+}
+
+function reconcileAccountExposure(acc: StoredAccount): boolean {
+  const expected = computeExpectedExposure(acc.id);
+  const current = Math.round((Number(acc.exposure) || 0) * 100) / 100;
+  if (Math.abs(current - expected) >= 0.01) {
+    acc.exposure = expected;
+    return true;
+  }
+  return false;
+}
+
+function reconcileAllExposures(): boolean {
+  let changed = false;
+  for (const acc of db.accounts) {
+    if (reconcileAccountExposure(acc)) changed = true;
+  }
+  return changed;
+}
+
+// Pending Casino Upline P/L queue: delays upline P/L updates until the game/round finishes
+// (or 15 seconds after the last round activity) while client balance stays immediately accurate.
+interface PendingCasinoUplineEntry {
+  accountId: string;
+  delta: number;
+  lastActivityAt: number;
+  flushAt: number;
+}
+const pendingCasinoUplinePL = new Map<string, PendingCasinoUplineEntry>();
+const CASINO_UPLINE_FLUSH_DELAY_MS = 15_000;
+
+function enqueueCasinoUplinePL(
+  roundKey: string,
+  acc: StoredAccount,
+  netDelta: number,
+  isRoundClosing = false
+): void {
+  if (!Number.isFinite(netDelta) || Math.abs(netDelta) < 0.001) return;
+  const now = Date.now();
+  const existing = pendingCasinoUplinePL.get(roundKey);
+  if (existing) {
+    existing.delta = Math.round((existing.delta + netDelta) * 100) / 100;
+    existing.lastActivityAt = now;
+    existing.flushAt = isRoundClosing ? now : now + CASINO_UPLINE_FLUSH_DELAY_MS;
+  } else {
+    pendingCasinoUplinePL.set(roundKey, {
+      accountId: acc.id,
+      delta: Math.round(netDelta * 100) / 100,
+      lastActivityAt: now,
+      flushAt: isRoundClosing ? now : now + CASINO_UPLINE_FLUSH_DELAY_MS,
+    });
+  }
+  if (isRoundClosing || pendingCasinoUplinePL.size > 5000) {
+    flushPendingCasinoUplinePL(false);
+  }
+}
+
+function flushPendingCasinoUplinePL(forceAll = false): number {
+  const now = Date.now();
+  let flushedCount = 0;
+  for (const [key, entry] of pendingCasinoUplinePL.entries()) {
+    if (!forceAll && entry.flushAt > now) continue;
+    pendingCasinoUplinePL.delete(key);
+    const acc = db.accounts.find((a) => a.id === entry.accountId);
+    if (!acc || Math.abs(entry.delta) < 0.001) continue;
+    acc.myPL = Math.round((acc.myPL + entry.delta) * 100) / 100;
+    acc.settlementBalance = Math.round((acc.settlementBalance + entry.delta) * 100) / 100;
+    applyUplinePLFlow(acc, entry.delta);
+    flushedCount += 1;
+  }
+  if (flushedCount > 0) {
+    saveDatabase();
+  }
+  return flushedCount;
 }
 
 function hasConfiguredPayment(pd?: PaymentAccountDetails): boolean {
@@ -1436,6 +1566,107 @@ function resolveClientPaymentAccounts(clientAcc: StoredAccount): PaymentAccountD
     }
   }
   return activeAccounts;
+}
+
+function applyRefillBonusIfEnabled(params: {
+  client: StoredAccount;
+  branchAccount: StoredAccount;
+  poolAccount: StoredAccount;
+  dwRequest: DepositWithdrawRequest;
+  processedBy: string;
+  now: string;
+}): {
+  applied: boolean;
+  bonusAmount: number;
+  bonusPercent: number;
+  record?: RefillBonusRecord;
+  warning?: string;
+} {
+  const cfg = db.bonusConfig;
+  if (!cfg?.refillBonusEnabled) {
+    return { applied: false, bonusAmount: 0, bonusPercent: 0 };
+  }
+  const pct = Number(cfg.refillBonusPercent ?? 5);
+  if (!Number.isFinite(pct) || pct <= 0 || pct > 50) {
+    return { applied: false, bonusAmount: 0, bonusPercent: 0 };
+  }
+  const bonusAmount = Math.round(((params.dwRequest.amount * pct) / 100) * 100) / 100;
+  if (bonusAmount <= 0) {
+    return { applied: false, bonusAmount: 0, bonusPercent: pct };
+  }
+  if (params.poolAccount.chips < bonusAmount) {
+    return {
+      applied: false,
+      bonusAmount: 0,
+      bonusPercent: pct,
+      warning: `Refill bonus (${pct}% = ${bonusAmount.toLocaleString()}) skipped because Dashboard ${params.poolAccount.username} has only ${params.poolAccount.chips.toLocaleString()} balance left.`,
+    };
+  }
+
+  params.poolAccount.chips = Math.round((params.poolAccount.chips - bonusAmount) * 100) / 100;
+  params.client.chips = Math.round((params.client.chips + bonusAmount) * 100) / 100;
+
+  const owningMaster = findClientOwningMaster(params.client) || params.branchAccount;
+  const record: RefillBonusRecord = {
+    id: `rbon-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    dwRequestId: params.dwRequest.id,
+    clientId: params.client.id,
+    clientUsername: params.client.username,
+    branchId: owningMaster.id,
+    branchUsername: owningMaster.username,
+    branchName: owningMaster.branchName || owningMaster.displayName || owningMaster.username,
+    dashboardId: params.poolAccount.id,
+    dashboardUsername: params.poolAccount.username,
+    refillAmount: params.dwRequest.amount,
+    bonusPercent: Math.round(pct * 100) / 100,
+    bonusAmount,
+    reference: params.dwRequest.reference,
+    method: params.dwRequest.method,
+    processedBy: params.processedBy,
+    createdAt: params.now,
+  };
+
+  if (!Array.isArray(db.refillBonusRecords)) db.refillBonusRecords = [];
+  db.refillBonusRecords.unshift(record);
+  if (db.refillBonusRecords.length > 5000) {
+    db.refillBonusRecords = db.refillBonusRecords.slice(0, 5000);
+  }
+
+  db.ledger.unshift({
+    id: `led-${Date.now()}-dbon`,
+    accountId: params.poolAccount.id,
+    username: params.poolAccount.username,
+    type: 'BONUS_CLAIMED',
+    credit: 0,
+    debit: bonusAmount,
+    balanceAfter: params.poolAccount.chips,
+    remark: `Refill Bonus (${record.bonusPercent}%) deducted for Client ${params.client.username} on refill ${params.dwRequest.amount.toLocaleString()} (${params.dwRequest.reference})`,
+    counterparty: params.client.username,
+    createdAt: params.now,
+  });
+  db.ledger.unshift({
+    id: `led-${Date.now()}-cbon`,
+    accountId: params.client.id,
+    username: params.client.username,
+    type: 'BONUS_CLAIMED',
+    credit: bonusAmount,
+    debit: 0,
+    balanceAfter: params.client.chips,
+    remark: `Refill Bonus (${record.bonusPercent}%) added on refill ${params.dwRequest.amount.toLocaleString()} (${params.dwRequest.reference})`,
+    counterparty: params.poolAccount.username,
+    createdAt: params.now,
+  });
+  db.history.unshift({
+    id: `hist-${Date.now()}-rbon`,
+    accountId: params.client.id,
+    username: params.client.username,
+    action: 'BONUS_CLAIMED',
+    detail: `Refill bonus ${record.bonusPercent}% (+${bonusAmount.toLocaleString()}) credited to ${params.client.username} on refill ${params.dwRequest.amount.toLocaleString()} (deducted from ${params.poolAccount.username})`,
+    ip: '127.0.0.1',
+    createdAt: params.now,
+  });
+
+  return { applied: true, bonusAmount, bonusPercent: record.bonusPercent, record };
 }
 
 function computeDownlevelBalance(rootId: string): number {
@@ -1770,6 +2001,9 @@ function runWeeklyAutoSettlement(
   triggeredBy = 'AUTO_MONDAY_00:01',
   runDateStr?: string
 ): AutoSettlementSummary {
+  // Ensure any finished/queued casino round upline P/L is finalized before weekly settlement
+  flushPendingCasinoUplinePL(true);
+
   const ist = getIstClockParts();
   const effectiveDate = runDateStr || ist.dateStr;
   const nowIso = new Date().toISOString();
@@ -1838,6 +2072,35 @@ function runWeeklyAutoSettlement(
     }
   }
 
+  // Fresh Monday Start: Reset old Upline P/L & My P/L to 0 for every settled account so new week starts fresh!
+  let anyPendingBranch = false;
+  for (const acc of db.accounts) {
+    if ((acc.role === 'BR' || acc.role === 'M' || acc.role === 'SM') && !acc.isMultiLogin) {
+      if (Math.abs(acc.settlementBalance) < 0.01) {
+        acc.uplinkPL = 0;
+        acc.myPL = 0;
+        acc.settlementBalance = 0;
+      } else {
+        anyPendingBranch = true;
+      }
+    }
+  }
+  if (!anyPendingBranch) {
+    for (const sdm of db.accounts) {
+      if (sdm.role === 'SDM') {
+        sdm.uplinkPL = 0;
+        sdm.myPL = 0;
+        sdm.settlementBalance = 0;
+      }
+    }
+    for (const cl of db.accounts) {
+      if (cl.role === 'CLIENT') {
+        cl.myPL = 0;
+        cl.settlementBalance = 0;
+      }
+    }
+  }
+
   const summary: AutoSettlementSummary = {
     runDate: effectiveDate,
     ranAt: nowIso,
@@ -1856,7 +2119,7 @@ function runWeeklyAutoSettlement(
     accountId: db.accounts.find((a) => a.role === 'SDM' && !a.isMultiLogin)?.id || 'acc-sdm-root',
     username: triggeredBy,
     action: 'AUTO_WEEKLY_SETTLEMENT',
-    detail: `Weekly Settlement (${effectiveDate}): ${settledCount} settled (+${totalAddedPoints.toLocaleString()} added / -${totalCutPoints.toLocaleString()} cut), ${skippedInsufficient.length} skipped for insufficient points`,
+    detail: `Weekly Monday Settlement (${effectiveDate}): ${settledCount} settled (+${totalAddedPoints.toLocaleString()} added / -${totalCutPoints.toLocaleString()} cut), Upline P/L reset fresh to 0${skippedInsufficient.length > 0 ? `, ${skippedInsufficient.length} skipped for insufficient points` : ''}`,
     ip: 'system',
     createdAt: nowIso,
   });
@@ -2396,6 +2659,32 @@ async function startServer(): Promise<void> {
     stripUnsafeObjectKeys(req.query);
     if (req.url.startsWith('/api/apilx//') || req.url.startsWith('/api/betnex//')) {
       req.url = req.url.replace(/\/{2,}/g, '/');
+    }
+    next();
+  });
+
+  // Anti-crash / anti-abuse rate limiter scaled for unlimited real clients
+  app.use('/api', (req, res, next) => {
+    const p = req.path || '';
+    if (p.startsWith('/betnex/callback') || p.startsWith('/nexx/callback') || p.startsWith('/apilx/')) {
+      next();
+      return;
+    }
+    const ip = getClientIpKey(req);
+    const isAuth =
+      p.includes('/auth/login') ||
+      p.includes('/auth/register') ||
+      p.includes('/auth/reset') ||
+      p.includes('/forgot');
+    const isLiveRead =
+      req.method === 'GET' &&
+      (p.startsWith('/diamond/sports/') || p.startsWith('/client/bootstrap') || p.startsWith('/client/me'));
+    const limit = isAuth ? 40 : isLiveRead ? 600 : 240;
+    const rl = consumeRateLimit(`${ip}:${isAuth ? 'auth' : isLiveRead ? 'read' : 'api'}`, limit, 60_000);
+    if (!rl.allowed) {
+      res.setHeader('Retry-After', String(rl.retryAfterSec));
+      res.status(429).json({ error: 'Too many requests. Please slow down and try again shortly.' });
+      return;
     }
     next();
   });
@@ -3040,6 +3329,9 @@ async function startServer(): Promise<void> {
       res.status(404).json({ error: 'Account not found.' });
       return;
     }
+    if (reconcileAccountExposure(acc)) {
+      saveDatabase();
+    }
     const owningMaster = acc.role === 'CLIENT' ? findClientOwningMaster(acc) : null;
     const supportContact = {
       phone: owningMaster?.supportPhone || db.supportPhone || '',
@@ -3504,6 +3796,7 @@ async function startServer(): Promise<void> {
     bet.cashoutPayout = Math.round((releasedAlready + payout) * 100) / 100;
     bet.cashoutCredited = true;
     bet.cashoutCreditedAt = now;
+    reconcileAccountExposure(user);
 
     db.ledger.unshift({
       id: `led-${Date.now()}-co-${bet.id}`,
@@ -3769,11 +4062,15 @@ async function startServer(): Promise<void> {
         ledger: [],
         settlements: [],
         dwRequests: [],
+        refillBonusRecords: [],
         history: [],
         plTrends30d: { branches: [], series: [] },
         dbRevision,
       });
       return;
+    }
+    if (reconcileAllExposures()) {
+      saveDatabase();
     }
     const ownerAccount = caller.role === 'DASHBOARD' ? resolveEffectiveOwnerAccount(caller) : caller;
     const visibleIds =
@@ -3841,6 +4138,13 @@ async function startServer(): Promise<void> {
         : db.dwRequests.filter(
             (r) => visibleIds.has(r.userId) || visibleIds.has(r.branchId) || caller.role === 'SDM'
           ),
+      refillBonusRecords: (db.refillBonusRecords || []).filter(
+        (r) =>
+          caller.role === 'SDM' ||
+          visibleIds.has(r.clientId) ||
+          visibleIds.has(r.branchId) ||
+          visibleIds.has(r.dashboardId)
+      ),
       history: db.history.filter((h) => visibleUsernames.has(h.username) || caller.role === 'SDM'),
       plTrends30d: buildPLTrends30d(visibleAccounts),
       lastAutoSettlementSummary: db.lastAutoSettlementSummary,
@@ -3952,6 +4256,7 @@ async function startServer(): Promise<void> {
     const resolvedReason =
       reason || (decision === 'APPROVED' ? 'Verified & Approved' : 'Rejected by Dashboard Desk');
 
+    let refillBonusResult: ReturnType<typeof applyRefillBonusIfEnabled> | null = null;
     if (decision === 'APPROVED') {
       if (dwReq.type === 'DEPOSIT') {
         const normalizedUtr = String(dwReq.reference || '').trim().toLowerCase();
@@ -4002,6 +4307,14 @@ async function startServer(): Promise<void> {
           remark: `Deposit Approved (${dwReq.method} · ${dwReq.reference}) · ${resolvedReason}`,
           counterparty: poolAccount.username,
           createdAt: now,
+        });
+        refillBonusResult = applyRefillBonusIfEnabled({
+          client,
+          branchAccount,
+          poolAccount,
+          dwRequest: dwReq,
+          processedBy: caller.username,
+          now,
         });
       } else {
         if (dwReq.chipsDeductedOnRequest) {
@@ -4090,6 +4403,7 @@ async function startServer(): Promise<void> {
       callerAccount: toPublicAccount(caller),
       poolAccount: toPublicAccount(poolAccount),
       clientAccount: toPublicAccount(client),
+      refillBonus: refillBonusResult || undefined,
     });
   });
 
@@ -4204,6 +4518,14 @@ async function startServer(): Promise<void> {
       counterparty: poolAccount.username,
       createdAt: now,
     });
+    const refillBonusResult = applyRefillBonusIfEnabled({
+      client,
+      branchAccount: clientParent || ownerAccount,
+      poolAccount,
+      dwRequest: reqItem,
+      processedBy: caller.username,
+      now,
+    });
     db.history.unshift({
       id: `hist-${Date.now()}`,
       accountId: caller.id,
@@ -4214,7 +4536,12 @@ async function startServer(): Promise<void> {
       createdAt: now,
     });
     saveDatabase();
-    res.json({ request: reqItem, poolAccount: toPublicAccount(poolAccount), clientAccount: toPublicAccount(client) });
+    res.json({
+      request: reqItem,
+      poolAccount: toPublicAccount(poolAccount),
+      clientAccount: toPublicAccount(client),
+      refillBonus: refillBonusResult,
+    });
   });
 
   // Dashboard Manual / Cash Withdraw (credits returned chips back into connected Master pool)
@@ -4658,6 +4985,11 @@ async function startServer(): Promise<void> {
     const maxBonusAmount = Number(req.body?.maxBonusAmount ?? prev.maxBonusAmount);
     const minDeposit = Number(req.body?.minDeposit ?? prev.minDeposit);
     const wagerMultiplier = Number(req.body?.wagerMultiplier ?? prev.wagerMultiplier ?? 3);
+    const refillBonusEnabled =
+      typeof req.body?.refillBonusEnabled === 'boolean'
+        ? req.body.refillBonusEnabled
+        : Boolean(prev.refillBonusEnabled);
+    const refillBonusPercent = Number(req.body?.refillBonusPercent ?? prev.refillBonusPercent ?? 5);
 
     if (!title) {
       res.status(400).json({ error: 'Bonus title is required.' });
@@ -4683,6 +5015,10 @@ async function startServer(): Promise<void> {
       res.status(400).json({ error: 'Wagering multiplier must be between 1x and 50x.' });
       return;
     }
+    if (!Number.isFinite(refillBonusPercent) || refillBonusPercent < 0 || refillBonusPercent > 50) {
+      res.status(400).json({ error: 'Every-refill bonus percentage must be between 0 and 50.' });
+      return;
+    }
 
     const updated: BonusConfig = {
       enabled,
@@ -4697,6 +5033,8 @@ async function startServer(): Promise<void> {
       maxBonusAmount: Math.round(maxBonusAmount * 100) / 100,
       minDeposit: Math.round(minDeposit * 100) / 100,
       wagerMultiplier: Math.round(wagerMultiplier * 100) / 100,
+      refillBonusEnabled,
+      refillBonusPercent: Math.round(refillBonusPercent * 100) / 100,
       updatedAt: new Date().toISOString(),
     };
     db.bonusConfig = updated;
@@ -4706,7 +5044,7 @@ async function startServer(): Promise<void> {
         accountId: caller.id,
         username: caller.username,
         action: 'BONUS_CONFIG_UPDATED',
-        detail: `Live bonus ${updated.bonusCode} (${updated.bonusMode === 'FIXED' ? `Flat ${updated.fixedAmount}` : `${updated.bonusPercent}%`}, ${updated.wagerMultiplier}x wager, ${updated.enabled ? 'LIVE' : 'PAUSED'})`,
+        detail: `Bonus updated: Refill ${updated.refillBonusPercent}% (${updated.refillBonusEnabled ? 'ON' : 'OFF'}), Promo ${updated.bonusCode} (${updated.bonusMode === 'FIXED' ? `Flat ${updated.fixedAmount}` : `${updated.bonusPercent}%`}, ${updated.wagerMultiplier}x wager, ${updated.enabled ? 'LIVE' : 'PAUSED'})`,
         ip: req.ip || '127.0.0.1',
         createdAt: updated.updatedAt!,
       });
@@ -5620,6 +5958,52 @@ async function startServer(): Promise<void> {
     });
   });
 
+  // Per-Branch / Master WhatsApp Support Link Update (SDM ONLY — instantly activates for all clients under that branch)
+  app.patch('/api/admin/branches/:id/whatsapp-support', requireAuth, requireAdminRole, (req: AuthedRequest, res) => {
+    const caller = db.accounts.find((a) => a.id === req.auth?.sub);
+    if (!caller || caller.role !== 'SDM') {
+      res.status(403).json({ error: 'Only Main Admin (SDM) can update branch WhatsApp support links.' });
+      return;
+    }
+    if (!requirePasswordChangeComplete(caller, res)) return;
+
+    const target = db.accounts.find((a) => a.id === req.params.id);
+    if (!target || (target.role !== 'SM' && target.role !== 'M' && target.role !== 'BR')) {
+      res.status(404).json({ error: 'Master / Branch account not found.' });
+      return;
+    }
+
+    const phone =
+      req.body?.supportPhone !== undefined
+        ? sanitizePhoneValue(req.body.supportPhone)
+        : target.supportPhone || '';
+    const waParsed = sanitizeWhatsappOrPhoneLink(req.body?.supportWhatsapp, phone);
+    if (!waParsed.ok) {
+      res.status(400).json({ error: waParsed.error });
+      return;
+    }
+
+    target.supportWhatsapp = waParsed.value;
+    if (req.body?.supportPhone !== undefined) {
+      target.supportPhone = phone;
+    }
+
+    db.history.unshift({
+      id: `hist-${Date.now()}`,
+      accountId: caller.id,
+      username: caller.username,
+      action: 'BRANCH_WHATSAPP_UPDATED',
+      detail: `Updated WhatsApp support for ${target.username} (${target.role}) → ${waParsed.value || 'Cleared (uses Site Default)'}`,
+      ip: req.ip || '127.0.0.1',
+      createdAt: new Date().toISOString(),
+    });
+    saveDatabase();
+    res.json({
+      ok: true,
+      branch: toPublicAccount(target),
+    });
+  });
+
   // Google Authenticator (2FA TOTP) Setup: Generates secret & local QR Data URL
   app.post('/api/admin/2fa/setup', requireAuth, requireAdminRole, async (req: AuthedRequest, res) => {
     const caller = db.accounts.find((a) => a.id === req.auth?.sub);
@@ -6501,6 +6885,16 @@ async function startServer(): Promise<void> {
       return;
     }
 
+    // Fresh reset when manual settlement clears pending balance to 0 with Monday/fresh reset remark
+    if (
+      Math.abs(target.settlementBalance) < 0.01 &&
+      (req.body?.resetUplinePL === true || /monday|fresh/i.test(remark))
+    ) {
+      target.uplinkPL = 0;
+      target.myPL = 0;
+      target.settlementBalance = 0;
+    }
+
     saveDatabase();
     res.json({ settlement: result.record, account: toPublicAccount(target) });
   });
@@ -6910,6 +7304,7 @@ async function startServer(): Promise<void> {
     }
 
     user.chips = Math.round((user.chips + payout) * 100) / 100;
+    reconcileAccountExposure(user);
     db.ledger.unshift({
       id: `led-${Date.now()}`,
       accountId: user.id,
@@ -6991,6 +7386,7 @@ async function startServer(): Promise<void> {
       }
 
       user.chips = Math.round((user.chips + payout) * 100) / 100;
+      reconcileAccountExposure(user);
       db.ledger.unshift({
         id: `led-${Date.now()}-${bet.id}`,
         accountId: user.id,
@@ -8438,9 +8834,13 @@ async function startServer(): Promise<void> {
 
       acc.chips = nextChips;
       if (netDelta !== 0) {
-        acc.myPL = Math.round((acc.myPL + netDelta) * 100) / 100;
-        acc.settlementBalance = Math.round((acc.settlementBalance + netDelta) * 100) / 100;
-        applyUplinePLFlow(acc, netDelta);
+        // Delay upline P/L update until round finishes (or 15s idle after last activity)
+        enqueueCasinoUplinePL(
+          `nexx:${acc.id}:${gameUid}:${gameRound || serialNumber}`,
+          acc,
+          netDelta,
+          winAmount > 0
+        );
       }
 
       const meta = nexxGameMetaByUid.get(gameUid);
@@ -9245,9 +9645,13 @@ async function startServer(): Promise<void> {
       const netDelta = Math.round((-betAmount + winAmount) * 100) / 100;
       if (netDelta !== 0) {
         acc.chips = Math.round((acc.chips + netDelta) * 100) / 100;
-        acc.myPL = Math.round((acc.myPL + netDelta) * 100) / 100;
-        acc.settlementBalance = Math.round((acc.settlementBalance + netDelta) * 100) / 100;
-        applyUplinePLFlow(acc, netDelta);
+        // Delay upline P/L update until round finishes (win/settle callback or 15s idle after last bet)
+        enqueueCasinoUplinePL(
+          `betnex:${acc.id}:${gameUid}:${gameRound}`,
+          acc,
+          netDelta,
+          winAmount > 0
+        );
       }
       if (betAmount > 0) {
         trackRealMoneyWagerAndUnlockBonus(acc, betAmount, `Live Casino (${roundRec.game_name || gameUid})`);
@@ -11243,6 +11647,77 @@ async function startServer(): Promise<void> {
     res.json(result.data);
   });
 
+  const extractDiamondTvCandidates = (
+    payload: unknown,
+    baseUrl: string
+  ): { urls: string[]; iframeHtml: string } => {
+    const out: string[] = [];
+    let iframeHtml = '';
+    const seen = new Set<string>();
+    const pushUrl = (raw: unknown) => {
+      if (typeof raw !== 'string') return;
+      let v = raw.trim();
+      if (!v) return;
+      if (/^<iframe/i.test(v)) {
+        if (!iframeHtml) iframeHtml = v;
+        const m = v.match(/src=["']([^"']+)["']/i);
+        if (m?.[1]) v = m[1].trim();
+        else return;
+      }
+      if (v.startsWith('//')) v = `https:${v}`;
+      else if (v.startsWith('/')) v = `${baseUrl.replace(/\/+$/, '')}${v}`;
+      if (!/^https?:\/\//i.test(v)) return;
+      if (!seen.has(v)) {
+        seen.add(v);
+        out.push(v);
+      }
+    };
+    const keys = [
+      'iframe_url',
+      'iframeUrl',
+      'tv_url',
+      'tvUrl',
+      'stream_url',
+      'streamUrl',
+      'hls_url',
+      'hlsUrl',
+      'embed_url',
+      'embedUrl',
+      'player_url',
+      'playerUrl',
+      'live_tv',
+      'liveTv',
+      'url',
+      'link',
+      'tv',
+      'player',
+      'src',
+    ];
+    const visit = (node: unknown, depth: number) => {
+      if (!node || depth > 3) return;
+      if (typeof node === 'string') {
+        if (/\.(m3u8|mp4)(\?|$)/i.test(node) || /^https?:\/\//i.test(node)) pushUrl(node);
+        return;
+      }
+      if (Array.isArray(node)) {
+        for (const item of node.slice(0, 6)) visit(item, depth + 1);
+        return;
+      }
+      if (typeof node !== 'object') return;
+      const obj = node as Record<string, unknown>;
+      for (const k of keys) {
+        if (k in obj) pushUrl(obj[k]);
+      }
+      if (typeof obj.iframe_html === 'string' && !iframeHtml) iframeHtml = obj.iframe_html;
+      if (typeof obj.iframeHtml === 'string' && !iframeHtml) iframeHtml = obj.iframeHtml;
+      for (const nk of ['data', 'result', 'tv', 'stream', 'payload']) {
+        if (obj[nk] && typeof obj[nk] === 'object') visit(obj[nk], depth + 1);
+      }
+    };
+    visit(payload, 0);
+    return { urls: out, iframeHtml };
+  };
+
   app.get('/api/diamond/sports/tv/:gmid', async (req, res) => {
     const gmid = isValidDiamondGmid(req.params.gmid, 48);
     if (!gmid) {
@@ -11259,26 +11734,29 @@ async function startServer(): Promise<void> {
       res.status(503).json({ error: 'DIAMOND_API_KEY is not configured on server.' });
       return;
     }
-    const result = await diamondFetchJson('/api/v/tv', { gmid });
-    const rawData = result.data?.data && typeof result.data.data === 'object' ? result.data.data : result.data;
-    const rawIframeUrl = String(rawData?.iframe_url || rawData?.iframeUrl || '').trim();
-    const rawTvUrl = String(rawData?.tv_url || rawData?.tvUrl || rawData?.url || '').trim();
-    const rawIframeHtml = String(rawData?.iframe_html || rawData?.iframeHtml || '').trim();
     const proxyUrl = `/api/diamond/sports/tv-player/${encodeURIComponent(gmid)}`;
-
-    // Always route authenticated/provider TV through our server-side player proxy so the API key stays hidden
-    if (result.ok && (rawIframeUrl || rawTvUrl || rawIframeHtml)) {
-      const safeCleanTv = stripDiamondKeyFromUrl(rawTvUrl, cfg.apiKey) || null;
-      const tvPayload = {
-        gmid,
-        available: true,
-        playerUrl: proxyUrl,
-        iframeUrl: proxyUrl,
-        tvUrl: safeCleanTv || proxyUrl,
-      };
-      diamondTvCache.set(gmid, { data: tvPayload, fetchedAt: Date.now() });
-      res.json(tvPayload);
-      return;
+    const endpoints = ['/api/v/tv', '/vazirexch/tv'];
+    let lastError = '';
+    for (const ep of endpoints) {
+      const result = await diamondFetchJson(ep, { gmid });
+      if (!result.ok) {
+        lastError = result.error || lastError;
+        continue;
+      }
+      const { urls, iframeHtml } = extractDiamondTvCandidates(result.data, cfg.baseUrl);
+      if (urls.length > 0 || iframeHtml) {
+        const cleanFirst = urls[0] ? stripDiamondKeyFromUrl(urls[0], cfg.apiKey) || null : null;
+        const tvPayload = {
+          gmid,
+          available: true,
+          playerUrl: proxyUrl,
+          iframeUrl: proxyUrl,
+          tvUrl: cleanFirst || proxyUrl,
+        };
+        diamondTvCache.set(gmid, { data: tvPayload, fetchedAt: Date.now() });
+        res.json(tvPayload);
+        return;
+      }
     }
 
     // Fallback check: try Diamond direct virtual mediaplayer endpoint server-side
@@ -11287,25 +11765,29 @@ async function startServer(): Promise<void> {
       mpUrl.searchParams.set('key', cfg.apiKey);
       const mpRes = await fetch(mpUrl.toString(), {
         headers: { 'x-client-license-key': cfg.apiKey },
+        signal: AbortSignal.timeout(6000),
       });
       if (mpRes.ok) {
-        const tvPayload = {
-          gmid,
-          available: true,
-          playerUrl: proxyUrl,
-          iframeUrl: proxyUrl,
-          tvUrl: proxyUrl,
-        };
-        diamondTvCache.set(gmid, { data: tvPayload, fetchedAt: Date.now() });
-        res.json(tvPayload);
-        return;
+        const bodyTxt = await mpRes.text();
+        if (bodyTxt && bodyTxt.trim().length > 20 && !/"success"\s*:\s*false/i.test(bodyTxt)) {
+          const tvPayload = {
+            gmid,
+            available: true,
+            playerUrl: proxyUrl,
+            iframeUrl: proxyUrl,
+            tvUrl: proxyUrl,
+          };
+          diamondTvCache.set(gmid, { data: tvPayload, fetchedAt: Date.now() });
+          res.json(tvPayload);
+          return;
+        }
       }
     } catch {
-      // Ignore fallback probe errors and return upstream error message below
+      // Ignore fallback probe errors and return message below
     }
 
-    res.status(result.ok ? 404 : result.status).json({
-      error: result.error || 'Live / Virtual TV stream is not active for this match right now.',
+    res.status(404).json({
+      error: lastError || 'Live / Virtual TV stream is not active for this match right now.',
     });
   });
 
@@ -11323,23 +11805,21 @@ async function startServer(): Promise<void> {
 
     const renderWrapperHtml = (embedUrl: string) => {
       const escaped = embedUrl.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
-      return `<!doctype html><html><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><style>html,body{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hidden}iframe{width:100%;height:100%;border:0}</style></head><body><iframe src="${escaped}" allow="autoplay; encrypted-media; fullscreen" allowfullscreen referrerpolicy="no-referrer"></iframe></body></html>`;
+      return `<!doctype html><html><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><style>html,body{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hidden}iframe{width:100%;height:100%;border:0}</style></head><body><iframe src="${escaped}" allow="autoplay; encrypted-media; fullscreen; picture-in-picture" allowfullscreen referrerpolicy="no-referrer"></iframe></body></html>`;
     };
 
-    const isSafeHttpUrl = (raw: string): URL | null => {
-      try {
-        const u = new URL(raw);
-        return u.protocol === 'https:' || u.protocol === 'http:' ? u : null;
-      } catch {
-        return null;
-      }
+    const renderHlsHtml = (streamUrl: string) => {
+      const safeJson = JSON.stringify(streamUrl).replace(/</g, '\\u003c');
+      return `<!doctype html><html><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><style>html,body{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hidden}video{width:100%;height:100%;object-fit:contain;background:#000}</style><script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js"></script></head><body><video id="v" controls autoplay playsinline muted></video><script>const src=${safeJson};const v=document.getElementById('v');if(window.Hls&&Hls.isSupported()){const h=new Hls({enableWorker:true,lowLatencyMode:true});h.loadSource(src);h.attachMedia(v);h.on(Hls.Events.MANIFEST_PARSED,()=>{v.play().catch(()=>{});});}else if(v.canPlayType('application/vnd.apple.mpegurl')){v.src=src;v.addEventListener('loadedmetadata',()=>{v.play().catch(()=>{});});}</script></body></html>`;
     };
 
     const sendProxiedHtml = (html: string, origin: string) => {
       const hasBase = /<base\s/i.test(html);
       const output = hasBase
         ? html
-        : html.replace(/<head([^>]*)>/i, `<head$1><base href="${origin}/">`);
+        : /<head([^>]*)>/i.test(html)
+        ? html.replace(/<head([^>]*)>/i, `<head$1><base href="${origin}/">`)
+        : `<base href="${origin}/">${html}`;
       res.removeHeader('X-Frame-Options');
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
       res.setHeader('Cache-Control', 'no-store');
@@ -11347,41 +11827,94 @@ async function startServer(): Promise<void> {
     };
 
     try {
-      const tvInfo = await diamondFetchJson('/api/v/tv', { gmid });
-      const rawData = tvInfo.data?.data && typeof tvInfo.data.data === 'object' ? tvInfo.data.data : tvInfo.data;
-      const rawIframeUrl = String(rawData?.iframe_url || rawData?.iframeUrl || '').trim();
-      const rawTvUrl = String(rawData?.tv_url || rawData?.tvUrl || rawData?.url || '').trim();
-      const candidateUrls = [
-        rawIframeUrl,
-        rawTvUrl,
+      const candidateUrls: string[] = [];
+      let fallbackHtml = '';
+      for (const ep of ['/api/v/tv', '/vazirexch/tv']) {
+        const tvInfo = await diamondFetchJson(ep, { gmid });
+        if (tvInfo.ok) {
+          const parsed = extractDiamondTvCandidates(tvInfo.data, cfg.baseUrl);
+          for (const u of parsed.urls) {
+            if (!candidateUrls.includes(u)) candidateUrls.push(u);
+          }
+          if (!fallbackHtml && parsed.iframeHtml) fallbackHtml = parsed.iframeHtml;
+        }
+      }
+      candidateUrls.push(
         `${cfg.baseUrl}/mediaplayer/virtual/${encodeURIComponent(gmid)}?key=${encodeURIComponent(cfg.apiKey)}`,
-        `${cfg.baseUrl}/api/v/tv?gmid=${encodeURIComponent(gmid)}&mode=html&key=${encodeURIComponent(cfg.apiKey)}`,
-      ].filter(Boolean);
+        `${cfg.baseUrl}/api/v/tv?gmid=${encodeURIComponent(gmid)}&mode=html&key=${encodeURIComponent(cfg.apiKey)}`
+      );
 
       const diamondHost = new URL(cfg.baseUrl).hostname.toLowerCase();
 
       for (const rawTarget of candidateUrls) {
-        const target = isSafeHttpUrl(rawTarget);
-        if (!target) continue;
+        let target: URL;
+        try {
+          target = await assertSafePublicUrl(rawTarget);
+        } catch {
+          continue;
+        }
+
+        // Direct HLS .m3u8 stream -> render native/hls.js player
+        if (/\.m3u8(\?|$)/i.test(target.pathname + target.search)) {
+          const cleanHls = stripDiamondKeyFromUrl(target.toString(), cfg.apiKey);
+          if (cleanHls) {
+            res.removeHeader('X-Frame-Options');
+            res.setHeader('Content-Type', 'text/html; charset=utf-8');
+            res.setHeader('Cache-Control', 'no-store');
+            res.send(renderHlsHtml(cleanHls));
+            return;
+          }
+        }
+
         const isDiamondTarget = target.hostname.toLowerCase() === diamondHost;
         if (isDiamondTarget) {
           if (!target.searchParams.get('key')) {
             target.searchParams.set('key', cfg.apiKey);
           }
           const resp = await fetch(target.toString(), {
+            redirect: 'follow',
             headers: {
               'x-client-license-key': cfg.apiKey,
-              Accept: 'text/html,application/xhtml+xml,*/*;q=0.8',
+              Accept: 'text/html,application/xhtml+xml,application/json,*/*;q=0.8',
             },
+            signal: AbortSignal.timeout(7000),
           });
           if (!resp.ok) continue;
+          const finalUrl = resp.url || target.toString();
+          if (/\.m3u8(\?|$)/i.test(finalUrl)) {
+            res.removeHeader('X-Frame-Options');
+            res.setHeader('Content-Type', 'text/html; charset=utf-8');
+            res.setHeader('Cache-Control', 'no-store');
+            res.send(renderHlsHtml(stripDiamondKeyFromUrl(finalUrl, cfg.apiKey) || finalUrl));
+            return;
+          }
           const ct = String(resp.headers.get('content-type') || '').toLowerCase();
-          if (ct.includes('html')) {
-            const html = await resp.text();
-            if (html && html.trim().length > 20) {
-              sendProxiedHtml(html, target.origin);
-              return;
+          const body = await resp.text();
+          if (ct.includes('json')) {
+            try {
+              const j = JSON.parse(body);
+              const nested = extractDiamondTvCandidates(j, cfg.baseUrl);
+              const nestedUrl = nested.urls.find((u) => !u.includes('/api/v/tv'));
+              if (nestedUrl) {
+                const safeNested = await assertSafePublicUrl(nestedUrl).catch(() => null);
+                if (safeNested) {
+                  res.removeHeader('X-Frame-Options');
+                  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+                  res.setHeader('Cache-Control', 'no-store');
+                  res.send(
+                    /\.m3u8(\?|$)/i.test(safeNested.pathname + safeNested.search)
+                      ? renderHlsHtml(safeNested.toString())
+                      : renderWrapperHtml(safeNested.toString())
+                  );
+                  return;
+                }
+              }
+            } catch {
+              // Ignore malformed JSON body
             }
+          } else if (body && body.trim().length > 20 && !/"success"\s*:\s*false/i.test(body)) {
+            sendProxiedHtml(body, new URL(finalUrl).origin);
+            return;
           }
         } else {
           // External stream / embed URL (no Diamond license key attached)
@@ -11393,16 +11926,23 @@ async function startServer(): Promise<void> {
         }
       }
 
-      const fallbackHtml = String(rawData?.iframe_html || rawData?.iframeHtml || '').trim();
       if (fallbackHtml && /<iframe/i.test(fallbackHtml)) {
         const matchSrc = fallbackHtml.match(/src=["']([^"']+)["']/i);
-        const safeSrc = matchSrc ? isSafeHttpUrl(matchSrc[1]) : null;
-        if (safeSrc) {
-          res.removeHeader('X-Frame-Options');
-          res.setHeader('Content-Type', 'text/html; charset=utf-8');
-          res.setHeader('Cache-Control', 'no-store');
-          res.send(renderWrapperHtml(safeSrc.toString()));
-          return;
+        if (matchSrc?.[1]) {
+          try {
+            const safeSrc = await assertSafePublicUrl(matchSrc[1]);
+            res.removeHeader('X-Frame-Options');
+            res.setHeader('Content-Type', 'text/html; charset=utf-8');
+            res.setHeader('Cache-Control', 'no-store');
+            res.send(
+              /\.m3u8(\?|$)/i.test(safeSrc.pathname + safeSrc.search)
+                ? renderHlsHtml(safeSrc.toString())
+                : renderWrapperHtml(safeSrc.toString())
+            );
+            return;
+          } catch {
+            // Invalid or unsafe iframe src
+          }
         }
       }
 
@@ -11472,6 +12012,14 @@ async function startServer(): Promise<void> {
     }
     diamondTableCache.set(gType, { data: result.data, fetchedAt: Date.now() });
     res.json(result.data);
+  });
+
+  // Global API error guard (never leak stack traces or crash process)
+  app.use('/api', (err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    console.error('[API ERROR]', err);
+    if (!res.headersSent) {
+      res.status(500).json({ error: 'Server temporarily busy. Please try again.' });
+    }
   });
 
   if (process.env.NODE_ENV !== 'production') {
@@ -11629,6 +12177,26 @@ async function startServer(): Promise<void> {
       console.error('Monday auto-settlement scheduler error:', err);
     }
   };
+  // Periodic flush of finished/idle casino upline P/L entries (every 5s)
+  setInterval(() => {
+    try {
+      flushPendingCasinoUplinePL(false);
+    } catch (err) {
+      console.error('Casino upline P/L flush error:', err);
+    }
+  }, 5000);
+
+  // Automatic cleanup of rate limit map so unlimited traffic never leaks RAM
+  setInterval(() => {
+    const now = Date.now();
+    for (const [k, v] of rateLimitBuckets.entries()) {
+      if (v.resetAt <= now) rateLimitBuckets.delete(k);
+    }
+    if (rateLimitBuckets.size > 20000) {
+      rateLimitBuckets.clear();
+    }
+  }, 60_000);
+
   checkAndRunMondayAutoSettlement();
   setInterval(checkAndRunMondayAutoSettlement, 15000);
 
@@ -11670,10 +12238,10 @@ async function startServer(): Promise<void> {
   const dbLoadedAtMs = Date.now();
   const gracefulFlush = () => {
     try {
+      flushPendingCasinoUplinePL(true);
       const diskMtime = fs.existsSync(DB_PATH) ? fs.statSync(DB_PATH).mtimeMs : 0;
-      // Do not overwrite external CLI resets or manual backup restores on shutdown
       if (diskMtime <= dbLoadedAtMs) {
-        // State is already persisted synchronously on every write; avoid stale flush
+        // State is already persisted atomically on every write
       }
     } catch {
       // Ignore shutdown flush check error
@@ -11682,6 +12250,12 @@ async function startServer(): Promise<void> {
   };
   process.once('SIGINT', gracefulFlush);
   process.once('SIGTERM', gracefulFlush);
+  process.on('unhandledRejection', (reason) => {
+    console.error('[SAFETY] Unhandled promise rejection prevented crash:', reason);
+  });
+  process.on('uncaughtException', (err) => {
+    console.error('[SAFETY] Uncaught exception prevented crash:', err);
+  });
 }
 
 startServer().catch((err) => {

@@ -2790,7 +2790,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
               <div className="p-3.5 rounded-xl bg-[#1a170c] border border-emerald-500/25 flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <div className="text-xs font-bold text-emerald-300 uppercase tracking-wide">
-                    24/7 Customer Support Desk
+                    Customer Support / Branch Support
                   </div>
                   <div className="text-[11px] text-[#c7bfa2]">
                     {effectiveSupportPhone
@@ -3839,7 +3839,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                       return;
                     }
                     setMatchTvOpen(true);
-                    if (matchTvUrl) return;
+                    if (matchTvUrl && !matchTvError) return;
                     const prefix = `dm-${selectedMatch.sport}-`;
                     const gmid = selectedMatch.id.startsWith(prefix)
                       ? selectedMatch.id.slice(prefix.length)
@@ -6805,7 +6805,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
           {supportPopoverOpen && (
             <div className="w-60 rounded-xl bg-[#1c190d] border border-[#22c55e]/50 shadow-2xl p-3 space-y-2 text-xs">
               <div className="flex items-center justify-between border-b border-white/10 pb-1.5">
-                <span className="font-bold text-[#22c55e]">24/7 Customer Support</span>
+                <span className="font-bold text-[#22c55e]">Customer Support / Branch Support</span>
                 <button
                   type="button"
                   onClick={() => setSupportPopoverOpen(false)}
@@ -6839,7 +6839,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
               type="button"
               onClick={() => setSupportPopoverOpen((v) => !v)}
               className="w-14 h-14 rounded-full bg-[#22c55e] hover:bg-[#16a34a] border-2 border-white text-white shadow-xl flex flex-col items-center justify-center text-center leading-tight transition-transform hover:scale-105"
-              title="24/7 Customer Support"
+              title="Customer Support / Branch Support"
             >
               <MessageCircle className="w-5 h-5" />
               <span className="text-[8px] font-extrabold uppercase">24/7</span>

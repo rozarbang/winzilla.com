@@ -17,6 +17,7 @@ import {
   Eye,
   EyeOff,
   FileText,
+  Gift,
   LayoutDashboard,
   Menu,
   Plus,
@@ -33,7 +34,13 @@ import {
   XCircle,
 } from 'lucide-react';
 import { useDoubleFingerBack } from '../hooks/useDoubleFingerBack';
-import type { AccountPublic, DepositWithdrawRequest, PaymentAccountDetails } from '../types';
+import type {
+  AccountPublic,
+  BonusConfig,
+  DepositWithdrawRequest,
+  PaymentAccountDetails,
+  RefillBonusRecord,
+} from '../types';
 import { ChangePasswordModal, ProfileSettingsModal, TopRightUserMenu } from './SecurityModals';
 import type { ProfileModalTab } from './UserProfileModal';
 import { WinzillLogo } from './WinzillLogo';
@@ -55,7 +62,8 @@ export type DashSectionView =
   | 'withdraw_cash_settlement'
   | 'account_add'
   | 'account_list'
-  | 'multi_login';
+  | 'multi_login'
+  | 'bonus_list';
 
 interface DashboardDeskPortalProps {
   token: string;
@@ -64,6 +72,8 @@ interface DashboardDeskPortalProps {
   primaryDashboard?: AccountPublic;
   accounts: AccountPublic[];
   dwRequests: DepositWithdrawRequest[];
+  bonusConfig?: BonusConfig;
+  refillBonusRecords?: RefillBonusRecord[];
   sessionExpiresAt: number | null;
   loadingOverview: boolean;
   adminToast: string | null;
@@ -198,6 +208,8 @@ export const DashboardDeskPortal: React.FC<DashboardDeskPortalProps> = ({
   primaryDashboard,
   accounts,
   dwRequests,
+  bonusConfig,
+  refillBonusRecords = [],
   sessionExpiresAt,
   loadingOverview,
   adminToast,
@@ -680,8 +692,14 @@ export const DashboardDeskPortal: React.FC<DashboardDeskPortalProps> = ({
       if (!res.ok) {
         setUtrError(data.error || 'Failed to credit deposit.');
       } else {
+        const rb = data.refillBonus;
+        const bonusNote = rb?.applied
+          ? ` · Bonus +${Number(rb.bonusAmount).toLocaleString()} (${rb.bonusPercent}%) added & cut from Dashboard`
+          : rb?.warning
+          ? ` · Note: ${rb.warning}`
+          : '';
         onShowToast(
-          `Credited ${Number(utrForm.amount).toLocaleString()} to ${data.clientAccount?.username || utrForm.username}.`
+          `Credited ${Number(utrForm.amount).toLocaleString()} to ${data.clientAccount?.username || utrForm.username}${bonusNote}.`
         );
         setUtrForm({ username: '', method: forceCash ? 'CASH' : 'BANK', utrNumber: '', amount: 0, remark: '' });
         await onRefresh();
@@ -775,8 +793,14 @@ export const DashboardDeskPortal: React.FC<DashboardDeskPortalProps> = ({
       if (!res.ok) {
         setQuickDwError(data.error || 'Transaction failed.');
       } else {
+        const rb = data.refillBonus;
+        const bonusNote = rb?.applied
+          ? ` · Bonus +${Number(rb.bonusAmount).toLocaleString()} (${rb.bonusPercent}%) added & cut from Dashboard`
+          : rb?.warning
+          ? ` · Note: ${rb.warning}`
+          : '';
         onShowToast(
-          `${quickDwModal.mode} of ${Number(quickDwAmount).toLocaleString()} completed for ${quickDwModal.client.username}.`
+          `${quickDwModal.mode} of ${Number(quickDwAmount).toLocaleString()} completed for ${quickDwModal.client.username}${bonusNote}.`
         );
         setQuickDwModal(null);
         await onRefresh();
@@ -989,6 +1013,7 @@ export const DashboardDeskPortal: React.FC<DashboardDeskPortalProps> = ({
     },
     account_list: { title: 'ACCOUNT LIST', breadcrumb: 'Account / List' },
     multi_login: { title: 'MULTI-LOGIN STAFF', breadcrumb: 'Multi-Login' },
+    bonus_list: { title: 'REFILL BONUS LIST', breadcrumb: 'Bonus List' },
   };
 
   const handleDeskBack = () => {
@@ -1609,6 +1634,23 @@ export const DashboardDeskPortal: React.FC<DashboardDeskPortalProps> = ({
                   <span className="font-mono text-xs opacity-80">{multiLoginStaffList.length}</span>
                 </button>
               )}
+
+              {/* Refill Bonus List (5% bonus cut from this Dashboard Desk) */}
+              <button
+                type="button"
+                onClick={() => setActiveSection('bonus_list')}
+                className={`w-full flex items-center justify-between px-3 py-2.5 rounded-md font-bold transition-colors ${
+                  activeSection === 'bonus_list'
+                    ? 'bg-[#007a6e] text-white'
+                    : 'text-slate-700 hover:bg-slate-100'
+                }`}
+              >
+                <span className="inline-flex items-center gap-2.5">
+                  <Gift className="w-4 h-4 shrink-0" />
+                  <span>Bonus List</span>
+                </span>
+                <span className="font-mono text-xs opacity-80">{refillBonusRecords.length}</span>
+              </button>
             </div>
           </aside>
         )}
@@ -3643,6 +3685,109 @@ export const DashboardDeskPortal: React.FC<DashboardDeskPortalProps> = ({
               </div>
             </section>
           )}
+
+          {/* REFILL BONUS LIST (Cut from Dashboard Balance) */}
+          {activeSection === 'bonus_list' && (() => {
+            const totalBonusCut = refillBonusRecords.reduce((s, r) => s + Number(r.bonusAmount || 0), 0);
+            const totalRefillVol = refillBonusRecords.reduce((s, r) => s + Number(r.refillAmount || 0), 0);
+            const uniqueClients = new Set(refillBonusRecords.map((r) => r.clientId)).size;
+            const bonusOn = Boolean(bonusConfig?.refillBonusEnabled);
+            const bonusPct = Number(bonusConfig?.refillBonusPercent ?? 5);
+            return (
+              <div className="space-y-4">
+                <section className="rounded bg-white border border-emerald-200 p-4 shadow-sm flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 className="text-sm font-extrabold text-slate-900 flex items-center gap-2">
+                      <Gift className="w-4 h-4 text-[#007a6e]" />
+                      <span>Every-Refill Bonus History (Deducted From Dashboard)</span>
+                    </h2>
+                    <p className="text-xs text-slate-600 mt-0.5">
+                      Jab client refill approve hota hai to bonus balance is Dashboard Desk se cut hoke client ID me credit hota hai.
+                    </p>
+                  </div>
+                  <span
+                    className={`px-3 py-1 rounded-full text-xs font-extrabold border ${
+                      bonusOn
+                        ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                        : 'bg-slate-100 text-slate-600 border-slate-300'
+                    }`}
+                  >
+                    {bonusOn ? `BONUS ON (${bonusPct}%)` : 'BONUS OFF'}
+                  </span>
+                </section>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  <div className="rounded bg-white border border-slate-200 p-4 shadow-sm">
+                    <div className="text-[11px] font-bold text-slate-500 uppercase">Total Bonus Deducted</div>
+                    <div className="text-xl font-extrabold font-mono text-rose-700 mt-1">
+                      -₹{totalBonusCut.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    </div>
+                  </div>
+                  <div className="rounded bg-white border border-slate-200 p-4 shadow-sm">
+                    <div className="text-[11px] font-bold text-slate-500 uppercase">Total Refill Volume</div>
+                    <div className="text-xl font-extrabold font-mono text-slate-900 mt-1">
+                      ₹{totalRefillVol.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    </div>
+                  </div>
+                  <div className="rounded bg-white border border-slate-200 p-4 shadow-sm">
+                    <div className="text-[11px] font-bold text-slate-500 uppercase">Clients Received Bonus</div>
+                    <div className="text-xl font-extrabold font-mono text-[#007a6e] mt-1">
+                      {uniqueClients} <span className="text-xs font-semibold text-slate-500">({refillBonusRecords.length} refills)</span>
+                    </div>
+                  </div>
+                </div>
+
+                <section className="rounded bg-white border border-slate-200 shadow-sm overflow-hidden">
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs border-collapse font-bold">
+                      <thead>
+                        <tr className="bg-slate-50 border-b border-slate-200 text-slate-700 uppercase tracking-wider text-[11px]">
+                          <th className="px-3 py-3">DATE &amp; TIME</th>
+                          <th className="px-3 py-3">CLIENT</th>
+                          <th className="px-3 py-3">BRANCH</th>
+                          <th className="px-3 py-3 text-right">REFILL</th>
+                          <th className="px-3 py-3 text-center">BONUS %</th>
+                          <th className="px-3 py-3 text-right">BONUS CUT</th>
+                          <th className="px-3 py-3">REF / UTR</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-200 tabular-nums">
+                        {refillBonusRecords.length === 0 ? (
+                          <tr>
+                            <td colSpan={7} className="py-10 text-center text-slate-500 font-bold">
+                              Abhi tak koi refill bonus cut nahi hua hai.
+                            </td>
+                          </tr>
+                        ) : (
+                          refillBonusRecords.map((rec) => (
+                            <tr key={rec.id} className="hover:bg-slate-50">
+                              <td className="px-3 py-3 text-slate-600 whitespace-nowrap">
+                                {new Date(rec.createdAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })}
+                              </td>
+                              <td className="px-3 py-3 font-mono text-slate-900">{rec.clientUsername}</td>
+                              <td className="px-3 py-3 font-mono text-slate-700">{rec.branchUsername}</td>
+                              <td className="px-3 py-3 text-right font-mono text-slate-900">
+                                ₹{Number(rec.refillAmount).toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                              </td>
+                              <td className="px-3 py-3 text-center">
+                                <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[11px]">
+                                  {rec.bonusPercent}%
+                                </span>
+                              </td>
+                              <td className="px-3 py-3 text-right font-mono text-rose-700">
+                                -₹{Number(rec.bonusAmount).toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                              </td>
+                              <td className="px-3 py-3 font-mono text-slate-600">{rec.reference || rec.method}</td>
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </section>
+              </div>
+            );
+          })()}
         </main>
       </div>
 

@@ -323,7 +323,28 @@ export interface BonusConfig {
   maxBonusAmount: number;
   minDeposit: number;
   wagerMultiplier: number;
+  refillBonusEnabled?: boolean;
+  refillBonusPercent?: number;
   updatedAt?: string;
+}
+
+export interface RefillBonusRecord {
+  id: string;
+  dwRequestId: string;
+  clientId: string;
+  clientUsername: string;
+  branchId: string;
+  branchUsername: string;
+  branchName: string;
+  dashboardId: string;
+  dashboardUsername: string;
+  refillAmount: number;
+  bonusPercent: number;
+  bonusAmount: number;
+  reference: string;
+  method: 'UPI' | 'BANK' | 'CASH';
+  processedBy: string;
+  createdAt: string;
 }
 
 export interface ShortLinkItem {
