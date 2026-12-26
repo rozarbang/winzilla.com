@@ -10100,6 +10100,35 @@ async function startServer(): Promise<void> {
   >();
   const diamondTvCache = new Map<string, { data: unknown; fetchedAt: number }>();
   const diamondTableCache = new Map<string, { data: unknown; fetchedAt: number }>();
+  // Verified companion CDN/player hostnames discovered server-side via Diamond TV responses (TTL 20m)
+  const diamondAllowedTvHosts = new Map<string, number>();
+  const registerTvStreamHost = (rawUrlOrOrigin: string) => {
+    try {
+      const cleaned = rawUrlOrOrigin.trim();
+      if (!cleaned) return;
+      const u = new URL(cleaned.startsWith('//') ? `https:${cleaned}` : cleaned);
+      if (u.protocol !== 'https:' && u.protocol !== 'http:') return;
+      const host = u.hostname.toLowerCase();
+      if (!host || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) return;
+      if (diamondAllowedTvHosts.size > 500) {
+        const oldest = diamondAllowedTvHosts.keys().next().value;
+        if (oldest) diamondAllowedTvHosts.delete(oldest);
+      }
+      diamondAllowedTvHosts.set(host, Date.now() + 20 * 60 * 1000);
+    } catch {
+      // Ignore malformed URLs
+    }
+  };
+  const isVerifiedTvStreamHost = (host: string): boolean => {
+    const h = host.toLowerCase();
+    const exp = diamondAllowedTvHosts.get(h);
+    if (!exp) return false;
+    if (Date.now() > exp) {
+      diamondAllowedTvHosts.delete(h);
+      return false;
+    }
+    return true;
+  };
   let diamondLastSyncedAt: string | null = null;
   let diamondLastSportsAttemptAt = 0;
   let diamondLastSportsError: string | null = null;
@@ -11933,65 +11962,39 @@ async function startServer(): Promise<void> {
   ) => {
     const roots: any[] = [];
     const seenObjs = new Set<any>();
+    const MAX_ROOTS = 350;
     const pushObj = (obj: any, depth = 0) => {
-      if (!obj || typeof obj !== 'object' || seenObjs.has(obj) || depth > 6) return;
+      if (!obj || depth > 9 || roots.length >= MAX_ROOTS) return;
+      if (typeof obj === 'string') {
+        const trimmed = obj.trim();
+        if (
+          trimmed.length <= 250000 &&
+          ((trimmed.startsWith('{') && trimmed.endsWith('}')) || (trimmed.startsWith('[') && trimmed.endsWith(']')))
+        ) {
+          try {
+            const parsed = JSON.parse(trimmed);
+            if (parsed && typeof parsed === 'object') pushObj(parsed, depth + 1);
+          } catch {
+            // Ignore non-JSON strings
+          }
+        }
+        return;
+      }
+      if (typeof obj !== 'object' || seenObjs.has(obj)) return;
       seenObjs.add(obj);
       if (Array.isArray(obj)) {
-        for (const item of obj.slice(0, 6)) pushObj(item, depth + 1);
+        for (const item of obj.slice(0, 60)) {
+          if (roots.length >= MAX_ROOTS) break;
+          pushObj(item, depth + 1);
+        }
         return;
       }
       roots.push(obj);
-      for (const nk of [
-        'data',
-        'result',
-        'response',
-        'payload',
-        'feed',
-        't1',
-        't2',
-        'score',
-        'scorecard',
-        'score_card',
-        'scoreboard',
-        'livescore',
-        'liveScore',
-        'live_score',
-        'live',
-        'card',
-        'cric',
-        'cric_score',
-        'match',
-        'matchInfo',
-        'match_info',
-        'info',
-        'detail',
-        'details',
-        'stats',
-        'current',
-        'currentInning',
-        'current_inning',
-        'innings',
-        'inning',
-        'inning1',
-        'inning2',
-        'gameData',
-        'gamedata',
-        'commentary_data',
-      ]) {
-        const val = obj[nk];
-        if (!val) continue;
-        if (typeof val === 'object') {
+      for (const k of Object.keys(obj)) {
+        if (roots.length >= MAX_ROOTS) break;
+        const val = obj[k];
+        if (val && (typeof val === 'object' || typeof val === 'string')) {
           pushObj(val, depth + 1);
-        } else if (typeof val === 'string') {
-          const trimmed = val.trim();
-          if ((trimmed.startsWith('{') && trimmed.endsWith('}')) || (trimmed.startsWith('[') && trimmed.endsWith(']'))) {
-            try {
-              const parsed = JSON.parse(trimmed);
-              if (parsed && typeof parsed === 'object') pushObj(parsed, depth + 1);
-            } catch {
-              // Ignore non-JSON strings
-            }
-          }
         }
       }
     };
@@ -12254,7 +12257,7 @@ async function startServer(): Promise<void> {
     const activeTeam = battingSide === 2 ? (team2 || team1) : (team1 || team2);
     const activeScore = battingSide === 2 ? (score2 || score1) : (score1 || score2);
     const activeCrr = battingSide === 2 ? (crr2 || crr) : (crr1 || crr);
-    const activeRrr = battingSide === 2 ? (rrr2 || rrr) : (rrr1 || rrr);
+    let activeRrr = battingSide === 2 ? (rrr2 || rrr) : (rrr1 || rrr);
     const isPlaceholderStatus = (txt: string) => {
       const s = txt.trim().toUpperCase();
       if (!s) return true;
@@ -12298,7 +12301,35 @@ async function startServer(): Promise<void> {
     if (/^(match|game|live|sports|sport)$/i.test(matchFormat.trim())) {
       matchFormat = '';
     }
-    const totalOvers = pickStr('totalOvers', 'total_overs', 'maxOvers', 'max_overs', 'oversLimit', 'overs_limit');
+    let totalOvers = pickStr('totalOvers', 'total_overs', 'maxOvers', 'max_overs', 'oversLimit', 'overs_limit');
+    if (!totalOvers) {
+      const slashOv = (activeScore || score1 || score2 || '').match(/\(\s*\d+(?:\.\d+)?\s*\/\s*(\d+)\s*\)/);
+      if (slashOv?.[1]) totalOvers = slashOv[1];
+      else if (/t20|twenty20/i.test(matchFormat)) totalOvers = '20';
+      else if (/t10/i.test(matchFormat)) totalOvers = '10';
+      else if (/odi|one\s*day/i.test(matchFormat)) totalOvers = '50';
+    }
+    if (battingSide === 2 && activeScore) {
+      const actTuple = parseScoreTuple(activeScore);
+      const tgtFromNeed = (statusText || hintText).match(/need\s+(\d+)\s+(?:runs?\s+)?from\s+(\d+)/i);
+      if (!target && actTuple && tgtFromNeed?.[1]) {
+        target = String(actTuple.runs + Number(tgtFromNeed[1]));
+      }
+      if (target && actTuple && totalOvers && /^\d+$/.test(totalOvers)) {
+        const tgtNum = Number(target);
+        const needRuns = Math.max(0, tgtNum - actTuple.runs);
+        const wholeOv = Math.floor(actTuple.overs);
+        const partBalls = Math.round((actTuple.overs - wholeOv) * 10);
+        const bowledBalls = wholeOv * 6 + Math.min(5, Math.max(0, partBalls));
+        const remBalls = Math.max(0, Number(totalOvers) * 6 - bowledBalls);
+        if (!activeRrr && remBalls > 0 && needRuns > 0) {
+          activeRrr = ((needRuns * 6) / remBalls).toFixed(2);
+        }
+        if ((!statusText || !/\bneed\b|\bwin\b|\bwon\b/i.test(statusText)) && activeTeam) {
+          statusText = `${activeTeam} need ${needRuns} from ${remBalls}`;
+        }
+      }
+    }
 
     let extras = pickStr('extras', 'extra', 'ex', 'extra_runs', 'extraRuns');
     if (!extras) {
@@ -12869,6 +12900,112 @@ async function startServer(): Promise<void> {
     };
   };
 
+  const fetchDiamondScoreboardBundle = async (
+    gmid: string,
+    opts?: { etId?: unknown; runner1?: string; runner2?: string; forceSweep?: boolean }
+  ) => {
+    const matchObj = db.matches.find((m) => m.id.endsWith(`-${gmid}`));
+    const etId = resolveEtIdForGmid(gmid, opts?.etId) || '4';
+    const scOpts = {
+      gmid,
+      runner1: String(opts?.runner1 || matchObj?.runners?.[0]?.name || '').trim(),
+      runner2: String(opts?.runner2 || matchObj?.runners?.[1]?.name || '').trim(),
+    };
+
+    // Primary: documented Live Match Scoreboard endpoint (/vazirexch/gamedata?gmid=...)
+    const vxRes = await diamondFetchJson('/vazirexch/gamedata', { gmid });
+    const sources: any[] = vxRes.ok ? [vxRes.data] : [];
+    const probesSummary: Array<{
+      endpoint: string;
+      query: Record<string, string | undefined>;
+      ok: boolean;
+      status: number;
+      error?: string | null;
+      topKeys: string[];
+      preview?: string;
+    }> = [
+      {
+        endpoint: '/vazirexch/gamedata',
+        query: { gmid },
+        ok: vxRes.ok,
+        status: vxRes.status,
+        error: vxRes.error || null,
+        topKeys: vxRes.ok && vxRes.data && typeof vxRes.data === 'object' ? Object.keys(vxRes.data).slice(0, 30) : [],
+      },
+    ];
+    let scorecard = vxRes.ok ? extractStructuredScorecard(sources, scOpts) : null;
+    let primaryData: any = vxRes.ok ? vxRes.data : null;
+
+    // Deep multi-endpoint sweep across all sibling Diamond scoreboard/lineup/commentary/result routes
+    const needsEnrich =
+      Boolean(opts?.forceSweep) ||
+      !scorecard ||
+      !scorecard.batsmen ||
+      scorecard.batsmen.length === 0 ||
+      !scorecard.bowlers ||
+      scorecard.bowlers.length === 0 ||
+      !scorecard.lastBalls ||
+      scorecard.lastBalls.length === 0;
+
+    if (needsEnrich) {
+      const siblingQueries: Array<{ ep: string; q: Record<string, string | undefined> }> = [
+        { ep: '/api/v/gamedataPrivate', q: { etId, gmid } },
+        { ep: '/api/v/gamedataPrivate', q: { sid: etId, gmid } },
+        { ep: '/api/v/scorecard', q: { gmid, etId } },
+        { ep: '/api/v/scorecard', q: { gmid, sid: etId } },
+        { ep: '/vazirexch/scorecard', q: { gmid } },
+        { ep: '/api/v/score', q: { gmid, etId } },
+        { ep: '/api/v/score', q: { gmid, sid: etId } },
+        { ep: '/api/v/commentary', q: { gmid, sid: etId } },
+        { ep: '/api/v/lineup', q: { gmid, sid: etId } },
+        { ep: '/api/v/get_result', q: { sid: etId, gmid } },
+      ];
+      const enrichProbes = await Promise.allSettled(
+        siblingQueries.map((item) => diamondFetchJson(item.ep, item.q, 6000))
+      );
+      for (let i = 0; i < siblingQueries.length; i++) {
+        const item = siblingQueries[i];
+        const settled = enrichProbes[i];
+        if (settled.status !== 'fulfilled') {
+          probesSummary.push({
+            endpoint: item.ep,
+            query: item.q,
+            ok: false,
+            status: 0,
+            error: 'Request error',
+            topKeys: [],
+          });
+          continue;
+        }
+        const val = settled.value;
+        probesSummary.push({
+          endpoint: item.ep,
+          query: item.q,
+          ok: val.ok,
+          status: val.status,
+          error: val.error || null,
+          topKeys: val.ok && val.data && typeof val.data === 'object' ? Object.keys(val.data).slice(0, 30) : [],
+          preview: val.ok && opts?.forceSweep ? JSON.stringify(val.data || {}).slice(0, 500) : undefined,
+        });
+        if (val.ok && val.data) {
+          sources.push(val.data);
+          if (!primaryData) primaryData = val.data;
+        }
+      }
+      if (sources.length > 0) {
+        scorecard = extractStructuredScorecard(sources, scOpts);
+      }
+    }
+
+    return {
+      etId,
+      vxRes,
+      primaryData,
+      scorecard,
+      probesSummary,
+    };
+  };
+
   app.get('/api/admin/diamond/debug-scoreboard/:gmid', requireAuth, requireAdminRole, async (req: AuthedRequest, res) => {
     if (req.auth?.role !== 'SDM') {
       res.status(403).json({ error: 'SDM access required.' });
@@ -12885,31 +13022,35 @@ async function startServer(): Promise<void> {
       return;
     }
     const redact = (txt: string) => (cfg.apiKey ? txt.split(cfg.apiKey).join('[REDACTED]') : txt);
-    const vxRes = await diamondFetchJson('/vazirexch/gamedata', { gmid });
-    const dbgMatch = db.matches.find((m) => m.id.endsWith(`-${gmid}`));
-    const parsedScorecard = vxRes.ok
-      ? extractStructuredScorecard([vxRes.data], {
-          gmid,
-          runner1: dbgMatch?.runners?.[0]?.name || '',
-          runner2: dbgMatch?.runners?.[1]?.name || '',
-        })
-      : null;
-    const rawObj = vxRes.ok && vxRes.data && typeof vxRes.data === 'object' ? vxRes.data : null;
-    const nestedDataObj = rawObj?.data && typeof rawObj.data === 'object' && !Array.isArray(rawObj.data) ? rawObj.data : null;
+    const bundle = await fetchDiamondScoreboardBundle(gmid, {
+      etId: req.query.etId,
+      forceSweep: true,
+    });
+    const rawObj =
+      bundle.vxRes.ok && bundle.vxRes.data && typeof bundle.vxRes.data === 'object' ? bundle.vxRes.data : null;
+    const nestedDataObj =
+      rawObj?.data && typeof rawObj.data === 'object' && !Array.isArray(rawObj.data) ? rawObj.data : null;
     res.json({
       configured: true,
       gmid,
-      ok: vxRes.ok,
-      status: vxRes.status,
-      error: vxRes.error ? redact(vxRes.error) : null,
-      battingSide: parsedScorecard?.battingSide ?? null,
-      batsmenCount: parsedScorecard?.batsmen?.length ?? 0,
-      bowlersCount: parsedScorecard?.bowlers?.length ?? 0,
-      ballsCount: parsedScorecard?.lastBalls?.length ?? 0,
-      parsedScorecard,
+      etId: bundle.etId,
+      ok: bundle.vxRes.ok || Boolean(bundle.primaryData),
+      status: bundle.vxRes.status,
+      error: bundle.vxRes.error ? redact(bundle.vxRes.error) : null,
+      battingSide: bundle.scorecard?.battingSide ?? null,
+      batsmenCount: bundle.scorecard?.batsmen?.length ?? 0,
+      bowlersCount: bundle.scorecard?.bowlers?.length ?? 0,
+      ballsCount: bundle.scorecard?.lastBalls?.length ?? 0,
+      playingXICount: bundle.scorecard?.playingXI?.length ?? 0,
+      parsedScorecard: bundle.scorecard,
       topKeys: rawObj ? Object.keys(rawObj).slice(0, 40) : [],
       nestedDataKeys: nestedDataObj ? Object.keys(nestedDataObj).slice(0, 40) : [],
-      preview: vxRes.ok ? redact(JSON.stringify(vxRes.data || {}).slice(0, 2000)) : null,
+      endpointProbes: bundle.probesSummary.map((p) => ({
+        ...p,
+        error: p.error ? redact(p.error) : null,
+        preview: p.preview ? redact(p.preview) : undefined,
+      })),
+      preview: bundle.vxRes.ok ? redact(JSON.stringify(bundle.vxRes.data || {}).slice(0, 2000)) : null,
     });
   });
 
@@ -12921,60 +13062,27 @@ async function startServer(): Promise<void> {
     }
     const forceRefresh = req.query.refresh === '1';
     const cached = diamondScoreboardCache.get(gmid);
-    if (!forceRefresh && cached && Date.now() - cached.fetchedAt < 2000) {
+    if (!forceRefresh && cached && Date.now() - cached.fetchedAt < 1500) {
       res.json(cached.data);
       return;
     }
-    const matchObj = db.matches.find((m) => m.id.endsWith(`-${gmid}`));
-    const scOpts = {
-      gmid,
-      runner1: String(matchObj?.runners?.[0]?.name || req.query.t1 || '').trim(),
-      runner2: String(matchObj?.runners?.[1]?.name || req.query.t2 || '').trim(),
-    };
-    // Primary: exact documented Live Match Scoreboard endpoint (/vazirexch/gamedata?gmid=...)
-    const vxRes = await diamondFetchJson('/vazirexch/gamedata', { gmid });
-    const sources: any[] = vxRes.ok ? [vxRes.data] : [];
-    let scorecard = vxRes.ok ? extractStructuredScorecard(sources, scOpts) : null;
-    let primaryData: any = vxRes.ok ? vxRes.data : null;
+    const bundle = await fetchDiamondScoreboardBundle(gmid, {
+      etId: req.query.etId,
+      runner1: String(req.query.t1 || '').trim(),
+      runner2: String(req.query.t2 || '').trim(),
+    });
 
-    // Also probe gamedataPrivate & dedicated scorecard endpoints if batters/bowlers/balls are still missing
-    const needsEnrich =
-      !scorecard ||
-      ((!scorecard.batsmen || scorecard.batsmen.length === 0) &&
-        (!scorecard.bowlers || scorecard.bowlers.length === 0) &&
-        (!scorecard.lastBalls || scorecard.lastBalls.length === 0));
-    if (needsEnrich) {
-      const etId = resolveEtIdForGmid(gmid, req.query.etId);
-      const enrichProbes = await Promise.allSettled([
-        etId ? diamondFetchJson('/api/v/gamedataPrivate', { etId, gmid }) : Promise.resolve(null),
-        diamondFetchJson('/api/v/scorecard', etId ? { gmid, etId } : { gmid }),
-        diamondFetchJson('/vazirexch/scorecard', { gmid }),
-        diamondFetchJson('/api/v/score', etId ? { gmid, etId } : { gmid }),
-        diamondFetchJson('/api/v/commentary', { gmid }),
-        diamondFetchJson('/api/v/lineup', { gmid }),
-      ]);
-      for (const p of enrichProbes) {
-        if (p.status === 'fulfilled' && p.value && p.value.ok && p.value.data) {
-          sources.push(p.value.data);
-          if (!primaryData) primaryData = p.value.data;
-        }
-      }
-      if (sources.length > 0) {
-        scorecard = extractStructuredScorecard(sources, scOpts);
-      }
-    }
-
-    if (!vxRes.ok && !primaryData) {
-      res.status(vxRes.status || 502).json({
-        error: vxRes.error || 'Scoreboard unavailable.',
+    if (!bundle.vxRes.ok && !bundle.primaryData) {
+      res.status(bundle.vxRes.status || 502).json({
+        error: bundle.vxRes.error || 'Scoreboard unavailable.',
       });
       return;
     }
 
     const responsePayload =
-      primaryData && typeof primaryData === 'object' && !Array.isArray(primaryData)
-        ? { ...primaryData, scorecard }
-        : { data: primaryData, scorecard };
+      bundle.primaryData && typeof bundle.primaryData === 'object' && !Array.isArray(bundle.primaryData)
+        ? { ...bundle.primaryData, scorecard: bundle.scorecard }
+        : { data: bundle.primaryData, scorecard: bundle.scorecard };
 
     diamondScoreboardCache.set(gmid, { data: responsePayload, fetchedAt: Date.now() });
     res.json(responsePayload);
@@ -13143,6 +13251,7 @@ async function startServer(): Promise<void> {
     });
   });
 
+  // Register verified stream hostnames when probing TV endpoints & proxy companion CDNs cleanly without leaking API key
   app.get('/api/diamond/sports/tv/:gmid', async (req, res) => {
     const gmid = isValidDiamondGmid(req.params.gmid, 48);
     if (!gmid) {
@@ -13166,8 +13275,10 @@ async function startServer(): Promise<void> {
     const proxyUrl = `/api/diamond/sports/tv-player/${encodeURIComponent(gmid)}${
       etId ? `?etId=${encodeURIComponent(etId)}` : ''
     }`;
+    const altProxyUrl = `/api/diamond/sports/tv-player/${encodeURIComponent(gmid)}?alt=1${
+      etId ? `&etId=${encodeURIComponent(etId)}` : ''
+    }`;
     const redact = (txt: string) => (cfg.apiKey ? txt.split(cfg.apiKey).join('[REDACTED]') : txt);
-    // Probe documented Virtual + Live TV endpoints in parallel (fast startup, no sequential 12s stalls)
     const tvQueries: Array<{ ep: string; q: Record<string, string | undefined>; strict?: boolean }> = [
       { ep: '/api/v/tv', q: { gmid } },
       ...(etId ? [{ ep: '/api/v/tv', q: { gmid, etId } }, { ep: '/api/v/tv', q: { gmid, sid: etId } }] : []),
@@ -13195,47 +13306,15 @@ async function startServer(): Promise<void> {
       }
       const { urls, iframeHtml } = extractDiamondTvCandidates(result.data, cfg.baseUrl, !item.strict);
       if (urls.length > 0 || iframeHtml) {
-        const diamondHost = new URL(cfg.baseUrl).hostname.toLowerCase();
-        // Only direct-embed clean HTTPS external URLs (prevents browser Mixed-Content blocks on https://winzilla247.com)
-        const directExternal = urls.find((u) => {
-          try {
-            const parsed = new URL(u);
-            return (
-              parsed.protocol === 'https:' &&
-              parsed.hostname.toLowerCase() !== diamondHost &&
-              (!cfg.apiKey || !u.includes(cfg.apiKey)) &&
-              !/\.m3u8(\?|$)/i.test(parsed.pathname + parsed.search)
-            );
-          } catch {
-            return false;
-          }
-        });
-        const cleanFirst = urls[0] ? stripDiamondKeyFromUrl(urls[0], cfg.apiKey) || null : null;
-        const cleanFirstIsExternalHttps = (() => {
-          if (!cleanFirst) return false;
-          try {
-            const p = new URL(cleanFirst);
-            return p.protocol === 'https:' && p.hostname.toLowerCase() !== diamondHost;
-          } catch {
-            return false;
-          }
-        })();
-        // NEVER emit a diamondHost URL directly to the browser iframe (api.diamond-apikey.site sends X-Frame-Options/CSP blocking embeds)
-        const bestPlayerUrl = proxyUrl;
-        const safeAlt =
-          directExternal && directExternal !== bestPlayerUrl
-            ? directExternal
-            : cleanFirstIsExternalHttps && cleanFirst !== bestPlayerUrl
-            ? cleanFirst
-            : null;
+        for (const u of urls) registerTvStreamHost(u);
         const tvPayload = {
           gmid,
           available: true,
-          playerUrl: bestPlayerUrl,
+          playerUrl: proxyUrl,
           proxyUrl,
-          iframeUrl: bestPlayerUrl,
-          altPlayerUrl: safeAlt,
-          tvUrl: cleanFirstIsExternalHttps ? cleanFirst : bestPlayerUrl,
+          iframeUrl: proxyUrl,
+          altPlayerUrl: altProxyUrl,
+          tvUrl: proxyUrl,
           directEmbed: false,
           mode: 'proxy',
         };
@@ -13266,7 +13345,7 @@ async function startServer(): Promise<void> {
           signal: AbortSignal.timeout(5000),
         });
         const bodyTxt = mpRes.ok ? await mpRes.text() : '';
-        return { mpPath, status: mpRes.status, ok: mpRes.ok, bodyTxt };
+        return { mpPath, status: mpRes.status, ok: mpRes.ok, bodyTxt, finalUrl: mpRes.url };
       })
     );
     for (const settled of mpResults) {
@@ -13274,7 +13353,7 @@ async function startServer(): Promise<void> {
         statuses.push('mediaplayer:err');
         continue;
       }
-      const { mpPath, status, ok, bodyTxt } = settled.value;
+      const { mpPath, status, ok, bodyTxt, finalUrl } = settled.value;
       statuses.push(`${mpPath}:${status}`);
       if (
         ok &&
@@ -13283,12 +13362,14 @@ async function startServer(): Promise<void> {
         !/"success"\s*:\s*false/i.test(bodyTxt) &&
         !/not\s+found|stream\s+offline|no\s+stream/i.test(bodyTxt.slice(0, 400))
       ) {
+        if (finalUrl) registerTvStreamHost(finalUrl);
         const tvPayload = {
           gmid,
           available: true,
           playerUrl: proxyUrl,
           proxyUrl,
           iframeUrl: proxyUrl,
+          altPlayerUrl: altProxyUrl,
           tvUrl: proxyUrl,
           mode: 'proxy',
         };
@@ -13305,7 +13386,7 @@ async function startServer(): Promise<void> {
     });
   });
 
-  // Same-origin proxy strictly for diamondHost sub-assets/HTML/HLS so the browser NEVER hits api.diamond-apikey.site directly
+  // Same-origin media/HTML/HLS proxy strictly for diamondHost + server-verified match TV CDN hosts
   app.get('/api/diamond/sports/tv-asset', async (req, res) => {
     const rawU = String(req.query.u || '').trim();
     if (!rawU) {
@@ -13325,21 +13406,26 @@ async function startServer(): Promise<void> {
       return;
     }
     const diamondHost = new URL(cfg.baseUrl).hostname.toLowerCase();
-    if (target.hostname.toLowerCase() !== diamondHost) {
+    const targetHost = target.hostname.toLowerCase();
+    if (targetHost !== diamondHost && !isVerifiedTvStreamHost(targetHost)) {
       res.status(403).send('Disallowed asset origin.');
       return;
     }
-    if (!target.searchParams.get('key')) {
+    const isDiamondTarget = targetHost === diamondHost;
+    if (isDiamondTarget && !target.searchParams.get('key')) {
       target.searchParams.set('key', cfg.apiKey);
     }
     try {
       const fwdHeaders: Record<string, string> = {
-        'x-client-license-key': cfg.apiKey,
         'User-Agent':
           'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
-        Referer: `${cfg.baseUrl}/`,
+        Referer: isDiamondTarget ? `${cfg.baseUrl}/` : `${target.origin}/`,
         Accept: '*/*',
       };
+      // Only attach license header when communicating directly with diamondHost
+      if (isDiamondTarget) {
+        fwdHeaders['x-client-license-key'] = cfg.apiKey;
+      }
       if (typeof req.headers.range === 'string' && req.headers.range) {
         fwdHeaders.Range = req.headers.range;
       }
@@ -13352,6 +13438,16 @@ async function startServer(): Promise<void> {
         res.status(resp.status).send('Asset unavailable.');
         return;
       }
+      const resolvedBase = resp.url || target.toString();
+      let resolvedUrlObj: URL;
+      try {
+        resolvedUrlObj = await assertSafePublicUrl(resolvedBase);
+        registerTvStreamHost(resolvedUrlObj.toString());
+      } catch {
+        res.status(403).send('Blocked redirect target.');
+        return;
+      }
+
       const ct = resp.headers.get('content-type') || 'application/octet-stream';
       const ctLow = ct.toLowerCase();
       res.removeHeader('X-Frame-Options');
@@ -13362,9 +13458,8 @@ async function startServer(): Promise<void> {
       if (acceptRanges) res.setHeader('Accept-Ranges', acceptRanges);
       if (contentRange) res.setHeader('Content-Range', contentRange);
 
-      const resolvedBase = resp.url || target.toString();
       const isM3u8 =
-        ctLow.includes('mpegurl') || /\.m3u8(\?|$)/i.test(target.pathname + target.search);
+        ctLow.includes('mpegurl') || /\.m3u8(\?|$)/i.test(resolvedUrlObj.pathname + resolvedUrlObj.search);
       if (isM3u8) {
         const playlist = await resp.text();
         const rewrittenPlaylist = playlist
@@ -13375,12 +13470,13 @@ async function startServer(): Promise<void> {
             const rewriteUrl = (uStr: string) => {
               try {
                 const abs = new URL(uStr, resolvedBase);
+                if (abs.protocol !== 'http:' && abs.protocol !== 'https:') return uStr;
+                registerTvStreamHost(abs.toString());
                 if (abs.hostname.toLowerCase() === diamondHost) {
                   abs.searchParams.delete('key');
                   abs.searchParams.delete('api_key');
-                  return `/api/diamond/sports/tv-asset?u=${encodeURIComponent(abs.toString())}`;
                 }
-                return abs.toString();
+                return `/api/diamond/sports/tv-asset?u=${encodeURIComponent(abs.toString())}`;
               } catch {
                 return uStr;
               }
@@ -13396,31 +13492,49 @@ async function startServer(): Promise<void> {
       }
       if (ctLow.includes('text/html')) {
         const htmlBody = await resp.text();
-        const origin = new URL(resolvedBase).origin;
+        const origin = resolvedUrlObj.origin;
         const cleaned = htmlBody
           .replace(/<meta[^>]+http-equiv=["']?(?:Content-Security-Policy|X-Frame-Options)["']?[^>]*>/gi, '')
           .replace(/<base[^>]*>/gi, '')
           .replace(/(src|href|poster)=(["'])([^"']+)\2/gi, (_m, attr, q, val) => {
-            if (/^(?:data:|blob:|javascript:|mailto:|#|\/api\/diamond\/sports\/tv-asset)/i.test(val)) {
+            if (/^\s*javascript:/i.test(val)) return `${attr}=${q}#${q}`;
+            if (/^(?:data:|blob:|mailto:|#|\/api\/diamond\/sports\/tv-asset)/i.test(val)) {
               return `${attr}=${q}${val}${q}`;
             }
             try {
               const abs = new URL(val, resolvedBase);
+              if (abs.protocol !== 'http:' && abs.protocol !== 'https:') return `${attr}=${q}#${q}`;
+              registerTvStreamHost(abs.toString());
               if (abs.hostname.toLowerCase() === diamondHost) {
                 abs.searchParams.delete('key');
                 abs.searchParams.delete('api_key');
-                return `${attr}=${q}/api/diamond/sports/tv-asset?u=${encodeURIComponent(abs.toString())}${q}`;
               }
-              return `${attr}=${q}${abs.toString()}${q}`;
+              return `${attr}=${q}/api/diamond/sports/tv-asset?u=${encodeURIComponent(abs.toString())}${q}`;
             } catch {
               return `${attr}=${q}${val}${q}`;
             }
           });
-        const shim = `<script>(function(){var B=${JSON.stringify(resolvedBase)};var O=${JSON.stringify(origin)};var H=${JSON.stringify(diamondHost)};function rw(u){try{if(!u||typeof u!=='string')return u;if(u.indexOf('/api/diamond/sports/tv-asset')===0)return u;var p=new URL(u,B);if(p.hostname.toLowerCase()===H){p.searchParams.delete('key');p.searchParams.delete('api_key');return '/api/diamond/sports/tv-asset?u='+encodeURIComponent(p.toString());}return u;}catch(e){return u;}}var of=window.fetch;if(of){window.fetch=function(i,init){if(typeof i==='string')i=rw(i);else if(i&&typeof URL!=='undefined'&&i instanceof URL)i=rw(i.toString());else if(i&&typeof Request!=='undefined'&&i instanceof Request){var nu=rw(i.url);if(nu!==i.url)i=new Request(nu,i);}return of.call(this,i,init);};}var ox=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u){arguments[1]=typeof u==='string'?rw(u):u;return ox.apply(this,arguments);};})();</script>`;
+        const shim = `<script>(function(){var B=${JSON.stringify(resolvedBase)};function rw(u){try{if(!u||typeof u!=='string')return u;if(/^\\s*(?:data:|blob:|javascript:|mailto:|#)/i.test(u))return u;if(u.indexOf('/api/diamond/sports/tv-asset')===0)return u;var p=new URL(u,B);if(p.protocol!=='http:'&&p.protocol!=='https:')return u;p.searchParams.delete('key');p.searchParams.delete('api_key');return '/api/diamond/sports/tv-asset?u='+encodeURIComponent(p.toString());}catch(e){return u;}}var of=window.fetch;if(of){window.fetch=function(i,init){if(typeof i==='string')i=rw(i);else if(i&&typeof URL!=='undefined'&&i instanceof URL)i=rw(i.toString());else if(i&&typeof Request!=='undefined'&&i instanceof Request){var nu=rw(i.url);if(nu!==i.url)i=new Request(nu,i);}return of.call(this,i,init);};}var ox=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u){arguments[1]=typeof u==='string'?rw(u):u;return ox.apply(this,arguments);};['HTMLScriptElement','HTMLImageElement','HTMLIFrameElement','HTMLMediaElement','HTMLSourceElement'].forEach(function(cls){try{var pr=window[cls]&&window[cls].prototype;if(!pr)return;var d=Object.getOwnPropertyDescriptor(pr,'src');if(d&&d.set){Object.defineProperty(pr,'src',{configurable:true,enumerable:true,get:d.get,set:function(v){return d.set.call(this,rw(v));}});}}catch(e){}});})();</script>`;
         const outHtml = /<head([^>]*)>/i.test(cleaned)
           ? cleaned.replace(/<head([^>]*)>/i, `<head$1>${shim}`)
           : `${shim}${cleaned}`;
         res.status(resp.status).send(outHtml);
+        return;
+      }
+      if (ctLow.includes('text/css')) {
+        const cssBody = await resp.text();
+        const rewrittenCss = cssBody.replace(/url\((['"]?)([^)'"]+)\1\)/gi, (_m, q, uVal) => {
+          if (/^(?:data:|blob:|#)/i.test(uVal.trim())) return `url(${q}${uVal}${q})`;
+          try {
+            const abs = new URL(uVal.trim(), resolvedBase);
+            if (abs.protocol !== 'http:' && abs.protocol !== 'https:') return `url(${q}${uVal}${q})`;
+            registerTvStreamHost(abs.toString());
+            return `url(${q}/api/diamond/sports/tv-asset?u=${encodeURIComponent(abs.toString())}${q})`;
+          } catch {
+            return `url(${q}${uVal}${q})`;
+          }
+        });
+        res.status(resp.status).send(rewrittenCss);
         return;
       }
       const buf = Buffer.from(await resp.arrayBuffer());
@@ -13442,6 +13556,7 @@ async function startServer(): Promise<void> {
       return;
     }
     const diamondHost = new URL(cfg.baseUrl).hostname.toLowerCase();
+    const preferAlt = req.query.alt === '1';
 
     const sendHtml = (html: string, status = 200) => {
       res.removeHeader('X-Frame-Options');
@@ -13452,22 +13567,25 @@ async function startServer(): Promise<void> {
 
     const renderWrapperHtml = (embedUrl: string) => {
       const escaped = embedUrl.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
-      return `<!doctype html><html><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><style>html,body{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hidden}iframe{width:100%;height:100%;border:0}</style></head><body><iframe src="${escaped}" allow="autoplay; encrypted-media; fullscreen; picture-in-picture" allowfullscreen></iframe></body></html>`;
+      return `<!doctype html><html><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><style>html,body{margin:0;padding:0;width:100%;height:100%;background:#061016;overflow:hidden;font-family:sans-serif}iframe{width:100%;height:100%;border:0}#st{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;color:#94a3b8;font-size:12px;pointer-events:none;background:#061016;transition:opacity .25s}</style></head><body><div id="st">Connecting Live Stream...</div><iframe src="${escaped}" allow="autoplay; encrypted-media; fullscreen; picture-in-picture" allowfullscreen onload="var e=document.getElementById('st');if(e)e.style.opacity='0';"></iframe></body></html>`;
     };
 
-    const renderHlsHtml = (streamUrl: string) => {
-      const safeJson = JSON.stringify(streamUrl).replace(/</g, '\\u003c');
-      return `<!doctype html><html><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><style>html,body{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hidden}video{width:100%;height:100%;object-fit:contain;background:#000}</style><script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js"></script></head><body><video id="v" controls autoplay playsinline muted></video><script>const src=${safeJson};const v=document.getElementById('v');if(window.Hls&&Hls.isSupported()){const h=new Hls({enableWorker:true,lowLatencyMode:true});h.loadSource(src);h.attachMedia(v);h.on(Hls.Events.MANIFEST_PARSED,()=>{v.play().catch(()=>{});});}else if(v.canPlayType('application/vnd.apple.mpegurl')){v.src=src;v.addEventListener('loadedmetadata',()=>{v.play().catch(()=>{});});}</script></body></html>`;
+    const renderHlsHtml = (rawStreamUrl: string) => {
+      registerTvStreamHost(rawStreamUrl);
+      const proxiedHls = `/api/diamond/sports/tv-asset?u=${encodeURIComponent(rawStreamUrl)}`;
+      const safeJson = JSON.stringify(proxiedHls).replace(/</g, '\\u003c');
+      return `<!doctype html><html><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><style>html,body{margin:0;padding:0;width:100%;height:100%;background:#061016;overflow:hidden;font-family:system-ui,sans-serif}video{width:100%;height:100%;object-fit:contain;background:#000;display:block}#ov{position:fixed;inset:0;display:flex;flex-direction:column;gap:8px;align-items:center;justify-content:center;background:rgba(6,16,22,.82);color:#e2e8f0;font-size:12px;z-index:20}#snd{position:fixed;right:10px;bottom:48px;z-index:30;background:rgba(14,107,92,.92);color:#fff;border:1px solid rgba(255,255,255,.25);border-radius:6px;padding:5px 10px;font-size:11px;font-weight:700;cursor:pointer}.hide{display:none!important}.btn{background:#10b981;color:#052e16;border:0;border-radius:6px;padding:6px 12px;font-size:11px;font-weight:800;cursor:pointer}</style></head><body><video id="v" controls autoplay playsinline muted></video><div id="ov"><div id="msg">Connecting Live TV Stream...</div><button id="rty" class="btn hide" onclick="startPlay()">Retry Stream</button></div><button id="snd" class="hide" onclick="unmute()">Unmute</button><script>var src=${safeJson};var v=document.getElementById('v');var ov=document.getElementById('ov');var msg=document.getElementById('msg');var rty=document.getElementById('rty');var snd=document.getElementById('snd');function hideOv(){ov.classList.add('hide');if(v.muted)snd.classList.remove('hide');}function showErr(t){ov.classList.remove('hide');msg.textContent=t||'Live stream temporarily unavailable.';rty.classList.remove('hide');}function unmute(){try{v.muted=false;v.volume=1;snd.classList.add('hide');}catch(e){}}function loadScript(u,cb,err){var s=document.createElement('script');s.src=u;s.onload=cb;s.onerror=err;document.head.appendChild(s);}function initHls(){if(window.Hls&&Hls.isSupported()){if(window._hls)try{window._hls.destroy();}catch(e){}var h=new Hls({enableWorker:true,lowLatencyMode:true,manifestLoadingMaxRetry:3,levelLoadingMaxRetry:3,fragLoadingMaxRetry:4});window._hls=h;h.loadSource(src);h.attachMedia(v);h.on(Hls.Events.MANIFEST_PARSED,function(){hideOv();v.play().catch(function(){});});h.on(Hls.Events.ERROR,function(ev,d){if(d&&d.fatal){if(d.type===Hls.ErrorTypes.NETWORK_ERROR)h.startLoad();else if(d.type===Hls.ErrorTypes.MEDIA_ERROR)h.recoverMediaError();else showErr('Stream offline or buffering stalled.');}});}else if(v.canPlayType('application/vnd.apple.mpegurl')){v.src=src;v.addEventListener('loadedmetadata',function(){hideOv();v.play().catch(function(){});});v.addEventListener('error',function(){showErr('Stream failed to load.');});}else{showErr('HLS playback not supported on this browser.');}}function startPlay(){rty.classList.add('hide');ov.classList.remove('hide');msg.textContent='Connecting Live TV Stream...';if(window.Hls){initHls();return;}loadScript('https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js',initHls,function(){loadScript('https://cdnjs.cloudflare.com/ajax/libs/hls.js/1.5.17/hls.min.js',initHls,function(){showErr('Player library failed to load.');});});}v.addEventListener('playing',hideOv);startPlay();</script></body></html>`;
     };
 
-    const renderMp4Html = (streamUrl: string) => {
-      const escaped = streamUrl.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
-      return `<!doctype html><html><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><style>html,body{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hidden}video{width:100%;height:100%;object-fit:contain;background:#000}</style></head><body><video src="${escaped}" controls autoplay playsinline muted></video></body></html>`;
+    const renderMp4Html = (rawStreamUrl: string) => {
+      registerTvStreamHost(rawStreamUrl);
+      const proxiedMp4 = `/api/diamond/sports/tv-asset?u=${encodeURIComponent(rawStreamUrl)}`;
+      const escaped = proxiedMp4.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+      return `<!doctype html><html><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><style>html,body{margin:0;padding:0;width:100%;height:100%;background:#061016;overflow:hidden}video{width:100%;height:100%;object-fit:contain;background:#000}</style></head><body><video src="${escaped}" controls autoplay playsinline muted></video></body></html>`;
     };
 
-    // Rewrite any diamondHost URLs inside proxied HTML to go through our same-origin /api/diamond/sports/tv-asset proxy
-    // (NEVER emit <base href="https://api.diamond-apikey.site/"> or <iframe src="https://api.diamond-apikey.site/..."> to the browser!)
     const rewriteDiamondHtmlForProxy = (rawHtml: string, origin: string) => {
+      registerTvStreamHost(origin);
       let cleaned = rawHtml
         .replace(/<meta[^>]+http-equiv=["']?(?:Content-Security-Policy|X-Frame-Options)["']?[^>]*>/gi, '')
         .replace(/<base[^>]*>/gi, '');
@@ -13479,25 +13597,28 @@ async function startServer(): Promise<void> {
             ? `${origin}${absOrRel}`
             : absOrRel;
           const u = new URL(full);
+          if (u.protocol !== 'http:' && u.protocol !== 'https:') return '#';
+          registerTvStreamHost(u.toString());
           if (u.hostname.toLowerCase() === diamondHost) {
             u.searchParams.delete('key');
             u.searchParams.delete('api_key');
-            return `/api/diamond/sports/tv-asset?u=${encodeURIComponent(u.toString())}`;
           }
-          return full;
+          return `/api/diamond/sports/tv-asset?u=${encodeURIComponent(u.toString())}`;
         } catch {
           return absOrRel;
         }
       };
       cleaned = cleaned.replace(
-        /(src|href|poster)=(["'])(\/[^"']+|https?:\/\/[^"']+)\2/gi,
+        /(src|href|poster)=(["'])([^"']+)\2/gi,
         (_m, attr, q, val) => {
-          if (/^\/api\/diamond\/sports\/tv-asset/i.test(val)) return `${attr}=${q}${val}${q}`;
+          if (/^\s*javascript:/i.test(val)) return `${attr}=${q}#${q}`;
+          if (/^(?:data:|blob:|mailto:|#|\/api\/diamond\/sports\/tv-asset)/i.test(val)) {
+            return `${attr}=${q}${val}${q}`;
+          }
           return `${attr}=${q}${toProxy(val)}${q}`;
         }
       );
-      // Inject same-origin fetch/XHR shim so JS-based players hitting relative paths or diamondHost route safely via our proxy
-      const shim = `<script>(function(){var O=${JSON.stringify(origin)};var H=${JSON.stringify(diamondHost)};function rw(u){try{if(!u||typeof u!=='string')return u;if(u.indexOf('/api/diamond/sports/tv-asset')===0)return u;var p=new URL(u,O+'/');if(p.hostname.toLowerCase()===H){p.searchParams.delete('key');p.searchParams.delete('api_key');return '/api/diamond/sports/tv-asset?u='+encodeURIComponent(p.toString());}return u;}catch(e){return u;}}var of=window.fetch;if(of){window.fetch=function(i,init){if(typeof i==='string')i=rw(i);else if(i&&typeof URL!=='undefined'&&i instanceof URL)i=rw(i.toString());else if(i&&typeof Request!=='undefined'&&i instanceof Request){var nu=rw(i.url);if(nu!==i.url)i=new Request(nu,i);}return of.call(this,i,init);};}var ox=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u){arguments[1]=typeof u==='string'?rw(u):u;return ox.apply(this,arguments);};})();</script>`;
+      const shim = `<script>(function(){var O=${JSON.stringify(origin)};function rw(u){try{if(!u||typeof u!=='string')return u;if(/^\\s*(?:data:|blob:|javascript:|mailto:|#)/i.test(u))return u;if(u.indexOf('/api/diamond/sports/tv-asset')===0)return u;var p=new URL(u,O+'/');if(p.protocol!=='http:'&&p.protocol!=='https:')return u;p.searchParams.delete('key');p.searchParams.delete('api_key');return '/api/diamond/sports/tv-asset?u='+encodeURIComponent(p.toString());}catch(e){return u;}}var of=window.fetch;if(of){window.fetch=function(i,init){if(typeof i==='string')i=rw(i);else if(i&&typeof URL!=='undefined'&&i instanceof URL)i=rw(i.toString());else if(i&&typeof Request!=='undefined'&&i instanceof Request){var nu=rw(i.url);if(nu!==i.url)i=new Request(nu,i);}return of.call(this,i,init);};}var ox=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u){arguments[1]=typeof u==='string'?rw(u):u;return ox.apply(this,arguments);};['HTMLScriptElement','HTMLImageElement','HTMLIFrameElement','HTMLMediaElement','HTMLSourceElement'].forEach(function(cls){try{var pr=window[cls]&&window[cls].prototype;if(!pr)return;var d=Object.getOwnPropertyDescriptor(pr,'src');if(d&&d.set){Object.defineProperty(pr,'src',{configurable:true,enumerable:true,get:d.get,set:function(v){return d.set.call(this,rw(v));}});}}catch(e){}});})();</script>`;
       if (/<head([^>]*)>/i.test(cleaned)) {
         cleaned = cleaned.replace(/<head([^>]*)>/i, `<head$1>${shim}`);
       } else {
@@ -13508,7 +13629,6 @@ async function startServer(): Promise<void> {
 
     const extractStreamOrNestedFromHtml = (rawHtml: string, origin: string): { hls?: string; mp4?: string; iframe?: string; redirect?: string } => {
       let unescaped = rawHtml.replace(/\\\//g, '/').replace(/&amp;/g, '&');
-      // Also decode simple atob('...') base64 strings that often hide .m3u8 URLs
       const atobMatches = [...unescaped.matchAll(/atob\(\s*['"]([A-Za-z0-9+/=]{20,})['"]\s*\)/g)];
       for (const m of atobMatches) {
         try {
@@ -13551,7 +13671,7 @@ async function startServer(): Promise<void> {
 
     const visitedUrls = new Set<string>();
     const resolveAndServeUrl = async (rawTarget: string, depth = 0): Promise<boolean> => {
-      if (depth > 3) return false;
+      if (depth > 4) return false;
       let target: URL;
       try {
         target = await assertSafePublicUrl(rawTarget);
@@ -13562,69 +13682,79 @@ async function startServer(): Promise<void> {
       if (visitedUrls.has(visitKey)) return false;
       visitedUrls.add(visitKey);
 
+      registerTvStreamHost(target.toString());
+
       if (/\.m3u8(\?|$)/i.test(target.pathname + target.search)) {
-        const clean = stripDiamondKeyFromUrl(target.toString(), cfg.apiKey);
-        if (clean) {
-          sendHtml(renderHlsHtml(clean));
-          return true;
-        }
+        const clean = stripDiamondKeyFromUrl(target.toString(), cfg.apiKey) || target.toString();
+        sendHtml(renderHlsHtml(clean));
+        return true;
       }
       if (/\.mp4(\?|$)/i.test(target.pathname + target.search)) {
-        const clean = stripDiamondKeyFromUrl(target.toString(), cfg.apiKey);
-        if (clean) {
-          sendHtml(renderMp4Html(clean));
-          return true;
-        }
+        const clean = stripDiamondKeyFromUrl(target.toString(), cfg.apiKey) || target.toString();
+        sendHtml(renderMp4Html(clean));
+        return true;
       }
 
       const isDiamondTarget = target.hostname.toLowerCase() === diamondHost;
-      if (!isDiamondTarget) {
-        // Check if external host returns HLS/HTML embed; avoid double-blocking if it's a valid https iframe host
-        if (target.protocol === 'https:') {
+      if (isDiamondTarget && !target.searchParams.get('key')) {
+        target.searchParams.set('key', cfg.apiKey);
+      }
+
+      let resp: globalThis.Response;
+      try {
+        const reqHeaders: Record<string, string> = {
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+          Referer: isDiamondTarget ? `${cfg.baseUrl}/` : `${target.origin}/`,
+          Accept: 'text/html,application/xhtml+xml,application/json,*/*;q=0.8',
+          'Accept-Language': 'en-US,en;q=0.9',
+        };
+        if (isDiamondTarget) {
+          reqHeaders['x-client-license-key'] = cfg.apiKey;
+        }
+        resp = await fetch(target.toString(), {
+          redirect: 'follow',
+          headers: reqHeaders,
+          signal: AbortSignal.timeout(8000),
+        });
+      } catch {
+        if (!isDiamondTarget && target.protocol === 'https:') {
+          sendHtml(renderWrapperHtml(target.toString()));
+          return true;
+        }
+        return false;
+      }
+      if (!resp.ok) {
+        if (!isDiamondTarget && target.protocol === 'https:') {
           sendHtml(renderWrapperHtml(target.toString()));
           return true;
         }
         return false;
       }
 
-      // Fetch diamondHost strictly server-side (never let browser connect to api.diamond-apikey.site!)
-      if (!target.searchParams.get('key')) {
-        target.searchParams.set('key', cfg.apiKey);
-      }
-      let resp: globalThis.Response;
+      const finalUrl = resp.url || target.toString();
       try {
-        resp = await fetch(target.toString(), {
-          redirect: 'follow',
-          headers: {
-            'x-client-license-key': cfg.apiKey,
-            'User-Agent':
-              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
-            Referer: `${cfg.baseUrl}/`,
-            Accept: 'text/html,application/xhtml+xml,application/json,*/*;q=0.8',
-            'Accept-Language': 'en-US,en;q=0.9',
-          },
-          signal: AbortSignal.timeout(8000),
-        });
+        await assertSafePublicUrl(finalUrl);
+        registerTvStreamHost(finalUrl);
       } catch {
         return false;
       }
-      if (!resp.ok) return false;
-      const finalUrl = resp.url || target.toString();
-      const finalHost = (() => {
-        try {
-          return new URL(finalUrl).hostname.toLowerCase();
-        } catch {
-          return diamondHost;
-        }
-      })();
-      if (finalHost !== diamondHost) {
-        return resolveAndServeUrl(finalUrl, depth + 1);
-      }
+
       if (/\.m3u8(\?|$)/i.test(finalUrl)) {
         sendHtml(renderHlsHtml(stripDiamondKeyFromUrl(finalUrl, cfg.apiKey) || finalUrl));
         return true;
       }
+      if (/\.mp4(\?|$)/i.test(finalUrl)) {
+        sendHtml(renderMp4Html(stripDiamondKeyFromUrl(finalUrl, cfg.apiKey) || finalUrl));
+        return true;
+      }
+
       const ct = String(resp.headers.get('content-type') || '').toLowerCase();
+      if (ct.includes('mpegurl')) {
+        sendHtml(renderHlsHtml(stripDiamondKeyFromUrl(finalUrl, cfg.apiKey) || finalUrl));
+        return true;
+      }
+
       const body = await resp.text();
       if (!body || body.trim().length < 15) return false;
       if (/"success"\s*:\s*false/i.test(body.slice(0, 300))) return false;
@@ -13638,8 +13768,8 @@ async function startServer(): Promise<void> {
           }
           if (nested.iframeHtml) {
             const extracted = extractStreamOrNestedFromHtml(nested.iframeHtml, cfg.baseUrl);
-            if (extracted.hls) return resolveAndServeUrl(extracted.hls, depth + 1);
-            if (extracted.iframe) return resolveAndServeUrl(extracted.iframe, depth + 1);
+            if (extracted.hls && (await resolveAndServeUrl(extracted.hls, depth + 1))) return true;
+            if (extracted.iframe && (await resolveAndServeUrl(extracted.iframe, depth + 1))) return true;
           }
         } catch {
           // Malformed JSON
@@ -13653,16 +13783,12 @@ async function startServer(): Promise<void> {
 
       const origin = new URL(finalUrl).origin;
       const extracted = extractStreamOrNestedFromHtml(body, origin);
-      if (extracted.hls) return resolveAndServeUrl(extracted.hls, depth + 1);
-      if (extracted.mp4) return resolveAndServeUrl(extracted.mp4, depth + 1);
-      if (extracted.iframe) {
-        if (await resolveAndServeUrl(extracted.iframe, depth + 1)) return true;
-      }
-      if (extracted.redirect) {
-        if (await resolveAndServeUrl(extracted.redirect, depth + 1)) return true;
-      }
+      if (extracted.hls && (await resolveAndServeUrl(extracted.hls, depth + 1))) return true;
+      if (extracted.mp4 && (await resolveAndServeUrl(extracted.mp4, depth + 1))) return true;
+      if (extracted.iframe && (await resolveAndServeUrl(extracted.iframe, depth + 1))) return true;
+      if (extracted.redirect && (await resolveAndServeUrl(extracted.redirect, depth + 1))) return true;
 
-      // Only send rewritten HTML if it does NOT contain a raw diamondHost iframe/refusal
+      // Serve sanitized HTML with same-origin asset proxy rewriting
       const rewritten = rewriteDiamondHtmlForProxy(body, origin);
       sendHtml(rewritten);
       return true;
@@ -13687,6 +13813,7 @@ async function startServer(): Promise<void> {
         if (settled.status !== 'fulfilled' || !settled.value.ok) continue;
         const parsed = extractDiamondTvCandidates(settled.value.data, cfg.baseUrl, !tvProbes[i].strict);
         for (const u of parsed.urls) {
+          registerTvStreamHost(u);
           if (!candidateUrls.includes(u)) candidateUrls.push(u);
         }
         if (!fallbackHtml && parsed.iframeHtml) fallbackHtml = parsed.iframeHtml;
@@ -13698,7 +13825,12 @@ async function startServer(): Promise<void> {
         `${cfg.baseUrl}/mediaplayer/${encodeURIComponent(gmid)}?key=${encodeURIComponent(cfg.apiKey)}`
       );
 
-      for (const rawTarget of candidateUrls) {
+      const orderedCandidates =
+        preferAlt && candidateUrls.length > 1
+          ? [...candidateUrls.slice(1), candidateUrls[0]]
+          : candidateUrls;
+
+      for (const rawTarget of orderedCandidates) {
         if (await resolveAndServeUrl(rawTarget, 0)) return;
       }
 

@@ -1305,7 +1305,10 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
   const [matchTvAltUrl, setMatchTvAltUrl] = useState<string | null>(null);
   const [matchTvMode, setMatchTvMode] = useState<'direct' | 'proxy' | ''>('');
   const [matchTvError, setMatchTvError] = useState('');
-  const [scorecardExpanded, setScorecardExpanded] = useState(true);
+  const [matchTvFrameReady, setMatchTvFrameReady] = useState(false);
+  const [matchTvStalled, setMatchTvStalled] = useState(false);
+  const [scorecardExpanded, setScorecardExpanded] = useState(false);
+  const scorecardUserToggledRef = useRef(false);
   const [scorecardMiniTab, setScorecardMiniTab] = useState<'summary' | 'ball' | 'card' | 'rates' | 'players' | 'info'>('summary');
   const [liveBallLog, setLiveBallLog] = useState<
     Array<{ score?: string; over?: string; text: string; isWicket?: boolean; isBoundary?: boolean; isDivider?: boolean }>
@@ -1425,7 +1428,10 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
     setMatchTvMode('');
     setMatchTvError('');
     setMatchTvLoading(false);
-    setScorecardExpanded(true);
+    setMatchTvFrameReady(false);
+    setMatchTvStalled(false);
+    scorecardUserToggledRef.current = false;
+    setScorecardExpanded(false);
     setScorecardMiniTab('summary');
     setLiveBallLog([]);
     setLiveRunHistory([]);
@@ -1434,6 +1440,15 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
     setMatchFancyMode('FANCY');
     setMatchFancyCat('ALL');
   }, [selectedMatchId]);
+
+  useEffect(() => {
+    if (!matchTvOpen || !matchTvUrl || matchTvFrameReady) {
+      setMatchTvStalled(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setMatchTvStalled(true), 10000);
+    return () => window.clearTimeout(timer);
+  }, [matchTvOpen, matchTvUrl, matchTvFrameReady]);
 
   useEffect(() => {
     if (!selectedMatchId) return;
@@ -1989,6 +2004,16 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
               }
               lastScoreSnapRef.current = { matchId, battingSide: curBatSide, runs, wkts, overs: ov, ball: lastTok };
             }
+          }
+          const hasCreaseFeed = Boolean(
+            (sc?.batsmen && sc.batsmen.length > 0) ||
+              (sc?.bowlers && sc.bowlers.length > 0) ||
+              sc?.extras ||
+              sc?.lastWicket ||
+              sc?.partnership
+          );
+          if (hasCreaseFeed && !scorecardUserToggledRef.current) {
+            setScorecardExpanded(true);
           }
           setDiamondMatchOverlay((prev) => ({
             matchId,
@@ -4248,6 +4273,8 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                       return;
                     }
                     setMatchTvLoading(true);
+                    setMatchTvFrameReady(false);
+                    setMatchTvStalled(false);
                     setMatchTvError('');
                     const sportEtMap: Record<string, string> = {
                       cricket: '4',
@@ -4275,7 +4302,10 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                         true
                       );
                       if (res.ok && safeUrl) {
-                        setMatchTvUrl(safeUrl);
+                        const cacheBustUrl = forceReload
+                          ? `${safeUrl}${safeUrl.includes('?') ? '&' : '?'}t=${Date.now()}`
+                          : safeUrl;
+                        setMatchTvUrl(cacheBustUrl);
                         setMatchTvAltUrl(safeAlt || null);
                         setMatchTvMode(json?.mode === 'direct' ? 'direct' : 'proxy');
                       } else {
@@ -4379,7 +4409,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                       : selectedMatch.sport === 'cricket'
                       ? 'CRICKET'
                       : selectedMatch.sport.toUpperCase();
-                  const venueLine = [formatLabel, sc?.venue || selectedMatch.league].filter(Boolean).join(' • ');
+                  const venueLine = [formatLabel, sc?.venue || selectedMatch.league].filter(Boolean).join(' · ');
 
                   const ballDecisionMeta = (token?: string, isRunning?: boolean) => {
                     if (isRunning) {
@@ -4565,7 +4595,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                           </div>
                         ) : (
                           <div className="px-3 pt-2.5 pb-1.5 flex items-center justify-between gap-2">
-                            {/* Left Team Score */}
+                            {/* Left Team Score (1st inns score + RRR during chase, or active score in 1st inns) */}
                             <div className="flex items-center gap-2.5 min-w-0">
                               {renderTeamFlagBadge(team1Display, teamACode)}
                               <div className="min-w-0">
@@ -4573,41 +4603,40 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                   className={`font-extrabold font-mono leading-none tracking-tight tabular-nums ${
                                     !isTeam2Batting
                                       ? 'text-[22px] sm:text-[26px] text-white'
-                                      : 'text-[18px] sm:text-[22px] text-slate-200'
+                                      : 'text-[18px] sm:text-[22px] text-slate-100'
                                   }`}
                                 >
-                                  {s1.main || (sc ? '0/0' : 'LIVE')}
+                                  {s1.main || (isTeam2Batting ? (sc?.target ? `${Math.max(0, Number(sc.target) - 1)} runs` : '1st inns') : (sc ? '0/0' : 'LIVE'))}
                                 </div>
-                                {(displayScore1Ov || (!isTeam2Batting && (sc?.crr1 || sc?.crr))) && (
+                                {(displayScore1Ov || (!isTeam2Batting && (sc?.crr1 || sc?.crr)) || (isTeam2Batting && sc?.rrr)) && (
                                   <div className="mt-0.5 flex flex-col text-[11px] sm:text-[12px] font-bold text-slate-200 leading-tight tabular-nums">
                                     {displayScore1Ov && <span>{displayScore1Ov}</span>}
+                                    {isTeam2Batting && sc?.rrr && <span className="text-slate-100">RRR {sc.rrr}</span>}
                                     {!isTeam2Batting && (sc?.crr1 || sc?.crr) && <span>CRR {sc?.crr1 || sc?.crr}</span>}
                                   </div>
                                 )}
                               </div>
                             </div>
 
-                            {/* Center Ball-Running / Ball-Decision Callout */}
-                            <div className="flex flex-col items-center justify-center px-1 min-w-[92px] sm:min-w-[125px]">
+                            {/* Center Ball-Running / Ball-Decision + Chase Equation Callout */}
+                            <div className="flex flex-col items-center justify-center px-1 min-w-[96px] sm:min-w-[135px] text-center">
                               {activeBallBadge ? (
                                 <div
-                                  className={`px-2.5 sm:px-3.5 py-1 rounded-md border text-center shadow-lg transition-all ${activeBallBadge.cls}`}
+                                  className={`px-2.5 sm:px-3 py-0.5 rounded border text-center shadow transition-all ${activeBallBadge.cls}`}
                                 >
-                                  <div className="text-[11px] sm:text-[12.5px] font-extrabold tracking-wide leading-tight whitespace-nowrap">
+                                  <div className="text-[11px] sm:text-[12px] font-extrabold tracking-wide leading-tight whitespace-nowrap">
                                     {activeBallBadge.label}
                                   </div>
-                                  <div className="text-[9px] font-bold uppercase opacity-90 leading-none mt-0.5">
-                                    {activeBallBadge.sub}
-                                  </div>
-                                </div>
-                              ) : cleanStatusText ? (
-                                <div className="px-2.5 py-1 rounded bg-white/10 border border-white/15 text-[10.5px] font-bold text-amber-200 text-center max-w-[140px] truncate">
-                                  {cleanStatusText}
                                 </div>
                               ) : null}
-                              {sc?.rrr && (
-                                <div className="mt-1 text-[10px] font-bold text-slate-300 tabular-nums">
-                                  RRR {sc.rrr}{sc?.target ? ` · TGT ${sc.target}` : ''}
+                              {cleanStatusText && (
+                                <div className="mt-1 text-[10.5px] sm:text-[11px] font-bold text-slate-100 leading-tight max-w-[155px] line-clamp-2">
+                                  {cleanStatusText}
+                                </div>
+                              )}
+                              {!isTeam2Batting && sc?.rrr && (
+                                <div className="mt-0.5 text-[10px] font-bold text-slate-300 tabular-nums">
+                                  RRR {sc.rrr}
                                 </div>
                               )}
                             </div>
@@ -4625,7 +4654,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                   {s2.main || 'YTB'}
                                 </div>
                                 {(displayScore2Ov || (isTeam2Batting && (sc?.crr2 || sc?.crr))) && (
-                                  <div className="mt-0.5 flex flex-col text-[11px] font-bold text-slate-200 leading-tight tabular-nums">
+                                  <div className="mt-0.5 flex flex-col text-[11px] sm:text-[12px] font-bold text-slate-200 leading-tight tabular-nums">
                                     {displayScore2Ov && <span>{displayScore2Ov}</span>}
                                     {isTeam2Batting && (sc?.crr2 || sc?.crr) && <span>CRR {sc?.crr2 || sc?.crr}</span>}
                                   </div>
@@ -4705,8 +4734,11 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                             </div>
                             <button
                               type="button"
-                              onClick={() => setScorecardExpanded((p) => !p)}
-                              className="w-6 h-6 rounded hover:bg-white/10 flex items-center justify-center text-slate-200 shrink-0"
+                              onClick={() => {
+                                scorecardUserToggledRef.current = true;
+                                setScorecardExpanded((p) => !p);
+                              }}
+                              className="w-7 h-7 rounded hover:bg-white/10 flex items-center justify-center text-slate-200 shrink-0"
                               aria-label={scorecardExpanded ? 'Collapse scorecard' : 'Expand scorecard'}
                             >
                               {scorecardExpanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
@@ -4718,86 +4750,91 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                           </div>
                         )}
 
-                        {/* Collapsible Batters & Bowler Table + EX/FOW/P'SHIP + 6-Icon Toolbar */}
+                        {/* Collapsible Batters & Bowler Table + EX/FOW/P'SHIP (auto-hidden when upstream feed omits players) + 6-Icon Toolbar */}
                         {matchHasStarted && scorecardExpanded && (
                           <>
-                            <div className="bg-[#0d1d24] text-[11.5px] sm:text-[12px]">
-                              <div className="grid grid-cols-12 items-center px-2.5 py-1.5 text-slate-300 font-bold border-b border-white/10">
-                                <div className="col-span-4 flex items-center gap-1 min-w-0">
-                                  <span className="text-[11px]" aria-hidden="true">🏏</span>
-                                  <span>Batters</span>
-                                </div>
-                                <div className="col-span-1 text-center">R</div>
-                                <div className="col-span-1 text-center">B</div>
-                                <div className="col-span-1 text-center">4</div>
-                                <div className="col-span-1 text-center">6</div>
-                                <div className="col-span-4 flex items-center justify-end gap-1.5 min-w-0">
-                                  <span className="w-3 h-3 rounded-full bg-red-600 border border-white/40 inline-block shrink-0" />
-                                  <span>Bowler</span>
-                                </div>
-                              </div>
-
-                              <div className="grid grid-cols-12 items-center divide-x divide-white/10">
-                                {/* Left 8 cols: 2 Batters */}
-                                <div className="col-span-8 divide-y divide-white/10">
-                                  {sc?.batsmen && sc.batsmen.length > 0 ? (
-                                    sc.batsmen.slice(0, 2).map((bat, idx) => (
-                                      <div
-                                        key={`${bat.name}-${idx}`}
-                                        className="grid grid-cols-8 items-center px-2.5 py-1.5 font-bold tabular-nums"
-                                      >
-                                        <div className="col-span-4 flex items-center gap-1 min-w-0">
-                                          <span className="truncate text-white">{bat.name}</span>
-                                          {(bat.isStriker || idx === 0) && (
-                                            <span className="text-[#38bdf8] font-extrabold shrink-0">*</span>
-                                          )}
-                                        </div>
-                                        <div className="col-span-1 text-center text-white">{bat.runs}</div>
-                                        <div className="col-span-1 text-center text-slate-200">{bat.balls}</div>
-                                        <div className="col-span-1 text-center text-slate-200">{bat.fours}</div>
-                                        <div className="col-span-1 text-center text-slate-200">{bat.sixes}</div>
-                                      </div>
-                                    ))
-                                  ) : (
-                                    <div className="px-2.5 py-3 text-[11px] text-slate-400 font-semibold">
-                                      {activeScoreObj.main ? 'Player feed not provided for this match' : 'Live batters updating...'}
+                            {Boolean(
+                              (sc?.batsmen && sc.batsmen.length > 0) ||
+                                (sc?.bowlers && sc.bowlers.length > 0) ||
+                                sc?.extras ||
+                                sc?.lastWicket ||
+                                sc?.partnership
+                            ) && (
+                              <>
+                                <div className="bg-[#0d1d24] text-[11.5px] sm:text-[12px]">
+                                  <div className="grid grid-cols-12 items-center px-2.5 py-1.5 text-slate-300 font-bold border-b border-white/10">
+                                    <div className="col-span-4 flex items-center gap-1 min-w-0">
+                                      <span className="text-[11px]" aria-hidden="true">🏏</span>
+                                      <span>Batters</span>
                                     </div>
-                                  )}
+                                    <div className="col-span-1 text-center">R</div>
+                                    <div className="col-span-1 text-center">B</div>
+                                    <div className="col-span-1 text-center">4</div>
+                                    <div className="col-span-1 text-center">6</div>
+                                    <div className="col-span-4 flex items-center justify-end gap-1.5 min-w-0">
+                                      <span className="w-3 h-3 rounded-full bg-red-600 border border-white/40 inline-block shrink-0" />
+                                      <span>Bowler</span>
+                                    </div>
+                                  </div>
+
+                                  <div className="grid grid-cols-12 items-center divide-x divide-white/10">
+                                    <div className="col-span-8 divide-y divide-white/10">
+                                      {sc?.batsmen && sc.batsmen.length > 0 ? (
+                                        sc.batsmen.slice(0, 2).map((bat, idx) => (
+                                          <div
+                                            key={`${bat.name}-${idx}`}
+                                            className="grid grid-cols-8 items-center px-2.5 py-1.5 font-bold tabular-nums"
+                                          >
+                                            <div className="col-span-4 flex items-center gap-1 min-w-0">
+                                              <span className="truncate text-white">{bat.name}</span>
+                                              {(bat.isStriker || idx === 0) && (
+                                                <span className="text-[#38bdf8] font-extrabold shrink-0">*</span>
+                                              )}
+                                            </div>
+                                            <div className="col-span-1 text-center text-white">{bat.runs}</div>
+                                            <div className="col-span-1 text-center text-slate-200">{bat.balls}</div>
+                                            <div className="col-span-1 text-center text-slate-200">{bat.fours}</div>
+                                            <div className="col-span-1 text-center text-slate-200">{bat.sixes}</div>
+                                          </div>
+                                        ))
+                                      ) : (
+                                        <div className="px-2.5 py-2.5 text-[11px] text-slate-400 font-semibold">—</div>
+                                      )}
+                                    </div>
+
+                                    <div className="col-span-4 px-2.5 py-1.5 flex flex-col justify-center text-right tabular-nums self-stretch">
+                                      {sc?.bowlers && sc.bowlers.length > 0 ? (
+                                        <>
+                                          <div className="font-bold text-white truncate">
+                                            {sc.bowlers[0].name}
+                                          </div>
+                                          <div className="mt-1.5 font-bold text-slate-200 text-[11.5px]">
+                                            {`${sc.bowlers[0].overs}-${sc.bowlers[0].maidens ?? '0'}-${sc.bowlers[0].runs}-${sc.bowlers[0].wickets}`}
+                                          </div>
+                                        </>
+                                      ) : (
+                                        <div className="text-[11px] text-slate-400 font-semibold">—</div>
+                                      )}
+                                    </div>
+                                  </div>
                                 </div>
 
-                                {/* Right 4 cols: Active Bowler + Figures (O-M-R-W) */}
-                                <div className="col-span-4 px-2.5 py-1.5 flex flex-col justify-center text-right tabular-nums self-stretch">
-                                  {sc?.bowlers && sc.bowlers.length > 0 ? (
-                                    <>
-                                      <div className="font-bold text-white truncate">
-                                        {sc.bowlers[0].name}
-                                      </div>
-                                      <div className="mt-1.5 font-bold text-slate-200 text-[11.5px]">
-                                        {`${sc.bowlers[0].overs}-${sc.bowlers[0].maidens ?? '0'}-${sc.bowlers[0].runs}-${sc.bowlers[0].wickets}`}
-                                      </div>
-                                    </>
-                                  ) : (
-                                    <div className="text-[11px] text-slate-400 font-semibold">—</div>
-                                  )}
+                                <div className="grid grid-cols-3 divide-x divide-white/10 border-t border-white/15 bg-[#10222b] text-[10.5px] sm:text-[11.5px] font-bold text-slate-100">
+                                  <div className="px-2 py-2 text-center truncate tabular-nums">
+                                    <span className="text-slate-400 font-semibold mr-1">EX</span>
+                                    {sc?.extras || '—'}
+                                  </div>
+                                  <div className="px-2 py-2 text-center truncate tabular-nums">
+                                    <span className="text-slate-400 font-semibold mr-1">FOW</span>
+                                    {sc?.lastWicket || '—'}
+                                  </div>
+                                  <div className="px-2 py-2 text-center truncate tabular-nums">
+                                    <span className="text-slate-400 font-semibold mr-1">P&apos;SHIP</span>
+                                    {sc?.partnership || '—'}
+                                  </div>
                                 </div>
-                              </div>
-                            </div>
-
-                            {/* 3-Column Metrics Bar: EX | FOW | P'SHIP */}
-                            <div className="grid grid-cols-3 divide-x divide-white/10 border-t border-white/15 bg-[#10222b] text-[10.5px] sm:text-[11.5px] font-bold text-slate-100">
-                              <div className="px-2 py-2 text-center truncate tabular-nums">
-                                <span className="text-slate-400 font-semibold mr-1">EX</span>
-                                {sc?.extras || '—'}
-                              </div>
-                              <div className="px-2 py-2 text-center truncate tabular-nums">
-                                <span className="text-slate-400 font-semibold mr-1">FOW</span>
-                                {sc?.lastWicket || '—'}
-                              </div>
-                              <div className="px-2 py-2 text-center truncate tabular-nums">
-                                <span className="text-slate-400 font-semibold mr-1">P&apos;SHIP</span>
-                                {sc?.partnership || '—'}
-                              </div>
-                            </div>
+                              </>
+                            )}
 
                             {/* 6-Icon Compact Toolbar (matching screenshot) */}
                             <div className="grid grid-cols-6 divide-x divide-white/10 border-t border-white/15 bg-[#0e1f27]">
@@ -5457,9 +5494,9 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                         </button>
                       </div>
 
-                      {/* Expandable Live TV Player (Teal broadcast header + full-width video player + Alt Player fallback) */}
+                      {/* Expandable Live TV Player (Teal broadcast header + spinner/stall guard + Alt Player fallback) */}
                       {matchTvOpen && (
-                        <div className="bg-black border-b border-slate-300 overflow-hidden">
+                        <div className="bg-[#061016] border-b border-slate-300 overflow-hidden">
                           <div className="bg-[#0e6b5c] text-white px-3 py-1.5 flex items-center justify-between gap-2 text-[11.5px] font-bold">
                             <span className="truncate">{selectedMatch.title}</span>
                             <div className="flex items-center gap-2 shrink-0">
@@ -5471,9 +5508,11 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                     const next = matchTvAltUrl;
                                     setMatchTvAltUrl(matchTvUrl);
                                     setMatchTvUrl(next);
+                                    setMatchTvFrameReady(false);
+                                    setMatchTvStalled(false);
                                     setMatchTvMode((m) => (m === 'direct' ? 'proxy' : 'direct'));
                                   }}
-                                  className="px-1.5 py-0.5 rounded bg-white/20 hover:bg-white/30 text-[10px] font-extrabold uppercase"
+                                  className="px-1.5 py-0.5 rounded bg-white/20 hover:bg-white/30 text-[10px] font-extrabold uppercase whitespace-nowrap"
                                   title="Switch Player Source"
                                 >
                                   Alt Player
@@ -5490,14 +5529,53 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                             </div>
                           </div>
                           {matchTvLoading ? (
-                            <div className="py-10 text-center text-xs text-slate-200">Loading Live TV player...</div>
+                            <div className="py-10 flex flex-col items-center justify-center gap-2 text-xs text-slate-200">
+                              <div className="w-5 h-5 border-2 border-emerald-400 border-t-transparent rounded-full animate-spin" />
+                              <span>Connecting Live TV...</span>
+                            </div>
                           ) : matchTvUrl ? (
-                            <div className="relative bg-black">
+                            <div className="relative bg-[#061016]">
+                              {!matchTvFrameReady && (
+                                <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-[#061016]/90 text-xs text-slate-200 px-4 text-center">
+                                  <div className="w-5 h-5 border-2 border-emerald-400 border-t-transparent rounded-full animate-spin" />
+                                  <span>{matchTvStalled ? 'Stream taking longer than expected...' : 'Loading Live TV stream...'}</span>
+                                  {matchTvStalled && (
+                                    <div className="flex items-center gap-2 mt-1">
+                                      <button
+                                        type="button"
+                                        onClick={() => void toggleMatchLiveTv(true)}
+                                        className="px-2.5 py-1 rounded bg-emerald-500 text-slate-950 text-[10.5px] font-extrabold uppercase"
+                                      >
+                                        Reload TV
+                                      </button>
+                                      {matchTvAltUrl && (
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            const next = matchTvAltUrl;
+                                            setMatchTvAltUrl(matchTvUrl);
+                                            setMatchTvUrl(next);
+                                            setMatchTvFrameReady(false);
+                                            setMatchTvStalled(false);
+                                          }}
+                                          className="px-2.5 py-1 rounded bg-white/20 text-white text-[10.5px] font-extrabold uppercase"
+                                        >
+                                          Try Alt Player
+                                        </button>
+                                      )}
+                                    </div>
+                                  )}
+                                </div>
+                              )}
                               <iframe
                                 key={matchTvUrl}
                                 src={matchTvUrl}
+                                onLoad={() => {
+                                  setMatchTvFrameReady(true);
+                                  setMatchTvStalled(false);
+                                }}
                                 title={`${selectedMatch.title} TV`}
-                                className="w-full h-[250px] sm:h-[340px] border-0 block bg-black"
+                                className="w-full h-[250px] sm:h-[340px] border-0 block bg-[#061016]"
                                 allowFullScreen
                                 allow="autoplay; encrypted-media; fullscreen; picture-in-picture"
                               />

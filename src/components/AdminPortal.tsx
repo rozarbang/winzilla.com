@@ -8169,7 +8169,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                       }}
                       className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-900 text-white text-[11px] font-bold disabled:opacity-60"
                     >
-                      {diamondBusyAction === 'test_score' ? 'Checking...' : 'Check Scoreboard JSON'}
+                      {diamondBusyAction === 'test_score' ? 'Scanning All Endpoints...' : 'Check Scoreboard JSON'}
                     </button>
                     <button
                       type="button"
@@ -8209,7 +8209,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                     )}
                   </div>
                   {diamondDebugJson && (
-                    <pre className="max-h-60 overflow-auto rounded bg-slate-900 text-emerald-200 p-3 text-[10.5px] leading-relaxed font-mono whitespace-pre-wrap break-all">
+                    <pre className="max-h-72 overflow-auto rounded bg-slate-900 text-emerald-200 p-3 text-[10.5px] leading-relaxed font-mono whitespace-pre-wrap break-all">
                       {diamondDebugJson}
                     </pre>
                   )}
