@@ -1185,9 +1185,27 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
       statusText?: string;
       toss?: string;
       venue?: string;
+      partnership?: string;
+      lastWicket?: string;
+      overGroups?: Array<{ over: string; balls: string[] }>;
       lastBalls?: string[];
-      batsmen?: Array<{ name: string; runs: string; balls: string; fours: string; sixes: string; sr: string }>;
-      bowlers?: Array<{ name: string; overs: string; runs: string; wickets: string; econ: string }>;
+      batsmen?: Array<{
+        name: string;
+        runs: string;
+        balls: string;
+        fours: string;
+        sixes: string;
+        sr: string;
+        isStriker?: boolean;
+      }>;
+      bowlers?: Array<{
+        name: string;
+        overs: string;
+        runs: string;
+        maidens?: string;
+        wickets: string;
+        econ: string;
+      }>;
       summaryText?: string;
     } | null;
     runners?: OddsRunner[];
@@ -1675,10 +1693,10 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
       }
     };
 
-    const fetchLiveScore = async () => {
+    const fetchLiveScore = async (force = false) => {
       try {
         const res = await fetch(
-          `/api/diamond/sports/scoreboard/${encodeURIComponent(gmid)}?etId=${encodeURIComponent(etId)}`
+          `/api/diamond/sports/scoreboard/${encodeURIComponent(gmid)}${force ? '?refresh=1' : ''}`
         );
         if (!res.ok || cancelled) return;
         const json = await res.json();
@@ -3945,19 +3963,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                     setMatchTvLoading(true);
                     setMatchTvError('');
                     try {
-                      const sportToEtId: Record<string, string> = {
-                        cricket: '4',
-                        football: '1',
-                        tennis: '2',
-                        horserace: '7',
-                        greyhound: '4339',
-                        basketball: '7522',
-                        baseball: '7511',
-                      };
-                      const tvEtId = sportToEtId[selectedMatch.sport] || '';
-                      const res = await fetch(
-                        `/api/diamond/sports/tv/${encodeURIComponent(gmid)}${tvEtId ? `?etId=${encodeURIComponent(tvEtId)}` : ''}`
-                      );
+                      const res = await fetch(`/api/diamond/sports/tv/${encodeURIComponent(gmid)}?refresh=1`);
                       const json = await res.json().catch(() => null);
                       const safeUrl = sanitizeExternalHref(
                         json?.playerUrl || json?.iframeUrl || json?.tvUrl,
@@ -4114,96 +4120,219 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                         </div>
                       </div>
 
-                      {/* Rich Live Scorecard Panel (auto-populated from Diamond scoreboard) */}
+                      {/* Rich Live Scorecard Panel (auto-populated from Diamond /vazirexch/gamedata) */}
                       {(() => {
                         const sc =
                           diamondMatchOverlay && diamondMatchOverlay.matchId === selectedMatch.id
                             ? diamondMatchOverlay.scorecard
                             : null;
-                        if (!sc && !selectedMatch.scoreText) return null;
+                        const showWaiting = selectedMatch.id.startsWith('dm-') && matchHasStarted && !sc && !selectedMatch.scoreText;
+                        if (!sc && !selectedMatch.scoreText && !showWaiting) return null;
+                        const refreshScoreNow = async () => {
+                          const prefix = `dm-${selectedMatch.sport}-`;
+                          const gmid = selectedMatch.id.startsWith(prefix) ? selectedMatch.id.slice(prefix.length) : '';
+                          if (!gmid) return;
+                          try {
+                            const r = await fetch(`/api/diamond/sports/scoreboard/${encodeURIComponent(gmid)}?refresh=1`);
+                            if (!r.ok) return;
+                            const j = await r.json();
+                            if (j?.scorecard) {
+                              setDiamondMatchOverlay((prev) => ({
+                                matchId: selectedMatch.id,
+                                scoreText: j.scorecard.summaryText || prev?.scoreText,
+                                scorecard: j.scorecard,
+                                runners: prev?.matchId === selectedMatch.id ? prev.runners : undefined,
+                                bmRunners: prev?.matchId === selectedMatch.id ? prev.bmRunners : undefined,
+                                miniBmRunners: prev?.matchId === selectedMatch.id ? prev.miniBmRunners : undefined,
+                                miniBmTitle: prev?.matchId === selectedMatch.id ? prev.miniBmTitle : undefined,
+                                tossRunners: prev?.matchId === selectedMatch.id ? prev.tossRunners : undefined,
+                                fancyLines: prev?.matchId === selectedMatch.id ? prev.fancyLines : undefined,
+                              }));
+                            }
+                          } catch {
+                            // Non-fatal manual refresh failure
+                          }
+                        };
+                        const statusBadgeText =
+                          sc?.statusText || (matchHasStarted ? 'LIVE' : 'MATCH NOT STARTED');
+                        const displayOverGroups =
+                          sc?.overGroups && sc.overGroups.length > 0
+                            ? sc.overGroups
+                            : sc?.lastBalls && sc.lastBalls.length > 0
+                            ? [{ over: 'Recent', balls: sc.lastBalls.slice(-6) }]
+                            : [];
                         return (
-                          <div className="bg-gradient-to-r from-[#0b1f29] via-[#112d3b] to-[#0b1f29] text-white border-b border-slate-700 px-3 py-2 text-[11px]">
-                            <div className="flex items-center justify-between gap-2 flex-wrap">
-                              <div className="flex items-center gap-1.5 font-extrabold text-[#f5cc2e] uppercase text-[10px] tracking-wider">
-                                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-                                Live Scorecard
-                              </div>
-                              {(sc?.crr || sc?.rrr || sc?.target) && (
-                                <div className="flex items-center gap-2 text-[10px] font-mono text-cyan-200">
-                                  {sc.crr && <span>CRR: {sc.crr}</span>}
-                                  {sc.rrr && <span>RRR: {sc.rrr}</span>}
-                                  {sc.target && <span>TGT: {sc.target}</span>}
-                                </div>
-                              )}
+                          <div
+                            className="relative overflow-hidden border-b-2 border-[#083d00] text-white select-none"
+                            style={{
+                              background:
+                                'linear-gradient(180deg, #02083d 0%, #09359e 28%, #1e429f 39%, #1d5717 44%, #0f6b06 58%, #8f3f41 64%, #762d2f 85%, #073d00 86%, #052e00 100%)',
+                            }}
+                          >
+                            {/* Subtle Stadium Stumps Left & Right */}
+                            <div className="pointer-events-none absolute left-2 bottom-10 opacity-30 hidden sm:flex gap-1">
+                              <span className="w-1 h-12 bg-amber-300 rounded-t" />
+                              <span className="w-1 h-12 bg-amber-300 rounded-t" />
+                              <span className="w-1 h-12 bg-amber-300 rounded-t" />
                             </div>
-                            {sc && (sc.team1 || sc.score1 || sc.team2 || sc.score2) ? (
-                              <div className="mt-1.5 grid grid-cols-2 gap-2">
-                                <div className="bg-black/35 rounded px-2 py-1 border border-white/10">
-                                  <div className="text-[10px] text-slate-300 truncate">{sc.team1 || teamACode}</div>
-                                  <div className="text-[13px] font-extrabold font-mono text-white tabular-nums">
-                                    {sc.score1 || '-'}
-                                  </div>
+                            <div className="pointer-events-none absolute right-2 bottom-10 opacity-30 hidden sm:flex gap-1">
+                              <span className="w-1 h-12 bg-amber-300 rounded-t" />
+                              <span className="w-1 h-12 bg-amber-300 rounded-t" />
+                              <span className="w-1 h-12 bg-amber-300 rounded-t" />
+                            </div>
+
+                            {/* Top Stadium Score Row */}
+                            <div className="relative z-10 px-3 pt-2 pb-1.5 flex items-start justify-between gap-2">
+                              <div className="min-w-0">
+                                <div className="text-[18px] sm:text-[22px] font-extrabold leading-none tracking-wide uppercase drop-shadow">
+                                  {sc?.team1 || teamACode}
                                 </div>
-                                <div className="bg-black/35 rounded px-2 py-1 border border-white/10 text-right">
-                                  <div className="text-[10px] text-slate-300 truncate">{sc.team2 || teamBCode}</div>
-                                  <div className="text-[13px] font-extrabold font-mono text-white tabular-nums">
-                                    {sc.score2 || '-'}
-                                  </div>
+                                <div className="text-[14px] sm:text-[17px] font-extrabold font-mono leading-tight mt-0.5 tabular-nums drop-shadow">
+                                  {sc?.score1 || (showWaiting ? '—' : '0/0 (0.0)')}
                                 </div>
                               </div>
-                            ) : (
-                              <div className="mt-1 text-[11.5px] font-semibold text-slate-100">
-                                {sc?.statusText || selectedMatch.scoreText}
-                              </div>
-                            )}
-                            {sc?.lastBalls && sc.lastBalls.length > 0 && (
-                              <div className="mt-1.5 flex items-center gap-1 flex-wrap">
-                                <span className="text-[9.5px] uppercase text-slate-400 font-bold mr-0.5">Balls:</span>
-                                {sc.lastBalls.slice(-10).map((b, i) => {
-                                  const up = b.toUpperCase();
-                                  const cls =
-                                    up.includes('W')
-                                      ? 'bg-rose-600 text-white'
-                                      : up === '6'
-                                      ? 'bg-purple-600 text-white'
-                                      : up === '4'
-                                      ? 'bg-emerald-600 text-white'
-                                      : 'bg-slate-700 text-slate-100';
-                                  return (
-                                    <span
-                                      key={`${b}-${i}`}
-                                      className={`min-w-[20px] h-5 px-1 rounded-full text-[9.5px] font-extrabold flex items-center justify-center ${cls}`}
+
+                              <div className="flex flex-col items-center justify-center flex-1 min-w-0 px-1">
+                                <div className="px-4 py-1 rounded bg-[#7f2010]/90 border border-[#b84a36]/70 text-white text-[11px] sm:text-[12px] font-extrabold uppercase tracking-wider shadow text-center truncate max-w-full">
+                                  {statusBadgeText}
+                                </div>
+                                <div className="mt-1 flex items-center gap-2 text-[10px] sm:text-[11px] font-extrabold font-mono text-white drop-shadow">
+                                  <span>CRR: {sc?.crr || '0.00'}</span>
+                                  <span>RRR: {sc?.rrr || '0'}</span>
+                                  {sc?.target && <span className="text-[#fde047]">TGT: {sc.target}</span>}
+                                  {selectedMatch.id.startsWith('dm-') && (
+                                    <button
+                                      type="button"
+                                      onClick={refreshScoreNow}
+                                      title="Refresh Live Scorecard"
+                                      className="px-1.5 py-0.2 rounded bg-white/15 hover:bg-white/30 text-white text-[9.5px] font-sans"
                                     >
-                                      {b}
+                                      ↻
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+
+                              <div className="text-right min-w-0">
+                                <div className="text-[18px] sm:text-[22px] font-extrabold leading-none tracking-wide uppercase drop-shadow">
+                                  {sc?.team2 || teamBCode}
+                                </div>
+                                <div className="text-[14px] sm:text-[17px] font-extrabold font-mono leading-tight mt-0.5 tabular-nums drop-shadow">
+                                  {sc?.score2 || (showWaiting ? '—' : '0/0 (0.0)')}
+                                </div>
+                              </div>
+                            </div>
+
+                            {/* Partnership & Last Wicket Bar */}
+                            <div className="relative z-10 bg-black/55 border-y border-white/15 px-3 py-1 flex items-center justify-between gap-2 text-[10.5px] sm:text-[11.5px] font-bold">
+                              <span className="truncate">
+                                Partnership: <span className="text-slate-100">{sc?.partnership || '—'}</span>
+                              </span>
+                              <span className="truncate text-right">
+                                Last Wicket: <span className="text-slate-100">{sc?.lastWicket || '—'}</span>
+                              </span>
+                            </div>
+
+                            {/* Over-by-Over Ball History Row */}
+                            {displayOverGroups.length > 0 && (
+                              <div className="relative z-10 bg-black/35 px-2.5 py-1.5 flex items-center gap-2 overflow-x-auto no-scrollbar">
+                                <span className="text-white/75 text-xs font-extrabold shrink-0">‹</span>
+                                {displayOverGroups.map((grp, gIdx) => (
+                                  <div key={`${grp.over}-${gIdx}`} className="flex items-center gap-1.5 shrink-0">
+                                    <span className="px-2 py-0.5 rounded border border-emerald-300/80 bg-[#0d4d0a]/85 text-white text-[10.5px] font-bold whitespace-nowrap">
+                                      {grp.over}
                                     </span>
-                                  );
-                                })}
+                                    {grp.balls.map((b, bIdx) => {
+                                      const up = b.toUpperCase();
+                                      const ballCls = up.includes('W')
+                                        ? 'bg-[#dc2626] border-rose-300 text-white'
+                                        : up === '6'
+                                        ? 'bg-[#7c3aed] border-purple-300 text-white'
+                                        : up === '4'
+                                        ? 'bg-[#16a34a] border-emerald-300 text-white'
+                                        : 'bg-[#8f3f26] border-[#d28b6b] text-white';
+                                      return (
+                                        <span
+                                          key={`${grp.over}-${b}-${bIdx}`}
+                                          className={`w-6 h-6 rounded-full border text-[10.5px] font-extrabold flex items-center justify-center shrink-0 tabular-nums ${ballCls}`}
+                                        >
+                                          {b}
+                                        </span>
+                                      );
+                                    })}
+                                  </div>
+                                ))}
+                                <span className="text-white/75 text-xs font-extrabold shrink-0 ml-auto">›</span>
                               </div>
                             )}
+
+                            {/* Waiting notice if live match feed hasn't sent numbers yet */}
+                            {showWaiting && (
+                              <div className="relative z-10 px-3 py-1.5 text-center text-[10.5px] font-semibold text-amber-200 bg-black/35">
+                                Live score connecting... tap ↻ to refresh
+                              </div>
+                            )}
+
+                            {/* Batsmen Table */}
                             {sc?.batsmen && sc.batsmen.length > 0 && (
-                              <div className="mt-1.5 grid grid-cols-1 sm:grid-cols-2 gap-1 text-[10px] font-mono text-slate-200">
+                              <div className="relative z-10 text-[11px] sm:text-[12px]">
+                                <div className="grid grid-cols-12 items-center bg-[#0d6d00]/95 px-3 py-1 font-extrabold border-y border-white/25">
+                                  <div className="col-span-5">Batsmen</div>
+                                  <div className="col-span-1 text-center">R</div>
+                                  <div className="col-span-1 text-center">B</div>
+                                  <div className="col-span-1 text-center">4s</div>
+                                  <div className="col-span-1 text-center">6s</div>
+                                  <div className="col-span-3 text-right">SR</div>
+                                </div>
                                 {sc.batsmen.slice(0, 2).map((bat, idx) => (
-                                  <div key={`${bat.name}-${idx}`} className="bg-black/25 rounded px-2 py-0.5 flex items-center justify-between gap-2">
-                                    <span className="truncate font-sans font-semibold">{bat.name}</span>
-                                    <span className="shrink-0 text-amber-300">
-                                      {bat.runs}{bat.balls ? ` (${bat.balls})` : ''}
-                                    </span>
+                                  <div
+                                    key={`${bat.name}-${idx}`}
+                                    className="grid grid-cols-12 items-center px-3 py-1 border-b border-white/20 bg-black/20 font-bold tabular-nums"
+                                  >
+                                    <div className="col-span-5 flex items-center gap-1.5 min-w-0">
+                                      <span className="text-[11px] shrink-0" aria-hidden="true">🪖</span>
+                                      <span className="truncate">{bat.name}</span>
+                                      {(bat.isStriker || idx === 0) && (
+                                        <span className="text-[11px] shrink-0 text-rose-400" aria-hidden="true">🏏</span>
+                                      )}
+                                    </div>
+                                    <div className="col-span-1 text-center">{bat.runs}</div>
+                                    <div className="col-span-1 text-center">{bat.balls}</div>
+                                    <div className="col-span-1 text-center">{bat.fours}</div>
+                                    <div className="col-span-1 text-center">{bat.sixes}</div>
+                                    <div className="col-span-3 text-right">{bat.sr}</div>
                                   </div>
                                 ))}
                               </div>
                             )}
+
+                            {/* Bowler Table */}
                             {sc?.bowlers && sc.bowlers.length > 0 && (
-                              <div className="mt-1 text-[10px] text-slate-300 flex items-center gap-2 flex-wrap">
-                                {sc.bowlers.slice(0, 1).map((bw, idx) => (
-                                  <span key={`${bw.name}-${idx}`}>
-                                    Bowling: <strong className="text-white">{bw.name}</strong> {bw.overs ? `${bw.overs} ov` : ''} {bw.wickets || bw.runs ? `${bw.wickets}/${bw.runs}` : ''}
-                                  </span>
+                              <div className="relative z-10 text-[11px] sm:text-[12px]">
+                                <div className="grid grid-cols-12 items-center bg-[#0d6d00]/95 px-3 py-1 font-extrabold border-b border-white/25">
+                                  <div className="col-span-5">Bowler</div>
+                                  <div className="col-span-1 text-center">O</div>
+                                  <div className="col-span-1 text-center">R</div>
+                                  <div className="col-span-1 text-center">M</div>
+                                  <div className="col-span-1 text-center">W</div>
+                                  <div className="col-span-3 text-right">Eco</div>
+                                </div>
+                                {sc.bowlers.slice(0, 2).map((bw, idx) => (
+                                  <div
+                                    key={`${bw.name}-${idx}`}
+                                    className="grid grid-cols-12 items-center px-3 py-1 bg-[#094b00]/90 font-bold tabular-nums"
+                                  >
+                                    <div className="col-span-5 flex items-center gap-1.5 min-w-0">
+                                      <span className="w-3 h-3 rounded-full bg-red-600 border border-white/70 shrink-0 inline-block" />
+                                      <span className="truncate">{bw.name}</span>
+                                    </div>
+                                    <div className="col-span-1 text-center">{bw.overs}</div>
+                                    <div className="col-span-1 text-center">{bw.runs}</div>
+                                    <div className="col-span-1 text-center">{bw.maidens ?? '0'}</div>
+                                    <div className="col-span-1 text-center">{bw.wickets}</div>
+                                    <div className="col-span-3 text-right">{bw.econ}</div>
+                                  </div>
                                 ))}
-                              </div>
-                            )}
-                            {(sc?.statusText && (sc.team1 || sc.score1 || sc.team2 || sc.score2)) && (
-                              <div className="mt-1 text-[10px] text-amber-200 font-semibold">
-                                {sc.statusText}
                               </div>
                             )}
                           </div>
@@ -4236,21 +4365,35 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                         </button>
                       </div>
 
-                      {/* Expandable Live TV Player */}
+                      {/* Expandable Live TV Player (Teal broadcast header + full-width video player) */}
                       {matchTvOpen && (
-                        <div className="bg-black border-b border-slate-300">
+                        <div className="bg-black border-b border-slate-300 overflow-hidden">
+                          <div className="bg-[#0e6b5c] text-white px-3 py-1.5 flex items-center justify-between gap-2 text-[11.5px] font-bold">
+                            <span className="truncate">{selectedMatch.title}</span>
+                            <div className="flex items-center gap-2 shrink-0">
+                              <span className="font-mono text-[10.5px] text-white/95 tabular-nums">{istHeaderDate}</span>
+                              <button
+                                type="button"
+                                onClick={() => setMatchTvOpen(false)}
+                                className="px-1.5 py-0.5 rounded bg-black/25 hover:bg-black/45 text-[10px] font-extrabold"
+                                title="Close TV"
+                              >
+                                ✕
+                              </button>
+                            </div>
+                          </div>
                           {matchTvLoading ? (
-                            <div className="py-8 text-center text-xs text-slate-200">Loading Live TV player...</div>
+                            <div className="py-10 text-center text-xs text-slate-200">Loading Live TV player...</div>
                           ) : matchTvUrl ? (
                             <iframe
                               src={matchTvUrl}
                               title={`${selectedMatch.title} TV`}
-                              className="w-full h-[240px] sm:h-[320px] border-0"
+                              className="w-full h-[250px] sm:h-[340px] border-0 block bg-black"
                               allowFullScreen
                               allow="autoplay; encrypted-media; fullscreen; picture-in-picture"
                             />
                           ) : (
-                            <div className="py-5 px-4 text-center space-y-2">
+                            <div className="py-6 px-4 text-center space-y-2">
                               <div className="text-xs text-amber-200">
                                 {matchTvError || 'Live / Virtual TV stream unavailable right now.'}
                               </div>

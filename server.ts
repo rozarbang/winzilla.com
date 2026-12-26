@@ -1361,7 +1361,7 @@ function saveDatabase(): void {
 function computeExpectedExposure(userId: string): number {
   let total = 0;
   for (const b of db.bets) {
-    if (b.userId !== userId || b.status !== 'MATCHED') continue;
+    if (b.userId !== userId || b.status !== 'MATCHED' || b.marketType === 'CASINO') continue;
     if (b.cashoutLocked) {
       total +=
         typeof b.cashoutHeldExposure === 'number'
@@ -1407,34 +1407,55 @@ function reconcileAllUplinePL(): boolean {
   return changed;
 }
 
-// Pending Casino Upline P/L queue: delays upline P/L updates until the game/round finishes
-// (or 15 seconds after the last round activity) while client balance stays immediately accurate.
+// Pending Casino Upline P/L queue: delays upline P/L & settled balance calculations until the game/round
+// actually settles (win/settle/refund callback, or 90s idle for single-callback loss providers).
 interface PendingCasinoUplineEntry {
   accountId: string;
   delta: number;
+  pendingStake: number;
+  betId?: string;
   lastActivityAt: number;
   flushAt: number;
 }
 const pendingCasinoUplinePL = new Map<string, PendingCasinoUplineEntry>();
-const CASINO_UPLINE_FLUSH_DELAY_MS = 15_000;
+const CASINO_UPLINE_FLUSH_DELAY_MS = 90_000;
+
+function getPendingCasinoStake(userId: string): number {
+  let total = 0;
+  for (const entry of pendingCasinoUplinePL.values()) {
+    if (entry.accountId === userId && entry.pendingStake > 0) {
+      total += entry.pendingStake;
+    }
+  }
+  return Math.round(total * 100) / 100;
+}
 
 function enqueueCasinoUplinePL(
   roundKey: string,
   acc: StoredAccount,
   netDelta: number,
-  isRoundClosing = false
+  isRoundClosing = false,
+  betStake = 0,
+  betId?: string
 ): void {
-  if (!Number.isFinite(netDelta) || Math.abs(netDelta) < 0.001) return;
+  if (!Number.isFinite(netDelta)) return;
   const now = Date.now();
   const existing = pendingCasinoUplinePL.get(roundKey);
   if (existing) {
     existing.delta = Math.round((existing.delta + netDelta) * 100) / 100;
+    if (betStake > 0 && !isRoundClosing) {
+      existing.pendingStake = Math.round((existing.pendingStake + betStake) * 100) / 100;
+    }
+    if (isRoundClosing) existing.pendingStake = 0;
+    if (betId) existing.betId = betId;
     existing.lastActivityAt = now;
     existing.flushAt = isRoundClosing ? now : now + CASINO_UPLINE_FLUSH_DELAY_MS;
   } else {
     pendingCasinoUplinePL.set(roundKey, {
       accountId: acc.id,
       delta: Math.round(netDelta * 100) / 100,
+      pendingStake: !isRoundClosing && betStake > 0 ? Math.round(betStake * 100) / 100 : 0,
+      betId,
       lastActivityAt: now,
       flushAt: isRoundClosing ? now : now + CASINO_UPLINE_FLUSH_DELAY_MS,
     });
@@ -1451,11 +1472,21 @@ function flushPendingCasinoUplinePL(forceAll = false): number {
     if (!forceAll && entry.flushAt > now) continue;
     pendingCasinoUplinePL.delete(key);
     const acc = db.accounts.find((a) => a.id === entry.accountId);
-    if (!acc || Math.abs(entry.delta) < 0.001) continue;
-    acc.myPL = Math.round((acc.myPL + entry.delta) * 100) / 100;
-    acc.settlementBalance = Math.round((acc.settlementBalance + entry.delta) * 100) / 100;
-    applyUplinePLFlow(acc, entry.delta);
-    flushedCount += 1;
+    if (!acc) continue;
+    if (Math.abs(entry.delta) >= 0.001) {
+      acc.myPL = Math.round((acc.myPL + entry.delta) * 100) / 100;
+      acc.settlementBalance = Math.round((acc.settlementBalance + entry.delta) * 100) / 100;
+      applyUplinePLFlow(acc, entry.delta);
+      flushedCount += 1;
+    }
+    if (entry.betId) {
+      const b = db.bets.find((x) => x.id === entry.betId);
+      if (b && b.marketType === 'CASINO' && b.status === 'MATCHED') {
+        b.status = entry.delta >= 0 ? 'SETTLED_WON' : 'SETTLED_LOST';
+        b.pnl = Math.round(entry.delta * 100) / 100;
+        flushedCount += 1;
+      }
+    }
   }
   if (flushedCount > 0) {
     saveDatabase();
@@ -1671,7 +1702,11 @@ function computeDownlevelBalance(rootId: string): number {
   let total = 0;
   for (const acc of db.accounts) {
     if (acc.id !== rootId && descIds.has(acc.id)) {
-      total += acc.chips;
+      if (acc.role === 'CLIENT') {
+        total += acc.chips + Math.max(0, acc.exposure || 0) + getPendingCasinoStake(acc.id);
+      } else {
+        total += acc.chips;
+      }
     }
   }
   return Math.round(total * 100) / 100;
@@ -1683,7 +1718,9 @@ function computeClientDownlineStats(rootId: string): { clientDownlineChips: numb
   let clientCount = 0;
   for (const acc of db.accounts) {
     if (acc.id !== rootId && descIds.has(acc.id) && acc.role === 'CLIENT') {
-      clientDownlineChips += acc.chips;
+      // Include open exposure & pending casino round stakes so admin/dashboard client balance
+      // does not prematurely jump before the bet/round actually settles.
+      clientDownlineChips += acc.chips + Math.max(0, acc.exposure || 0) + getPendingCasinoStake(acc.id);
       clientCount += 1;
     }
   }
@@ -1733,6 +1770,7 @@ function toPublicAccount(acc: StoredAccount): AccountPublic {
         : acc.role === 'DASHBOARD'
         ? clientStats.clientDownlineChips
         : computeDownlevelBalance(acc.id),
+    pendingCasinoExposure: acc.role === 'CLIENT' ? getPendingCasinoStake(acc.id) : 0,
     clientDownlineChips: clientStats.clientDownlineChips,
     clientCount: clientStats.clientCount,
     depositCount: acc.role === 'CLIENT' ? computeClientDepositCount(acc.id) : 0,
@@ -9045,13 +9083,27 @@ async function startServer(): Promise<void> {
       const netDelta = Math.round((nextChips - prevChips) * 100) / 100;
 
       acc.chips = nextChips;
-      if (netDelta !== 0) {
-        // Delay upline P/L update until round finishes (or 15s idle after last activity)
+      const nexxStatusStr = String(
+        cb.status ?? cb.action ?? cb.type ?? cb.state ?? cb.round_status ?? ''
+      ).trim();
+      const nexxIsRoundClosing =
+        winAmount > 0 ||
+        netDelta > 0 ||
+        cb.is_end === true ||
+        cb.finished === true ||
+        cb.settled === true ||
+        cb.is_settled === true ||
+        /settle|win|result|end|finish|complete|close|refund|rollback|cancel|void/i.test(nexxStatusStr);
+      const nexxBetId = `nexx-${serialNumber}`;
+      if (netDelta !== 0 || nexxIsRoundClosing) {
+        // Hold upline P/L & settled balance until round truly closes (win/settle callback or 90s idle)
         enqueueCasinoUplinePL(
           `nexx:${acc.id}:${gameUid}:${gameRound || serialNumber}`,
           acc,
           netDelta,
-          winAmount > 0
+          nexxIsRoundClosing,
+          !nexxIsRoundClosing && betAmount > 0 ? Math.abs(netDelta) : 0,
+          nexxBetId
         );
       }
 
@@ -9855,29 +9907,42 @@ async function startServer(): Promise<void> {
 
       // 5. Exact Balance Calculation Reference: current_balance - bet_amount + win_amount
       const netDelta = Math.round((-betAmount + winAmount) * 100) / 100;
-      if (netDelta !== 0) {
+      const betnexStatusStr = String(
+        payload.status ?? payload.action ?? payload.type ?? payload.state ?? payload.round_status ?? ''
+      ).trim();
+      const betnexIsRoundClosing =
+        winAmount > 0 ||
+        netDelta > 0 ||
+        payload.is_end === true ||
+        payload.finished === true ||
+        payload.settled === true ||
+        payload.is_settled === true ||
+        /settle|win|result|end|finish|complete|close|refund|rollback|cancel|void/i.test(betnexStatusStr);
+      const betId = `betnex-${normUsername}-${gameUid}-${gameRound}`;
+      if (netDelta !== 0 || betnexIsRoundClosing) {
         acc.chips = Math.round((acc.chips + netDelta) * 100) / 100;
-        // Delay upline P/L update until round finishes (win/settle callback or 15s idle after last bet)
+        // Hold upline P/L & settled balance until round truly closes (win/settle callback or 90s idle)
         enqueueCasinoUplinePL(
           `betnex:${acc.id}:${gameUid}:${gameRound}`,
           acc,
           netDelta,
-          winAmount > 0
+          betnexIsRoundClosing,
+          !betnexIsRoundClosing && betAmount > 0 ? Math.abs(betAmount) : 0,
+          betId
         );
       }
       if (betAmount > 0) {
         trackRealMoneyWagerAndUnlockBonus(acc, betAmount, `Live Casino (${roundRec.game_name || gameUid})`);
       }
 
-      const betId = `betnex-${normUsername}-${gameUid}-${gameRound}`;
       const existingBet = db.bets.find((b) => b.id === betId);
       const roundNet = Math.round((roundRec.winAmount - roundRec.betAmount) * 100) / 100;
       if (existingBet) {
         existingBet.stake = Math.max(0, roundRec.betAmount);
         existingBet.liability = Math.max(0, roundRec.betAmount);
         existingBet.potentialProfit = Math.max(0, roundNet);
-        existingBet.pnl = roundNet;
-        existingBet.status = roundNet >= 0 ? 'SETTLED_WON' : 'SETTLED_LOST';
+        existingBet.pnl = betnexIsRoundClosing ? roundNet : 0;
+        existingBet.status = betnexIsRoundClosing ? (roundNet >= 0 ? 'SETTLED_WON' : 'SETTLED_LOST') : 'MATCHED';
       } else {
         db.bets.unshift({
           id: betId,
@@ -9894,8 +9959,8 @@ async function startServer(): Promise<void> {
           stake: Math.max(0, roundRec.betAmount),
           potentialProfit: Math.max(0, roundNet),
           liability: Math.max(0, roundRec.betAmount),
-          status: roundNet >= 0 ? 'SETTLED_WON' : 'SETTLED_LOST',
-          pnl: roundNet,
+          status: betnexIsRoundClosing ? (roundNet >= 0 ? 'SETTLED_WON' : 'SETTLED_LOST') : 'MATCHED',
+          pnl: betnexIsRoundClosing ? roundNet : 0,
           placedAt: nowIso,
         });
       }
@@ -11859,46 +11924,145 @@ async function startServer(): Promise<void> {
 
   const extractStructuredScorecard = (payloads: any[]) => {
     const roots: any[] = [];
-    for (const p of payloads) {
-      if (!p || typeof p !== 'object') continue;
-      if (p.data?.t1?.[0] && typeof p.data.t1[0] === 'object') roots.push(p.data.t1[0]);
-      if (p.data?.t1 && !Array.isArray(p.data.t1) && typeof p.data.t1 === 'object') roots.push(p.data.t1);
-      if (p.data?.scorecard && typeof p.data.scorecard === 'object') roots.push(p.data.scorecard);
-      if (p.scorecard && typeof p.scorecard === 'object') roots.push(p.scorecard);
-      if (p.data && typeof p.data === 'object' && !Array.isArray(p.data)) roots.push(p.data);
-      roots.push(p);
-    }
+    const seenObjs = new Set<any>();
+    const pushObj = (obj: any, depth = 0) => {
+      if (!obj || typeof obj !== 'object' || seenObjs.has(obj) || depth > 3) return;
+      seenObjs.add(obj);
+      if (Array.isArray(obj)) {
+        for (const item of obj.slice(0, 4)) pushObj(item, depth + 1);
+        return;
+      }
+      roots.push(obj);
+      for (const nk of ['data', 't1', 't2', 'score', 'scorecard', 'scoreboard', 'result', 'match', 'matchInfo', 'inning1', 'inning2']) {
+        if (obj[nk] && typeof obj[nk] === 'object') pushObj(obj[nk], depth + 1);
+      }
+    };
+    for (const p of payloads) pushObj(p, 0);
 
     const pickStr = (...keys: string[]): string => {
       for (const r of roots) {
         for (const k of keys) {
           const v = r?.[k];
-          if (typeof v === 'string' && v.trim() && v.trim().toLowerCase() !== 'null') return v.trim();
+          if (typeof v === 'string' && v.trim() && v.trim().toLowerCase() !== 'null' && v.trim().toLowerCase() !== 'undefined') {
+            return v.trim();
+          }
           if (typeof v === 'number' && Number.isFinite(v)) return String(v);
         }
       }
       return '';
     };
 
-    const team1 = pickStr('spnnation1', 'team1', 't1name', 'homeTeam', 'home_name', 'nation1');
-    const team2 = pickStr('spnnation2', 'team2', 't2name', 'awayTeam', 'away_name', 'nation2');
-    const score1 = pickStr('score1', 't1score', 'homeScore', 'home_score', 's1');
-    const score2 = pickStr('score2', 't2score', 'awayScore', 'away_score', 's2');
-    const crr = pickStr('spnrunrate1', 'spnrunrate2', 'crr', 'runRate', 'rr', 'current_rr');
-    const rrr = pickStr('spnreqrate1', 'spnreqrate2', 'rrr', 'reqRate', 'required_rr');
-    const target = pickStr('spntarget', 'target', 'targetScore');
-    const statusText = pickStr('spnmessage', 'message', 'status', 'matchStatus', 'match_status', 'commentary', 'score');
-    const toss = pickStr('toss', 'spntoss', 'toss_info');
+    const formatTeamScoreObj = (obj: any): string => {
+      if (!obj || typeof obj !== 'object') return '';
+      if (typeof obj.score === 'string' && obj.score.trim()) return obj.score.trim();
+      const runs = obj.runs ?? obj.r ?? obj.run;
+      const wkts = obj.wickets ?? obj.wkt ?? obj.w ?? obj.wicket;
+      const overs = obj.overs ?? obj.ov ?? obj.o ?? obj.over;
+      if (runs !== undefined && runs !== null && String(runs).trim() !== '') {
+        const wPart = wkts !== undefined && wkts !== null && String(wkts).trim() !== '' ? `/${wkts}` : '';
+        const oPart = overs !== undefined && overs !== null && String(overs).trim() !== '' ? ` (${overs})` : '';
+        return `${runs}${wPart}${oPart}`;
+      }
+      return '';
+    };
+
+    let team1 = pickStr('spnnation1', 'team1', 'team1_name', 'team_a', 't1name', 'homeTeam', 'home_name', 'nation1', 'name1');
+    let team2 = pickStr('spnnation2', 'team2', 'team2_name', 'team_b', 't2name', 'awayTeam', 'away_name', 'nation2', 'name2');
+    let score1 = pickStr('score1', 'team1_score', 'score_a', 'a_score', 't1score', 'homeScore', 'home_score', 's1', 'sc1');
+    let score2 = pickStr('score2', 'team2_score', 'score_b', 'b_score', 't2score', 'awayScore', 'away_score', 's2', 'sc2');
+
+    // Handle nested team objects like { team1: { name, runs, wickets, overs } } or { home: {...}, away: {...} }
+    for (const r of roots) {
+      if ((!team1 || !score1) && r?.team1 && typeof r.team1 === 'object') {
+        if (!team1 && typeof r.team1.name === 'string') team1 = r.team1.name.trim();
+        if (!score1) score1 = formatTeamScoreObj(r.team1);
+      }
+      if ((!team2 || !score2) && r?.team2 && typeof r.team2 === 'object') {
+        if (!team2 && typeof r.team2.name === 'string') team2 = r.team2.name.trim();
+        if (!score2) score2 = formatTeamScoreObj(r.team2);
+      }
+      if ((!team1 || !score1) && r?.home && typeof r.home === 'object') {
+        if (!team1 && typeof r.home.name === 'string') team1 = r.home.name.trim();
+        if (!score1) score1 = formatTeamScoreObj(r.home);
+      }
+      if ((!team2 || !score2) && r?.away && typeof r.away === 'object') {
+        if (!team2 && typeof r.away.name === 'string') team2 = r.away.name.trim();
+        if (!score2) score2 = formatTeamScoreObj(r.away);
+      }
+      if (!score1) {
+        const directScore = formatTeamScoreObj(r);
+        if (directScore) score1 = directScore;
+      }
+      if (!score1) {
+        const r1 = r?.runs1 ?? r?.run1;
+        const w1 = r?.wickets1 ?? r?.wkt1 ?? r?.wickets;
+        const o1 = r?.overs1 ?? r?.over1 ?? r?.overs;
+        if (r1 !== undefined && String(r1).trim() !== '') {
+          score1 = `${r1}${w1 !== undefined && String(w1).trim() !== '' ? `/${w1}` : ''}${o1 !== undefined && String(o1).trim() !== '' ? ` (${o1})` : ''}`;
+        }
+      }
+      if (!score2) {
+        const r2 = r?.runs2 ?? r?.run2;
+        const w2 = r?.wickets2 ?? r?.wkt2;
+        const o2 = r?.overs2 ?? r?.over2;
+        if (r2 !== undefined && String(r2).trim() !== '') {
+          score2 = `${r2}${w2 !== undefined && String(w2).trim() !== '' ? `/${w2}` : ''}${o2 !== undefined && String(o2).trim() !== '' ? ` (${o2})` : ''}`;
+        }
+      }
+    }
+
+    const crr = pickStr('spnrunrate1', 'spnrunrate2', 'crr', 'runRate', 'run_rate', 'rr', 'current_rr');
+    const rrr = pickStr('spnreqrate1', 'spnreqrate2', 'rrr', 'reqRate', 'req_rate', 'required_rr');
+    const target = pickStr('spntarget', 'target', 'targetScore', 'target_score');
+    let statusText = pickStr(
+      'spnmessage',
+      'spnballrunningstatus',
+      'status_note',
+      'commentary',
+      'message',
+      'matchStatus',
+      'match_status',
+      'score',
+      'status'
+    );
+    if (statusText && ['OPEN', 'ACTIVE', 'SUSPENDED', 'TRUE', 'FALSE', 'SUCCESS'].includes(statusText.toUpperCase())) {
+      statusText = '';
+    }
+    const toss = pickStr('toss', 'spntoss', 'toss_info', 'toss_result');
     const venue = pickStr('venue', 'stadium', 'ground');
+
     const rawBalls =
-      roots.map((r) => r?.balls || r?.lastBalls || r?.last_balls || r?.recentBalls || r?.recent_balls || r?.ballbyball).find((b) => Array.isArray(b) || typeof b === 'string') || null;
+      roots
+        .map(
+          (r) =>
+            r?.balls ??
+            r?.lastBalls ??
+            r?.last_balls ??
+            r?.recentBalls ??
+            r?.recent_balls ??
+            r?.this_over ??
+            r?.current_over ??
+            r?.last6 ??
+            r?.ball_by_ball ??
+            r?.ballbyball
+        )
+        .find((b) => Array.isArray(b) || (typeof b === 'string' && b.trim().length > 0)) || null;
     const lastBalls: string[] = Array.isArray(rawBalls)
-      ? rawBalls.map((x: any) => (typeof x === 'object' ? String(x?.val ?? x?.run ?? x?.text ?? '') : String(x ?? ''))).filter(Boolean).slice(-12)
+      ? rawBalls
+          .map((x: any) =>
+            typeof x === 'object' && x !== null ? String(x?.val ?? x?.run ?? x?.text ?? x?.ball ?? '') : String(x ?? '')
+          )
+          .map((s) => s.trim())
+          .filter(Boolean)
+          .slice(-12)
       : typeof rawBalls === 'string'
-      ? rawBalls.split(/[\s,|]+/).map((s) => s.trim()).filter(Boolean).slice(-12)
+      ? rawBalls
+          .split(/[\s,|]+/)
+          .map((s) => s.trim())
+          .filter(Boolean)
+          .slice(-12)
       : [];
 
-    // Try extracting active batsmen & bowlers when provider includes them
     const findArr = (...keys: string[]): any[] => {
       for (const r of roots) {
         for (const k of keys) {
@@ -11907,22 +12071,106 @@ async function startServer(): Promise<void> {
       }
       return [];
     };
-    const batsmen = findArr('batsmen', 'batsman', 'batters', 'batting').slice(0, 4).map((b: any) => ({
-      name: String(b?.name ?? b?.batsman_name ?? b?.player ?? '').trim(),
-      runs: String(b?.runs ?? b?.r ?? b?.score ?? '').trim(),
-      balls: String(b?.balls ?? b?.b ?? '').trim(),
-      fours: String(b?.fours ?? b?.['4s'] ?? '').trim(),
-      sixes: String(b?.sixes ?? b?.['6s'] ?? '').trim(),
-      sr: String(b?.sr ?? b?.strikeRate ?? '').trim(),
-    })).filter((b: any) => b.name);
 
-    const bowlers = findArr('bowlers', 'bowler', 'bowling').slice(0, 2).map((b: any) => ({
-      name: String(b?.name ?? b?.bowler_name ?? b?.player ?? '').trim(),
-      overs: String(b?.overs ?? b?.o ?? '').trim(),
-      runs: String(b?.runs ?? b?.r ?? '').trim(),
-      wickets: String(b?.wickets ?? b?.w ?? '').trim(),
-      econ: String(b?.econ ?? b?.economy ?? b?.er ?? '').trim(),
-    })).filter((b: any) => b.name);
+    const normalizeBat = (b: any, idx = 0) => {
+      const rawName = String(b?.name ?? b?.batsman_name ?? b?.player ?? b?.bat_name ?? '').trim();
+      const hasStar = rawName.endsWith('*');
+      return {
+        name: rawName.replace(/\*+$/, '').trim(),
+        runs: String(b?.runs ?? b?.r ?? b?.score ?? '0').trim(),
+        balls: String(b?.balls ?? b?.b ?? '0').trim(),
+        fours: String(b?.fours ?? b?.['4s'] ?? '0').trim(),
+        sixes: String(b?.sixes ?? b?.['6s'] ?? '0').trim(),
+        sr: String(b?.sr ?? b?.strikeRate ?? b?.strike_rate ?? '0').trim(),
+        isStriker: Boolean(b?.onStrike || b?.on_strike || b?.isStriker || b?.striker === true || hasStar || idx === 0),
+      };
+    };
+    let batsmen = findArr('batsmen', 'batsman', 'batters', 'batting').slice(0, 4).map((b, i) => normalizeBat(b, i)).filter((b) => b.name);
+    if (batsmen.length === 0) {
+      for (const r of roots) {
+        const pair = [r?.striker, r?.nonStriker || r?.non_striker].filter((x) => x && typeof x === 'object');
+        if (pair.length > 0) {
+          batsmen = pair.map((b, i) => normalizeBat(b, i)).filter((b) => b.name);
+          break;
+        }
+      }
+    }
+
+    const normalizeBowl = (b: any) => ({
+      name: String(b?.name ?? b?.bowler_name ?? b?.player ?? b?.bowl_name ?? '').trim(),
+      overs: String(b?.overs ?? b?.o ?? b?.ov ?? '0.0').trim(),
+      runs: String(b?.runs ?? b?.r ?? '0').trim(),
+      maidens: String(b?.maidens ?? b?.m ?? b?.md ?? '0').trim(),
+      wickets: String(b?.wickets ?? b?.w ?? b?.wkt ?? '0').trim(),
+      econ: String(b?.econ ?? b?.economy ?? b?.er ?? '0').trim(),
+    });
+    let bowlers = findArr('bowlers', 'bowler', 'bowling').slice(0, 2).map(normalizeBowl).filter((b) => b.name);
+    if (bowlers.length === 0) {
+      for (const r of roots) {
+        if (r?.bowler && typeof r.bowler === 'object' && !Array.isArray(r.bowler)) {
+          const single = normalizeBowl(r.bowler);
+          if (single.name) {
+            bowlers = [single];
+            break;
+          }
+        }
+      }
+    }
+
+    const partnership = pickStr('partnership', 'current_partnership', 'spnpartnership', 'pship');
+    const lastWicket = pickStr('lastWicket', 'last_wicket', 'lastWkt', 'last_wkt', 'fow', 'fall_of_wicket');
+
+    // Parse over-by-over ball groups if provider sends them, otherwise group flat lastBalls into 6-ball overs
+    const overGroups: Array<{ over: string; balls: string[] }> = [];
+    for (const r of roots) {
+      const rawOversArr = r?.overHistory || r?.over_history || r?.oversList || r?.overs_list || r?.recentOvers || r?.recent_overs;
+      if (Array.isArray(rawOversArr) && rawOversArr.length > 0) {
+        for (const ov of rawOversArr.slice(-4)) {
+          if (ov && typeof ov === 'object') {
+            const ovLabel = String(ov.over ?? ov.ov ?? ov.num ?? ov.title ?? '').trim();
+            const ballsList = Array.isArray(ov.balls)
+              ? ov.balls.map((x: any) => String(typeof x === 'object' ? x?.val ?? x?.run ?? '' : x ?? '').trim()).filter(Boolean)
+              : typeof ov.balls === 'string'
+              ? ov.balls.split(/[\s,|]+/).filter(Boolean)
+              : [];
+            if (ballsList.length > 0) {
+              overGroups.push({
+                over: ovLabel ? (ovLabel.toLowerCase().startsWith('over') ? ovLabel : `Over ${ovLabel}`) : `Over ${overGroups.length + 1}`,
+                balls: ballsList,
+              });
+            }
+          }
+        }
+        if (overGroups.length > 0) break;
+      }
+    }
+    if (overGroups.length === 0 && lastBalls.length > 0) {
+      const ovNumMatch = (score1 || score2 || '').match(/\((\d+)/);
+      const currentOvNum = ovNumMatch ? Math.max(1, Number(ovNumMatch[1])) : 1;
+      for (let i = 0; i < lastBalls.length; i += 6) {
+        const chunk = lastBalls.slice(Math.max(0, lastBalls.length - i - 6), lastBalls.length - i);
+        if (chunk.length > 0) {
+          const labelNum = Math.max(1, currentOvNum - Math.floor(i / 6));
+          overGroups.push({ over: `Over ${labelNum}`, balls: chunk });
+        }
+        if (overGroups.length >= 2) break;
+      }
+    }
+
+    // Fallback: detect score-like strings like "145/3 (16.2)" in any root field if still empty
+    if (!score1 && !score2 && !statusText) {
+      for (const r of roots) {
+        for (const [k, v] of Object.entries(r)) {
+          if (typeof v !== 'string') continue;
+          if (/id|url|key|time|date|logo|icon|img|token/i.test(k)) continue;
+          if (/\b\d{1,3}\s*\/\s*\d{1,2}\b/.test(v) || /\b\d+\.\d\s*ov/i.test(v)) {
+            statusText = v.trim();
+            break;
+          }
+        }
+        if (statusText) break;
+      }
+    }
 
     const summaryParts = [
       team1 || score1 ? [team1, score1].filter(Boolean).join(' ') : '',
@@ -11931,7 +12179,9 @@ async function startServer(): Promise<void> {
     ].filter(Boolean);
     const summaryText = summaryParts.join(' · ') || undefined;
 
-    const hasData = Boolean(team1 || team2 || score1 || score2 || statusText || lastBalls.length > 0 || batsmen.length > 0 || bowlers.length > 0);
+    const hasData = Boolean(
+      team1 || team2 || score1 || score2 || statusText || lastBalls.length > 0 || batsmen.length > 0 || bowlers.length > 0
+    );
     if (!hasData) return null;
     return {
       team1: team1 || undefined,
@@ -11944,6 +12194,9 @@ async function startServer(): Promise<void> {
       statusText: statusText || undefined,
       toss: toss || undefined,
       venue: venue || undefined,
+      partnership: partnership || undefined,
+      lastWicket: lastWicket || undefined,
+      overGroups,
       lastBalls,
       batsmen,
       bowlers,
@@ -11951,32 +12204,72 @@ async function startServer(): Promise<void> {
     };
   };
 
+  app.get('/api/admin/diamond/debug-scoreboard/:gmid', requireAuth, requireAdminRole, async (req: AuthedRequest, res) => {
+    if (req.auth?.role !== 'SDM') {
+      res.status(403).json({ error: 'SDM access required.' });
+      return;
+    }
+    const gmid = isValidDiamondGmid(req.params.gmid, 48);
+    if (!gmid) {
+      res.status(400).json({ error: 'Invalid match gmid.' });
+      return;
+    }
+    const cfg = getDiamondConfig();
+    if (!cfg.configured) {
+      res.status(503).json({ configured: false, error: 'DIAMOND_API_KEY not configured on server.' });
+      return;
+    }
+    const redact = (txt: string) => (cfg.apiKey ? txt.split(cfg.apiKey).join('[REDACTED]') : txt);
+    const vxRes = await diamondFetchJson('/vazirexch/gamedata', { gmid });
+    const parsedScorecard = vxRes.ok ? extractStructuredScorecard([vxRes.data]) : null;
+    res.json({
+      configured: true,
+      gmid,
+      ok: vxRes.ok,
+      status: vxRes.status,
+      error: vxRes.error ? redact(vxRes.error) : null,
+      parsedScorecard,
+      topKeys: vxRes.ok && vxRes.data && typeof vxRes.data === 'object' ? Object.keys(vxRes.data).slice(0, 30) : [],
+      preview: vxRes.ok ? redact(JSON.stringify(vxRes.data || {}).slice(0, 800)) : null,
+    });
+  });
+
   app.get('/api/diamond/sports/scoreboard/:gmid', async (req, res) => {
     const gmid = isValidDiamondGmid(req.params.gmid, 48);
     if (!gmid) {
       res.status(400).json({ error: 'Invalid match gmid.' });
       return;
     }
+    const forceRefresh = req.query.refresh === '1';
     const cached = diamondScoreboardCache.get(gmid);
-    if (cached && Date.now() - cached.fetchedAt < 2500) {
+    if (!forceRefresh && cached && Date.now() - cached.fetchedAt < 2000) {
       res.json(cached.data);
       return;
     }
-    const etId = resolveEtIdForGmid(gmid, req.query.etId);
-    const [vxRes, gdRes] = await Promise.all([
-      diamondFetchJson('/vazirexch/gamedata', etId ? { gmid, etId } : { gmid }),
-      etId ? diamondFetchJson('/api/v/gamedataPrivate', { etId, gmid }) : Promise.resolve({ ok: false, status: 0, data: null as any, error: '' }),
-    ]);
+    // Primary: exact documented Live Match Scoreboard endpoint (/vazirexch/gamedata?gmid=...)
+    const vxRes = await diamondFetchJson('/vazirexch/gamedata', { gmid });
+    let scorecard = vxRes.ok ? extractStructuredScorecard([vxRes.data]) : null;
+    let primaryData: any = vxRes.ok ? vxRes.data : null;
 
-    if (!vxRes.ok && !gdRes.ok) {
-      res.status(vxRes.status || gdRes.status || 502).json({
-        error: vxRes.error || gdRes.error || 'Scoreboard unavailable.',
+    // Secondary fallback only if primary had no scoreboard fields yet
+    if (!scorecard) {
+      const etId = resolveEtIdForGmid(gmid, req.query.etId);
+      if (etId) {
+        const gdRes = await diamondFetchJson('/api/v/gamedataPrivate', { etId, gmid });
+        if (gdRes.ok) {
+          scorecard = extractStructuredScorecard([vxRes.ok ? vxRes.data : null, gdRes.data]);
+          if (!primaryData) primaryData = gdRes.data;
+        }
+      }
+    }
+
+    if (!vxRes.ok && !primaryData) {
+      res.status(vxRes.status || 502).json({
+        error: vxRes.error || 'Scoreboard unavailable.',
       });
       return;
     }
 
-    const scorecard = extractStructuredScorecard([vxRes.ok ? vxRes.data : null, gdRes.ok ? gdRes.data : null]);
-    const primaryData = vxRes.ok ? vxRes.data : gdRes.data;
     const responsePayload =
       primaryData && typeof primaryData === 'object' && !Array.isArray(primaryData)
         ? { ...primaryData, scorecard }
@@ -12011,6 +12304,7 @@ async function startServer(): Promise<void> {
         out.push(v);
       }
     };
+    // Strictly extract TV/iframe/stream fields so non-TV URLs (icons/logos/links) never hijack the player
     const keys = [
       'iframe_url',
       'iframeUrl',
@@ -12026,20 +12320,20 @@ async function startServer(): Promise<void> {
       'playerUrl',
       'live_tv',
       'liveTv',
-      'url',
-      'link',
-      'tv',
-      'player',
-      'src',
+      'mediaplayer_url',
+      'mediaPlayerUrl',
+      'tv_link',
+      'live_url',
+      'channel_url',
     ];
     const visit = (node: unknown, depth: number) => {
       if (!node || depth > 3) return;
       if (typeof node === 'string') {
-        if (/\.(m3u8|mp4)(\?|$)/i.test(node) || /^https?:\/\//i.test(node)) pushUrl(node);
+        if (/\.(m3u8|mp4)(\?|$)/i.test(node) || /mediaplayer\/virtual/i.test(node)) pushUrl(node);
         return;
       }
       if (Array.isArray(node)) {
-        for (const item of node.slice(0, 6)) visit(item, depth + 1);
+        for (const item of node.slice(0, 4)) visit(item, depth + 1);
         return;
       }
       if (typeof node !== 'object') return;
@@ -12132,8 +12426,9 @@ async function startServer(): Promise<void> {
       res.status(400).json({ error: 'Invalid match gmid.' });
       return;
     }
+    const forceRefresh = req.query.refresh === '1';
     const cached = diamondTvCache.get(gmid);
-    if (cached && Date.now() - cached.fetchedAt < (cached.data ? 15000 : 3000)) {
+    if (!forceRefresh && cached && Date.now() - cached.fetchedAt < (cached.data ? 15000 : 2000)) {
       if (cached.data) {
         res.json(cached.data);
         return;
@@ -12144,13 +12439,11 @@ async function startServer(): Promise<void> {
       res.status(503).json({ error: 'DIAMOND_API_KEY is not configured on server.' });
       return;
     }
-    const etId = resolveEtIdForGmid(gmid, req.query.etId);
-    const proxyUrl = `/api/diamond/sports/tv-player/${encodeURIComponent(gmid)}${etId ? `?etId=${encodeURIComponent(etId)}` : ''}`;
+    const proxyUrl = `/api/diamond/sports/tv-player/${encodeURIComponent(gmid)}`;
+    // Strictly match documented Diamond TV endpoints in priority order
     const tvQueries: Array<{ ep: string; q: Record<string, string | undefined> }> = [
-      { ep: '/api/v/tv', q: etId ? { gmid, etId } : { gmid } },
-      ...(etId ? [{ ep: '/api/v/tv', q: { gmid, sid: etId } }] : []),
-      { ep: '/vazirexch/tv', q: etId ? { gmid, etId } : { gmid } },
-      ...(etId ? [{ ep: '/api/v/gamedataPrivate', q: { etId, gmid } }] : []),
+      { ep: '/api/v/tv', q: { gmid } },
+      { ep: '/vazirexch/tv', q: { gmid } },
     ];
     let lastError = '';
     for (const item of tvQueries) {
@@ -12161,13 +12454,30 @@ async function startServer(): Promise<void> {
       }
       const { urls, iframeHtml } = extractDiamondTvCandidates(result.data, cfg.baseUrl);
       if (urls.length > 0 || iframeHtml) {
+        const diamondHost = new URL(cfg.baseUrl).hostname.toLowerCase();
+        const directExternal = urls.find((u) => {
+          try {
+            const parsed = new URL(u);
+            return (
+              parsed.hostname.toLowerCase() !== diamondHost &&
+              (!cfg.apiKey || !u.includes(cfg.apiKey)) &&
+              !/\.m3u8(\?|$)/i.test(parsed.pathname + parsed.search)
+            );
+          } catch {
+            return false;
+          }
+        });
         const cleanFirst = urls[0] ? stripDiamondKeyFromUrl(urls[0], cfg.apiKey) || null : null;
+        // For clean external embed URLs (no API key & not on Diamond host), embed directly in a single iframe
+        // so players that block double-nested iframes or no-referrer headers work seamlessly.
+        const bestPlayerUrl = directExternal || proxyUrl;
         const tvPayload = {
           gmid,
           available: true,
-          playerUrl: proxyUrl,
-          iframeUrl: proxyUrl,
-          tvUrl: cleanFirst || proxyUrl,
+          playerUrl: bestPlayerUrl,
+          iframeUrl: bestPlayerUrl,
+          tvUrl: cleanFirst || bestPlayerUrl,
+          directEmbed: Boolean(directExternal),
         };
         diamondTvCache.set(gmid, { data: tvPayload, fetchedAt: Date.now() });
         res.json(tvPayload);
@@ -12180,8 +12490,14 @@ async function startServer(): Promise<void> {
       const mpUrl = new URL(`${cfg.baseUrl}/mediaplayer/virtual/${encodeURIComponent(gmid)}`);
       mpUrl.searchParams.set('key', cfg.apiKey);
       const mpRes = await fetch(mpUrl.toString(), {
-        headers: { 'x-client-license-key': cfg.apiKey },
-        signal: AbortSignal.timeout(6000),
+        headers: {
+          'x-client-license-key': cfg.apiKey,
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+          Referer: `${cfg.baseUrl}/`,
+          Accept: 'text/html,application/xhtml+xml,*/*;q=0.8',
+        },
+        signal: AbortSignal.timeout(7000),
       });
       if (mpRes.ok) {
         const bodyTxt = await mpRes.text();
@@ -12222,7 +12538,7 @@ async function startServer(): Promise<void> {
 
     const renderWrapperHtml = (embedUrl: string) => {
       const escaped = embedUrl.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
-      return `<!doctype html><html><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><style>html,body{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hidden}iframe{width:100%;height:100%;border:0}</style></head><body><iframe src="${escaped}" allow="autoplay; encrypted-media; fullscreen; picture-in-picture" allowfullscreen referrerpolicy="no-referrer"></iframe></body></html>`;
+      return `<!doctype html><html><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><style>html,body{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hidden}iframe{width:100%;height:100%;border:0}</style></head><body><iframe src="${escaped}" allow="autoplay; encrypted-media; fullscreen; picture-in-picture" allowfullscreen></iframe></body></html>`;
     };
 
     const renderHlsHtml = (streamUrl: string) => {
@@ -12231,12 +12547,14 @@ async function startServer(): Promise<void> {
     };
 
     const sendProxiedHtml = (html: string, origin: string) => {
-      const hasBase = /<base\s/i.test(html);
+      // Strip any frame-blocking meta tags returned by upstream players
+      const cleaned = html.replace(/<meta[^>]+http-equiv=["']?(?:Content-Security-Policy|X-Frame-Options)["']?[^>]*>/gi, '');
+      const hasBase = /<base\s/i.test(cleaned);
       const output = hasBase
-        ? html
-        : /<head([^>]*)>/i.test(html)
-        ? html.replace(/<head([^>]*)>/i, `<head$1><base href="${origin}/">`)
-        : `<base href="${origin}/">${html}`;
+        ? cleaned
+        : /<head([^>]*)>/i.test(cleaned)
+        ? cleaned.replace(/<head([^>]*)>/i, `<head$1><base href="${origin}/">`)
+        : `<base href="${origin}/">${cleaned}`;
       res.removeHeader('X-Frame-Options');
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
       res.setHeader('Cache-Control', 'no-store');
@@ -12246,12 +12564,10 @@ async function startServer(): Promise<void> {
     try {
       const candidateUrls: string[] = [];
       let fallbackHtml = '';
-      const etId = resolveEtIdForGmid(gmid, req.query.etId);
+      // Exact documented Virtual TV API first: /api/v/tv?gmid=...
       const tvProbes: Array<{ ep: string; q: Record<string, string | undefined> }> = [
-        { ep: '/api/v/tv', q: etId ? { gmid, etId } : { gmid } },
-        ...(etId ? [{ ep: '/api/v/tv', q: { gmid, sid: etId } }] : []),
-        { ep: '/vazirexch/tv', q: etId ? { gmid, etId } : { gmid } },
-        ...(etId ? [{ ep: '/api/v/gamedataPrivate', q: { etId, gmid } }] : []),
+        { ep: '/api/v/tv', q: { gmid } },
+        { ep: '/vazirexch/tv', q: { gmid } },
       ];
       for (const probe of tvProbes) {
         const tvInfo = await diamondFetchJson(probe.ep, probe.q);
@@ -12263,12 +12579,47 @@ async function startServer(): Promise<void> {
           if (!fallbackHtml && parsed.iframeHtml) fallbackHtml = parsed.iframeHtml;
         }
       }
+      // Exact documented fallback order: mode=html, then direct /mediaplayer/virtual/:gmid
       candidateUrls.push(
-        `${cfg.baseUrl}/mediaplayer/virtual/${encodeURIComponent(gmid)}?key=${encodeURIComponent(cfg.apiKey)}`,
-        `${cfg.baseUrl}/api/v/tv?gmid=${encodeURIComponent(gmid)}&mode=html&key=${encodeURIComponent(cfg.apiKey)}`
+        `${cfg.baseUrl}/api/v/tv?gmid=${encodeURIComponent(gmid)}&mode=html&key=${encodeURIComponent(cfg.apiKey)}`,
+        `${cfg.baseUrl}/mediaplayer/virtual/${encodeURIComponent(gmid)}?key=${encodeURIComponent(cfg.apiKey)}`
       );
 
       const diamondHost = new URL(cfg.baseUrl).hostname.toLowerCase();
+
+      const tryUnwrapHtml = async (html: string, origin: string): Promise<boolean> => {
+        // 1) Direct HLS .m3u8 URL embedded inside HTML
+        const hlsMatch = html.match(/https?:\/\/[^"'\\\s<>]+\.m3u8[^"'\\\s<>]*/i);
+        if (hlsMatch?.[0]) {
+          const safeHls = await assertSafePublicUrl(hlsMatch[0]).catch(() => null);
+          if (safeHls) {
+            const cleanHls = stripDiamondKeyFromUrl(safeHls.toString(), cfg.apiKey);
+            if (cleanHls) {
+              res.removeHeader('X-Frame-Options');
+              res.setHeader('Content-Type', 'text/html; charset=utf-8');
+              res.setHeader('Cache-Control', 'no-store');
+              res.send(renderHlsHtml(cleanHls));
+              return true;
+            }
+          }
+        }
+        // 2) Inner external <iframe src="..."> inside Diamond wrapper HTML
+        const iframeMatch = html.match(/<iframe[^>]+src=["']([^"']+)["']/i);
+        if (iframeMatch?.[1]) {
+          let innerSrc = iframeMatch[1].trim();
+          if (innerSrc.startsWith('//')) innerSrc = `https:${innerSrc}`;
+          else if (innerSrc.startsWith('/')) innerSrc = `${origin}${innerSrc}`;
+          const safeInner = await assertSafePublicUrl(innerSrc).catch(() => null);
+          if (safeInner && safeInner.hostname.toLowerCase() !== diamondHost) {
+            res.removeHeader('X-Frame-Options');
+            res.setHeader('Content-Type', 'text/html; charset=utf-8');
+            res.setHeader('Cache-Control', 'no-store');
+            res.send(renderWrapperHtml(safeInner.toString()));
+            return true;
+          }
+        }
+        return false;
+      };
 
       for (const rawTarget of candidateUrls) {
         let target: URL;
@@ -12299,9 +12650,14 @@ async function startServer(): Promise<void> {
             redirect: 'follow',
             headers: {
               'x-client-license-key': cfg.apiKey,
+              'User-Agent':
+                'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+              Referer: `${cfg.baseUrl}/`,
+              Origin: cfg.baseUrl,
               Accept: 'text/html,application/xhtml+xml,application/json,*/*;q=0.8',
+              'Accept-Language': 'en-US,en;q=0.9',
             },
-            signal: AbortSignal.timeout(7000),
+            signal: AbortSignal.timeout(8000),
           });
           if (!resp.ok) continue;
           const finalUrl = resp.url || target.toString();
@@ -12327,7 +12683,7 @@ async function startServer(): Promise<void> {
                   res.setHeader('Cache-Control', 'no-store');
                   res.send(
                     /\.m3u8(\?|$)/i.test(safeNested.pathname + safeNested.search)
-                      ? renderHlsHtml(safeNested.toString())
+                      ? renderHlsHtml(stripDiamondKeyFromUrl(safeNested.toString(), cfg.apiKey) || safeNested.toString())
                       : renderWrapperHtml(safeNested.toString())
                   );
                   return;
@@ -12337,7 +12693,10 @@ async function startServer(): Promise<void> {
               // Ignore malformed JSON body
             }
           } else if (body && body.trim().length > 20 && !/"success"\s*:\s*false/i.test(body)) {
-            sendProxiedHtml(body, new URL(finalUrl).origin);
+            const origin = new URL(finalUrl).origin;
+            const unwrapped = await tryUnwrapHtml(body, origin);
+            if (unwrapped) return;
+            sendProxiedHtml(body, origin);
             return;
           }
         } else {

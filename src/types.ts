@@ -79,6 +79,7 @@ export interface AccountPublic {
   chips: number;
   creditLimit: number;
   exposure: number;
+  pendingCasinoExposure?: number;
   downlevelBalance?: number;
   clientDownlineChips?: number;
   clientCount?: number;

@@ -299,9 +299,12 @@ export const DashboardDeskPortal: React.FC<DashboardDeskPortalProps> = ({
     [accounts, caller.id]
   );
 
-  // Exact Client Wallet = downline client chips sum (synced with connected Master)
+  // Exact Client Wallet = downline client settled balance (chips + open exposure + pending casino stakes) synced with connected Master
   const clientWalletTotal = useMemo(() => {
-    const sumFromList = branchClients.reduce((s, c) => s + (c.chips || 0), 0);
+    const sumFromList = branchClients.reduce(
+      (s, c) => s + (c.chips || 0) + Math.max(0, c.exposure || 0) + Math.max(0, c.pendingCasinoExposure || 0),
+      0
+    );
     return ownerMaster.clientDownlineChips !== undefined ? ownerMaster.clientDownlineChips : sumFromList;
   }, [branchClients, ownerMaster.clientDownlineChips]);
 
@@ -2104,9 +2107,9 @@ export const DashboardDeskPortal: React.FC<DashboardDeskPortalProps> = ({
                     </div>
                   </div>
                   <div className="border border-white/35 bg-white/5 px-1.5 py-2">
-                    <div className="text-[10px] font-semibold text-teal-100 tracking-wide">PL</div>
+                    <div className="text-[10px] font-semibold text-teal-100 tracking-wide">UPLINE P/L</div>
                     <div className="text-xs sm:text-sm font-mono font-bold mt-0.5">
-                      {fmt2(ownerMaster.myPL)}
+                      {fmt2(ownerMaster.uplinkPL)}
                     </div>
                   </div>
                   <div className="border border-white/35 bg-white/5 px-1.5 py-2">
@@ -2219,9 +2222,11 @@ export const DashboardDeskPortal: React.FC<DashboardDeskPortalProps> = ({
                             >
                               {fmt2(c.myPL)}
                             </td>
-                            <td className="px-4 py-3 text-right font-mono text-slate-700">{fmt2(c.exposure)}</td>
+                            <td className="px-4 py-3 text-right font-mono text-slate-700">
+                              {fmt2((c.exposure || 0) + (c.pendingCasinoExposure || 0))}
+                            </td>
                             <td className="px-4 py-3 text-right font-mono font-bold text-slate-900">
-                              {fmt2(c.chips)}
+                              {fmt2((c.chips || 0) + (c.exposure || 0) + (c.pendingCasinoExposure || 0))}
                             </td>
                             <td className="px-4 py-3 font-mono text-[11px] text-slate-600">
                               {fmtDateTime(c.createdAt)}

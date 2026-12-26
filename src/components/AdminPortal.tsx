@@ -4281,15 +4281,30 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               )}
               <div className="p-4 rounded-lg bg-white border border-slate-200">
                 <div className="text-xs text-slate-500 font-medium">Upline Net P/L</div>
-                <div
-                  className={`text-xl font-mono font-bold tabular-nums mt-1 ${
-                    (liveCaller?.myPL ?? account.myPL) >= 0 ? 'text-emerald-700' : 'text-rose-600'
-                  }`}
-                >
-                  {(liveCaller?.myPL ?? account.myPL) >= 0
-                    ? `+${(liveCaller?.myPL ?? account.myPL).toLocaleString()}`
-                    : (liveCaller?.myPL ?? account.myPL).toLocaleString()}
-                </div>
+                {(() => {
+                  const unifiedUplinePL = isAdminRoot
+                    ? downlineAccounts
+                        .filter(
+                          (a) =>
+                            a.parentId === (liveCaller?.id ?? account.id) &&
+                            (a.role === 'SM' || a.role === 'M' || a.role === 'BR')
+                        )
+                        .reduce((s, a) => s + a.uplinkPL, 0)
+                    : account.role === 'DASHBOARD'
+                    ? ownerMaster?.uplinkPL ?? 0
+                    : liveCaller?.uplinkPL ?? account.uplinkPL;
+                  return (
+                    <div
+                      className={`text-xl font-mono font-bold tabular-nums mt-1 ${
+                        unifiedUplinePL >= 0 ? 'text-emerald-700' : 'text-rose-600'
+                      }`}
+                    >
+                      {unifiedUplinePL >= 0
+                        ? `+${unifiedUplinePL.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+                        : unifiedUplinePL.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    </div>
+                  );
+                })()}
                 <button
                   type="button"
                   onClick={() => setActiveView(isAdminRoot ? 'settlement_page' : 'settlement_report')}
@@ -6484,34 +6499,62 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                 {
                   label: 'Down Level Balance',
                   value: downlineAccounts
-                    .reduce((s, a) => s + a.chips, 0)
+                    .reduce(
+                      (s, a) =>
+                        s +
+                        a.chips +
+                        (a.role === 'CLIENT'
+                          ? Math.max(0, a.exposure || 0) + Math.max(0, a.pendingCasinoExposure || 0)
+                          : 0),
+                      0
+                    )
                     .toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
                   sub: `Client IDs: ${downlineAccounts
                     .filter((a) => a.role === 'CLIENT')
-                    .reduce((s, a) => s + a.chips, 0)
+                    .reduce(
+                      (s, a) =>
+                        s + a.chips + Math.max(0, a.exposure || 0) + Math.max(0, a.pendingCasinoExposure || 0),
+                      0
+                    )
                     .toLocaleString('en-IN', { maximumFractionDigits: 0 })}`,
                   color: 'text-slate-900',
                 },
-                {
-                  label: 'Upline P/L',
-                  value: (isAdminRoot
+                (() => {
+                  const sdmRootId = liveCaller?.id ?? account.id;
+                  const directUplineSum = isAdminRoot
                     ? downlineAccounts
-                        .filter((a) => a.role !== 'CLIENT' && a.role !== 'SDM')
+                        .filter(
+                          (a) =>
+                            a.parentId === sdmRootId &&
+                            (a.role === 'SM' || a.role === 'M' || a.role === 'BR')
+                        )
                         .reduce((s, a) => s + a.uplinkPL, 0)
-                    : (liveCaller?.uplinkPL ?? account.uplinkPL)
-                  ).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
-                  sub: isAdminRoot
-                    ? `Pending Settle Bal: ${(receivableTotal - payableTotal >= 0 ? '+' : '') + (receivableTotal - payableTotal).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
-                    : `Settlement Bal: ${((liveCaller?.settlementBalance ?? account.settlementBalance) >= 0 ? '+' : '') + (liveCaller?.settlementBalance ?? account.settlementBalance).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
-                  color:
-                    (isAdminRoot
-                      ? downlineAccounts
-                          .filter((a) => a.role !== 'CLIENT' && a.role !== 'SDM')
-                          .reduce((s, a) => s + a.uplinkPL, 0)
-                      : (liveCaller?.uplinkPL ?? account.uplinkPL)) >= 0
-                      ? 'text-emerald-700'
-                      : 'text-rose-600',
-                },
+                    : account.role === 'DASHBOARD'
+                    ? ownerMaster?.uplinkPL ?? 0
+                    : liveCaller?.uplinkPL ?? account.uplinkPL;
+                  const settleBalDisplay = isAdminRoot
+                    ? downlineAccounts
+                        .filter(
+                          (a) =>
+                            a.parentId === sdmRootId &&
+                            (a.role === 'SM' || a.role === 'M' || a.role === 'BR')
+                        )
+                        .reduce((s, a) => s + a.settlementBalance, 0)
+                    : account.role === 'DASHBOARD'
+                    ? ownerMaster?.settlementBalance ?? 0
+                    : liveCaller?.settlementBalance ?? account.settlementBalance;
+                  return {
+                    label: 'Upline P/L',
+                    value: directUplineSum.toLocaleString('en-IN', {
+                      minimumFractionDigits: 2,
+                      maximumFractionDigits: 2,
+                    }),
+                    sub: isAdminRoot
+                      ? `Pending Settle Bal: ${(settleBalDisplay >= 0 ? '+' : '') + settleBalDisplay.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+                      : `Settlement Bal: ${(settleBalDisplay >= 0 ? '+' : '') + settleBalDisplay.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+                    color: directUplineSum >= 0 ? 'text-emerald-700' : 'text-rose-600',
+                  };
+                })(),
                 {
                   label: 'Bonus Redeemed',
                   value: downlineAccounts
