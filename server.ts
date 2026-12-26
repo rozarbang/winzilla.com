@@ -11962,7 +11962,7 @@ async function startServer(): Promise<void> {
   ) => {
     const roots: any[] = [];
     const seenObjs = new Set<any>();
-    const MAX_ROOTS = 350;
+    const MAX_ROOTS = 2400;
     const pushObj = (obj: any, depth = 0) => {
       if (!obj || depth > 9 || roots.length >= MAX_ROOTS) return;
       if (typeof obj === 'string') {
@@ -11990,8 +11990,15 @@ async function startServer(): Promise<void> {
         return;
       }
       roots.push(obj);
+      const hasStructuredPeers = Boolean(
+        obj.innings || obj.recentOvers || obj.batters || obj.homeTeam || obj.awayTeam || obj.sportDetails || obj.detail
+      );
       for (const k of Object.keys(obj)) {
         if (roots.length >= MAX_ROOTS) break;
+        // Skip duplicated raw JSON blob strings when sibling structured fields exist so traversal budget isn't exhausted
+        if ((k === 'raw' || k === 'rawPayload' || k === 'rawData') && (hasStructuredPeers || (typeof obj[k] === 'string' && obj[k].length > 20000))) {
+          continue;
+        }
         const val = obj[k];
         if (val && (typeof val === 'object' || typeof val === 'string')) {
           pushObj(val, depth + 1);
@@ -12027,8 +12034,20 @@ async function startServer(): Promise<void> {
       return '';
     };
 
-    let team1 = pickStr('spnnation1', 'team1', 'team1_name', 'team_a', 't1name', 'homeTeam', 'home_name', 'nation1', 'name1');
-    let team2 = pickStr('spnnation2', 'team2', 'team2_name', 'team_b', 't2name', 'awayTeam', 'away_name', 'nation2', 'name2');
+    // Detect provider-3 structured blocks (data.event.detail, data.event.match, data.sportDetails, data.score)
+    const p3Container = roots.find((r) => r && (r.sportDetails || (r.event && (r.event.detail || r.event.match))));
+    const p3Event = p3Container?.event || roots.find((r) => r?.detail && (r.detail.homeTeam || r.detail.awayTeam)) || null;
+    const p3Detail = p3Event?.detail || roots.find((r) => r?.homeTeam && r?.awayTeam && (r.homeTeam.players || r.venue)) || null;
+    const p3MatchMeta = p3Event?.match || roots.find((r) => r?.home && r?.away && r?.format) || null;
+    const p3SportDetails =
+      p3Container?.sportDetails ||
+      roots.find((r) => r && (Array.isArray(r.innings) || Array.isArray(r.recentOvers) || r.overCompleted !== undefined)) ||
+      null;
+
+    let team1 = String(p3Detail?.homeTeam?.name || p3MatchMeta?.home?.name || '').trim() ||
+      pickStr('spnnation1', 'team1', 'team1_name', 'team_a', 't1name', 'homeTeam', 'home_name', 'nation1', 'name1');
+    let team2 = String(p3Detail?.awayTeam?.name || p3MatchMeta?.away?.name || '').trim() ||
+      pickStr('spnnation2', 'team2', 'team2_name', 'team_b', 't2name', 'awayTeam', 'away_name', 'nation2', 'name2');
     let score1 = pickStr('score1', 'team1_score', 'score_a', 'a_score', 't1score', 'homeScore', 'home_score', 's1', 'sc1');
     let score2 = pickStr('score2', 'team2_score', 'score_b', 'b_score', 't2score', 'awayScore', 'away_score', 's2', 'sc2');
 
@@ -12158,6 +12177,8 @@ async function startServer(): Promise<void> {
     };
 
     // Align upstream team order against actual match runners if upstream swapped team1 <-> team2
+    const p3HomeCode = String(p3Detail?.homeTeam?.code || p3MatchMeta?.home?.code || '').trim();
+    const p3AwayCode = String(p3Detail?.awayTeam?.code || p3MatchMeta?.away?.code || '').trim();
     if (runner1 && runner2 && team1 && team2) {
       if (fuzzyTeamMatch(team1, runner2) && fuzzyTeamMatch(team2, runner1)) {
         [team1, team2] = [team2, team1];
@@ -12168,6 +12189,43 @@ async function startServer(): Promise<void> {
     }
     if (!team1 && runner1) team1 = runner1;
     if (!team2 && runner2) team2 = runner2;
+
+    // Extract provider-3 innings array directly and map each inning's score onto aligned team1 / team2
+    const p3Innings = Array.isArray(p3SportDetails?.innings)
+      ? [...p3SportDetails.innings].sort((a: any, b: any) => Number(a?.number || 0) - Number(b?.number || 0))
+      : [];
+    let p3BattingSide: 1 | 2 | 0 = 0;
+    let p3InningsBreak = false;
+    if (p3Innings.length > 0) {
+      const matchSide = (inn: any, fallbackSide: 1 | 2): 1 | 2 => {
+        const bName = String(inn?.battingTeam || '').trim();
+        const bCode = String(inn?.battingCode || '').trim();
+        if (team1 && (fuzzyTeamMatch(bName, team1) || (bCode && (fuzzyTeamMatch(bCode, team1) || (p3HomeCode && bCode === p3HomeCode && fuzzyTeamMatch(String(p3Detail?.homeTeam?.name || ''), team1)))))) {
+          return 1;
+        }
+        if (team2 && (fuzzyTeamMatch(bName, team2) || (bCode && (fuzzyTeamMatch(bCode, team2) || (p3AwayCode && bCode === p3AwayCode && fuzzyTeamMatch(String(p3Detail?.awayTeam?.name || ''), team2)))))) {
+          return 2;
+        }
+        return fallbackSide;
+      };
+      p3Innings.forEach((inn: any, idx: number) => {
+        const formatted = formatTeamScoreObj(inn);
+        if (!formatted) return;
+        const side = matchSide(inn, idx === 0 ? 1 : 2);
+        if (side === 1) score1 = formatted;
+        else score2 = formatted;
+      });
+      const activeInn = p3Innings.find((inn: any) => inn?.completed === false) || p3Innings[p3Innings.length - 1];
+      if (activeInn) {
+        p3BattingSide = matchSide(activeInn, p3Innings.length >= 2 ? 2 : 1);
+      }
+      if (p3Innings.length >= 1 && p3Innings[0]?.runs !== undefined && (p3Innings.length >= 2 || p3Innings[0]?.completed)) {
+        if (!target) target = String(Number(p3Innings[0].runs) + 1);
+        if (p3Innings.length === 1 && p3Innings[0]?.completed) {
+          p3InningsBreak = true;
+        }
+      }
+    }
 
     let battingSide: 1 | 2 = 1;
     const matchedSingleBatSide = ((): 1 | 2 | 0 => {
@@ -12239,7 +12297,9 @@ async function startServer(): Promise<void> {
       }
     }
 
-    if (activeNat2 === '1' || activeNat2.toLowerCase() === 'true') {
+    if (p3BattingSide) {
+      battingSide = p3BattingSide;
+    } else if (activeNat2 === '1' || activeNat2.toLowerCase() === 'true') {
       battingSide = 2;
     } else if (activeNat1 === '1' || activeNat1.toLowerCase() === 'true') {
       battingSide = 1;
@@ -12257,12 +12317,12 @@ async function startServer(): Promise<void> {
     const activeTeam = battingSide === 2 ? (team2 || team1) : (team1 || team2);
     const activeScore = battingSide === 2 ? (score2 || score1) : (score1 || score2);
     const activeCrr = battingSide === 2 ? (crr2 || crr) : (crr1 || crr);
-    let activeRrr = battingSide === 2 ? (rrr2 || rrr) : (rrr1 || rrr);
+    let activeRrr = pickStr('requiredRunRate') || (battingSide === 2 ? (rrr2 || rrr) : (rrr1 || rrr));
     const isPlaceholderStatus = (txt: string) => {
       const s = txt.trim().toUpperCase();
       if (!s) return true;
       return (
-        ['OPEN', 'ACTIVE', 'SUSPENDED', 'TRUE', 'FALSE', 'SUCCESS', 'OK', 'LIVE'].includes(s) ||
+        ['OPEN', 'ACTIVE', 'SUSPENDED', 'TRUE', 'FALSE', 'SUCCESS', 'OK', 'LIVE', 'SCHEDULED', 'INPLAY', 'IN_PLAY', 'UPCOMING', 'PREMATCH', 'PRE_MATCH', 'CLOSED', 'NOT_STARTED'].includes(s) ||
         /^(LIVE\s*)?MATCH\s*DATA\s*FEED$/i.test(txt.trim()) ||
         /^DATA\s*FEED$/i.test(txt.trim()) ||
         /^LIVE\s*SCORE(BOARD|CARD)?$/i.test(txt.trim()) ||
@@ -12278,28 +12338,39 @@ async function startServer(): Promise<void> {
       'last_ball',
       'lastBall',
       'ball_event',
-      'current_ball'
+      'current_ball',
+      'currentState'
     );
     if (isPlaceholderStatus(ballStatusRaw)) ballStatusRaw = '';
-    let statusText = pickStr(
-      'spnmessage',
-      'spnballrunningstatus',
-      'status_note',
-      'commentary',
-      'message',
-      'matchStatus',
-      'match_status',
-      'score',
-      'status'
-    );
+    let statusText =
+      String(p3SportDetails?.resultText || p3SportDetails?.need || '').trim() ||
+      pickStr(
+        'resultText',
+        'need',
+        'spnmessage',
+        'spnballrunningstatus',
+        'status_note',
+        'commentary',
+        'message',
+        'matchStatus',
+        'match_status',
+        'score',
+        'status'
+      );
     if (isPlaceholderStatus(statusText)) {
-      statusText = '';
+      statusText = p3InningsBreak ? 'Innings Break' : '';
     }
     const toss = pickStr('toss', 'spntoss', 'toss_info', 'toss_result');
-    const venue = pickStr('venue', 'stadium', 'ground');
+    const venueParts = [String(p3Detail?.venue || '').trim(), String(p3Detail?.venueCity || '').trim()].filter(Boolean);
+    const venue = venueParts.length > 0 ? venueParts.join(', ') : pickStr('venue', 'stadium', 'ground');
     let matchFormat = pickStr('matchFormat', 'match_format', 'format', 'matchType', 'match_type', 'gtype');
     if (/^(match|game|live|sports|sport)$/i.test(matchFormat.trim())) {
       matchFormat = '';
+    }
+    const p3Gender = String(p3Detail?.gender || '').trim();
+    if (p3Gender && matchFormat && !matchFormat.toLowerCase().includes(p3Gender.toLowerCase())) {
+      const genderTitle = p3Gender.charAt(0).toUpperCase() + p3Gender.slice(1).toLowerCase();
+      matchFormat = `${genderTitle} · ${matchFormat}`;
     }
     let totalOvers = pickStr('totalOvers', 'total_overs', 'maxOvers', 'max_overs', 'oversLimit', 'overs_limit');
     if (!totalOvers) {
@@ -12355,16 +12426,24 @@ async function startServer(): Promise<void> {
     const normalizeBallToken = (raw: any): string => {
       if (raw === null || raw === undefined) return '';
       if (typeof raw === 'object') {
-        if (raw.isWicket || raw.is_wicket || raw.wicket === true) return 'W';
-        if (raw.isNoBall || raw.is_no_ball || raw.noBall === true) {
+        const disp = String(raw.display ?? raw.val ?? raw.text ?? raw.ball ?? raw.label ?? '').trim();
+        const cat = String(raw.displayCategory || '').trim().toUpperCase();
+        if (raw.isWicket || raw.is_wicket || raw.wicket === true || cat === 'WICKET') return 'W';
+        if (disp) {
+          const dispUp = disp.toUpperCase();
+          if (dispUp === 'WICKET' || dispUp === 'OUT' || dispUp === 'WKT') return 'W';
+          if (dispUp === 'DOT' || dispUp === '•' || dispUp === '.') return '0';
+          return disp.slice(0, 5);
+        }
+        if (raw.isNoBall || raw.is_no_ball || raw.noBall === true || cat === 'NO_BALL') {
           const r = raw.run ?? raw.runs ?? '';
           return r && String(r) !== '0' ? `NB+${r}` : 'NB';
         }
-        if (raw.isWide || raw.is_wide || raw.wide === true) {
+        if (raw.isWide || raw.is_wide || raw.wide === true || cat === 'WIDE') {
           const r = raw.run ?? raw.runs ?? '';
           return r && String(r) !== '0' && String(r) !== '1' ? `WD+${r}` : 'WD';
         }
-        return normalizeBallToken(raw.val ?? raw.run ?? raw.text ?? raw.ball ?? raw.label ?? '');
+        return normalizeBallToken(raw.run ?? raw.runs ?? '');
       }
       const s = String(raw).trim();
       if (!s) return '';
@@ -12441,16 +12520,27 @@ async function startServer(): Promise<void> {
       const dismissal = String(
         b?.dismissal ?? b?.out_text ?? b?.outText ?? b?.how_out ?? b?.howOut ?? b?.status ?? ''
       ).trim();
+      const runsStr = String(b?.runs ?? b?.run ?? b?.r ?? b?.score ?? '0').trim();
+      const ballsStr = String(b?.balls ?? b?.ball ?? b?.b ?? '0').trim();
+      const rawSr = b?.sr ?? b?.strikeRate ?? b?.strike_rate ?? b?.strike_r ?? b?.srate;
+      const computedSr =
+        rawSr !== undefined && rawSr !== null && String(rawSr).trim() !== ''
+          ? String(rawSr).trim()
+          : Number(ballsStr) > 0
+          ? ((Number(runsStr) * 100) / Number(ballsStr)).toFixed(1)
+          : '0.0';
+      const rawFours = b?.fours ?? b?.four ?? b?.f4 ?? b?.['4s'];
+      const rawSixes = b?.sixes ?? b?.six ?? b?.s6 ?? b?.['6s'];
       return {
         name: rawName.replace(/\*+$/, '').trim(),
-        runs: String(b?.runs ?? b?.run ?? b?.r ?? b?.score ?? '0').trim(),
-        balls: String(b?.balls ?? b?.ball ?? b?.b ?? '0').trim(),
-        fours: String(b?.fours ?? b?.four ?? b?.f4 ?? b?.['4s'] ?? '0').trim(),
-        sixes: String(b?.sixes ?? b?.six ?? b?.s6 ?? b?.['6s'] ?? '0').trim(),
-        sr: String(b?.sr ?? b?.strikeRate ?? b?.strike_rate ?? b?.strike_r ?? b?.srate ?? '0').trim(),
+        runs: runsStr,
+        balls: ballsStr,
+        fours: rawFours !== undefined && rawFours !== null ? String(rawFours).trim() : '-',
+        sixes: rawSixes !== undefined && rawSixes !== null ? String(rawSixes).trim() : '-',
+        sr: computedSr,
         dismissal: dismissal && dismissal.toUpperCase() !== 'NULL' ? dismissal : undefined,
         isCaptain: Boolean(b?.isCaptain || b?.is_captain || b?.captain === true),
-        isWk: Boolean(b?.isWk || b?.is_wk || b?.isWicketKeeper || b?.wk === true),
+        isWk: Boolean(b?.isWk || b?.is_wk || b?.isWicketKeeper || b?.wicketKeeper === true || b?.wk === true),
         isStriker: Boolean(b?.onStrike || b?.on_strike || b?.isStriker || b?.striker === true || hasStar || idx === 0),
       };
     };
@@ -12463,23 +12553,33 @@ async function startServer(): Promise<void> {
       }
       return best;
     };
-    let batsmen = (battingSide === 2 ? findArrLast : findArr)(
-      'batsmen',
-      'batsman',
-      'batters',
-      'batting',
-      'batting_players',
-      'current_batsmen',
-      'currentBatsmen',
-      'on_crease',
-      'onCrease',
-      'active_batsmen',
-      'batsman_list',
-      'bat_list'
+    const p3RawBatters =
+      (Array.isArray(p3SportDetails?.batters) && p3SportDetails.batters.length > 0 && p3SportDetails.batters) ||
+      (Array.isArray(p3SportDetails?.overCompleted?.batters) && p3SportDetails.overCompleted.batters.length > 0 && p3SportDetails.overCompleted.batters) ||
+      (Array.isArray(p3SportDetails?.recentOvers) && p3SportDetails.recentOvers.length > 0
+        ? p3SportDetails.recentOvers[p3SportDetails.recentOvers.length - 1]?.batters
+        : null);
+    let batsmen = (
+      Array.isArray(p3RawBatters) && p3RawBatters.length > 0
+        ? p3RawBatters
+        : (battingSide === 2 ? findArrLast : findArr)(
+            'batsmen',
+            'batsman',
+            'batters',
+            'batting',
+            'batting_players',
+            'current_batsmen',
+            'currentBatsmen',
+            'on_crease',
+            'onCrease',
+            'active_batsmen',
+            'batsman_list',
+            'bat_list'
+          )
     )
       .slice(0, 11)
-      .map((b, i) => normalizeBat(b, i))
-      .filter((b) => b.name);
+      .map((b: any, i: number) => normalizeBat(b, i))
+      .filter((b: any) => b.name);
     if (batsmen.length === 0) {
       for (const r of roots) {
         const pair = [
@@ -12493,33 +12593,51 @@ async function startServer(): Promise<void> {
       }
     }
 
-    const normalizeBowl = (b: any) => ({
-      name: String(
-        b?.name ??
-          b?.bowler_name ??
-          b?.bowlerName ??
-          b?.player_name ??
-          b?.playerName ??
-          b?.player ??
-          b?.bowl_name ??
-          b?.bowlName ??
-          b?.bname ??
-          b?.pname ??
-          b?.p_name ??
-          b?.fname ??
-          b?.fullName ??
-          b?.full_name ??
-          b?.title ??
-          b?.label ??
-          b?.nat ??
-          ''
-      ).trim(),
-      overs: String(b?.overs ?? b?.over ?? b?.o ?? b?.ov ?? '0.0').trim(),
-      runs: String(b?.runs ?? b?.run ?? b?.r ?? '0').trim(),
-      maidens: String(b?.maidens ?? b?.maiden ?? b?.m ?? b?.md ?? '0').trim(),
-      wickets: String(b?.wickets ?? b?.wicket ?? b?.w ?? b?.wkt ?? '0').trim(),
-      econ: String(b?.econ ?? b?.eco ?? b?.economy ?? b?.econ_rate ?? b?.er ?? '0').trim(),
-    });
+    const normalizeBowl = (b: any) => {
+      const figParts = typeof b?.figures === 'string' ? b.figures.split('-').map((x: string) => x.trim()) : [];
+      const oversStr = String(b?.overs ?? b?.over ?? b?.o ?? b?.ov ?? figParts[0] ?? '0.0').trim();
+      const maidensStr = String(b?.maidens ?? b?.maiden ?? b?.m ?? b?.md ?? figParts[1] ?? '0').trim();
+      const runsStr = String(b?.runs ?? b?.run ?? b?.r ?? figParts[2] ?? '0').trim();
+      const wicketsStr = String(b?.wickets ?? b?.wicket ?? b?.w ?? b?.wkt ?? figParts[3] ?? '0').trim();
+      const rawEcon = b?.econ ?? b?.eco ?? b?.economy ?? b?.econ_rate ?? b?.er;
+      let econStr = rawEcon !== undefined && rawEcon !== null && String(rawEcon).trim() !== '' ? String(rawEcon).trim() : '';
+      if (!econStr) {
+        const ovM = oversStr.match(/^(\d+)(?:\.(\d))?/);
+        const totalOvDec = ovM ? Number(ovM[1]) + Math.min(5, Number(ovM[2] || 0)) / 6 : Number(b?.balls || 0) / 6;
+        if (totalOvDec > 0 && Number.isFinite(Number(runsStr))) {
+          econStr = (Number(runsStr) / totalOvDec).toFixed(2);
+        } else {
+          econStr = '0.00';
+        }
+      }
+      return {
+        name: String(
+          b?.name ??
+            b?.bowler_name ??
+            b?.bowlerName ??
+            b?.player_name ??
+            b?.playerName ??
+            b?.player ??
+            b?.bowl_name ??
+            b?.bowlName ??
+            b?.bname ??
+            b?.pname ??
+            b?.p_name ??
+            b?.fname ??
+            b?.fullName ??
+            b?.full_name ??
+            b?.title ??
+            b?.label ??
+            b?.nat ??
+            ''
+        ).trim(),
+        overs: oversStr,
+        runs: runsStr,
+        maidens: maidensStr,
+        wickets: wicketsStr,
+        econ: econStr,
+      };
+    };
     let bowlers = (battingSide === 2 ? findArrLast : findArr)(
       'bowlers',
       'bowler',
@@ -12533,6 +12651,18 @@ async function startServer(): Promise<void> {
       .slice(0, 8)
       .map(normalizeBowl)
       .filter((b) => b.name);
+    if (bowlers.length === 0) {
+      const p3BowlerCand =
+        p3SportDetails?.bowler ||
+        p3SportDetails?.overCompleted?.bowler ||
+        (Array.isArray(p3SportDetails?.recentOvers) && p3SportDetails.recentOvers.length > 0
+          ? p3SportDetails.recentOvers[p3SportDetails.recentOvers.length - 1]?.bowler
+          : null);
+      if (p3BowlerCand && typeof p3BowlerCand === 'object' && !Array.isArray(p3BowlerCand)) {
+        const single = normalizeBowl(p3BowlerCand);
+        if (single.name) bowlers = [single];
+      }
+    }
     if (bowlers.length === 0) {
       for (const r of roots) {
         const candidate = r?.bowler || r?.current_bowler || r?.currentBowler || r?.bowler1 || r?.bowl || r?.activeBowler;
@@ -12548,6 +12678,17 @@ async function startServer(): Promise<void> {
 
     const rawComm = findArr('commentary', 'ball_by_ball', 'ballByBall', 'ball_commentary', 'comm', 'events', 'ball_log', 'updates');
     const commentary: Array<{ score?: string; over?: string; text: string; isWicket?: boolean; isBoundary?: boolean; isDivider?: boolean }> = [];
+    if (p3SportDetails?.commentary && typeof p3SportDetails.commentary === 'object' && !Array.isArray(p3SportDetails.commentary)) {
+      const cText = String(p3SportDetails.commentary.text || p3SportDetails.commentary.message || '').trim();
+      if (cText) {
+        commentary.push({
+          score: activeScore || undefined,
+          text: cText,
+          isWicket: Boolean(p3SportDetails?.isWicket || /\b(OUT|WICKET|CAUGHT|BOWLED|LBW|RUN\s*OUT|STUMPED)\b/i.test(cText)),
+          isBoundary: Boolean(p3SportDetails?.isBoundary || /\b(FOUR|SIX|4\s*RUNS|6\s*RUNS)\b/i.test(cText)),
+        });
+      }
+    }
     for (const entry of rawComm.slice(0, 30)) {
       if (typeof entry === 'string' && entry.trim()) {
         const t = entry.trim();
@@ -12593,34 +12734,65 @@ async function startServer(): Promise<void> {
       return total;
     };
 
-    // Parse over-by-over ball groups if provider sends them, otherwise group flat lastBalls into 6-ball overs
+    // Parse over-by-over ball groups (sort newest over FIRST: e.g., Ov 20, Ov 19, Ov 18...)
+    const p3RawOversArr = Array.isArray(p3SportDetails?.recentOvers) ? p3SportDetails.recentOvers : null;
+    const allSortedOversAsc = p3RawOversArr
+      ? [...p3RawOversArr].sort((a: any, b: any) => Number(a?.overNumber || a?.over || 0) - Number(b?.overNumber || b?.over || 0))
+      : [];
     const overGroups: Array<{ over: string; runs?: number; balls: string[] }> = [];
-    for (const r of roots) {
-      const rawOversArr = r?.overHistory || r?.over_history || r?.oversList || r?.overs_list || r?.recentOvers || r?.recent_overs;
-      if (Array.isArray(rawOversArr) && rawOversArr.length > 0) {
-        for (const ov of rawOversArr.slice(-4)) {
-          if (ov && typeof ov === 'object') {
-            const ovLabel = String(ov.over ?? ov.ov ?? ov.num ?? ov.title ?? '').trim();
-            const ballsList = Array.isArray(ov.balls)
-              ? ov.balls.map(normalizeBallToken).filter(Boolean)
-              : typeof ov.balls === 'string'
-              ? ov.balls.split(/[\s,|]+/).map(normalizeBallToken).filter(Boolean)
-              : [];
-            if (ballsList.length > 0) {
-              const runsVal = ov.runs ?? ov.total ?? ov.overRuns;
-              overGroups.push({
-                over: ovLabel
-                  ? /^ov/i.test(ovLabel)
-                    ? ovLabel.replace(/^over\s*/i, 'Ov ')
-                    : `Ov ${ovLabel}`
-                  : `Ov ${overGroups.length + 1}`,
-                runs: runsVal !== undefined && Number.isFinite(Number(runsVal)) ? Number(runsVal) : computeOverRuns(ballsList),
-                balls: ballsList,
-              });
-            }
+    const rawOversSource =
+      allSortedOversAsc.length > 0
+        ? allSortedOversAsc
+        : roots.map((r) => r?.overHistory || r?.over_history || r?.oversList || r?.overs_list || r?.recentOvers || r?.recent_overs).find((arr) => Array.isArray(arr) && arr.length > 0) || [];
+
+    if (Array.isArray(rawOversSource) && rawOversSource.length > 0) {
+      const latestFirst = [...rawOversSource]
+        .sort((a: any, b: any) => Number(a?.overNumber ?? a?.over ?? a?.ov ?? 0) - Number(b?.overNumber ?? b?.over ?? b?.ov ?? 0))
+        .slice(-4)
+        .reverse();
+      for (const ov of latestFirst) {
+        if (ov && typeof ov === 'object') {
+          const ovLabel = String(ov.over ?? ov.overNumber ?? ov.ov ?? ov.num ?? ov.label ?? ov.title ?? '').trim();
+          const ballsList = Array.isArray(ov.balls)
+            ? ov.balls.map(normalizeBallToken).filter(Boolean)
+            : typeof ov.balls === 'string'
+            ? ov.balls.split(/[\s,|]+/).map(normalizeBallToken).filter(Boolean)
+            : [];
+          if (ballsList.length > 0) {
+            const runsVal = ov.runs ?? ov.total ?? ov.overRuns;
+            overGroups.push({
+              over: ovLabel
+                ? /^ov/i.test(ovLabel)
+                  ? ovLabel.replace(/^over\s*/i, 'Ov ')
+                  : `Ov ${ovLabel}`
+                : `Ov ${overGroups.length + 1}`,
+              runs: runsVal !== undefined && Number.isFinite(Number(runsVal)) ? Number(runsVal) : computeOverRuns(ballsList),
+              balls: ballsList,
+            });
           }
         }
-        if (overGroups.length > 0) break;
+      }
+      // If provider-3 omitted commentary array, populate over-by-over ball feed items from recentOvers (newest first)
+      if (commentary.length <= 1 && allSortedOversAsc.length > 0) {
+        for (const ov of [...allSortedOversAsc].slice(-12).reverse()) {
+          const bTokens = Array.isArray(ov.balls) ? ov.balls.map(normalizeBallToken).filter(Boolean) : [];
+          if (bTokens.length === 0) continue;
+          const bwlName = String(ov.bowler?.name || '').trim();
+          const ovNumLabel = ov.label || `OVER ${ov.overNumber ?? ''}`.trim();
+          const cumSc =
+            ov.cumulativeRuns !== undefined
+              ? `${ov.cumulativeRuns}${ov.cumulativeWickets !== undefined ? `/${ov.cumulativeWickets}` : ''}`
+              : undefined;
+          const hasW = bTokens.some((t: string) => t.toUpperCase() === 'W');
+          const hasBnd = bTokens.some((t: string) => t === '4' || t === '6');
+          commentary.push({
+            score: cumSc,
+            over: ovNumLabel,
+            text: `${bwlName ? `${bwlName}: ` : ''}${bTokens.join(' · ')} (${ov.runs ?? computeOverRuns(bTokens)} runs)`,
+            isWicket: hasW,
+            isBoundary: !hasW && hasBnd,
+          });
+        }
       }
     }
     if (overGroups.length === 0 && lastBalls.length > 0) {
@@ -12755,31 +12927,52 @@ async function startServer(): Promise<void> {
       }
     }
 
-    // Playing XI / Squads parser
-    const rawXi = findArr('playingXI', 'playing_xi', 'playing11', 'squad', 'squads', 'team1_players', 'team2_players', 'players', 'lineup', 'xi');
+    // Playing XI / Squads parser (merges both homeTeam.players & awayTeam.players when available)
     const playingXI: Array<{
       name: string;
+      team?: string;
       battingStyle?: string;
       bowlingStyle?: string;
       isCaptain?: boolean;
       isWk?: boolean;
       role?: string;
     }> = [];
-    for (const p of rawXi.slice(0, 22)) {
-      if (typeof p === 'string' && p.trim()) {
-        playingXI.push({ name: p.trim() });
-      } else if (p && typeof p === 'object') {
-        const name = String(p.name ?? p.player_name ?? p.playerName ?? p.player ?? '').trim();
-        if (!name) continue;
-        playingXI.push({
-          name,
-          battingStyle: String(p.battingStyle ?? p.batting_style ?? p.batStyle ?? '').trim() || undefined,
-          bowlingStyle: String(p.bowlingStyle ?? p.bowling_style ?? p.bowlStyle ?? '').trim() || undefined,
-          isCaptain: Boolean(p.isCaptain || p.is_captain || p.captain === true),
-          isWk: Boolean(p.isWk || p.is_wk || p.isWicketKeeper || p.wk === true),
-          role: String(p.role ?? '').trim() || undefined,
-        });
+    const seenXiNames = new Set<string>();
+    const pushXiList = (list: any[], teamLabel?: string) => {
+      for (const p of list.slice(0, 22)) {
+        if (typeof p === 'string' && p.trim()) {
+          const key = `${teamLabel || ''}:${p.trim().toLowerCase()}`;
+          if (!seenXiNames.has(key)) {
+            seenXiNames.add(key);
+            playingXI.push({ name: p.trim(), team: teamLabel || undefined });
+          }
+        } else if (p && typeof p === 'object') {
+          const name = String(p.name ?? p.player_name ?? p.playerName ?? p.player ?? p.fullName ?? '').trim();
+          if (!name) continue;
+          const key = `${teamLabel || ''}:${name.toLowerCase()}`;
+          if (seenXiNames.has(key)) continue;
+          seenXiNames.add(key);
+          playingXI.push({
+            name,
+            team: teamLabel || String(p.team ?? p.teamCode ?? p.teamName ?? '').trim() || undefined,
+            battingStyle: String(p.battingStyle ?? p.batting_style ?? p.batStyle ?? '').trim() || undefined,
+            bowlingStyle: String(p.bowlingStyle ?? p.bowling_style ?? p.bowlStyle ?? '').trim() || undefined,
+            isCaptain: Boolean(p.isCaptain || p.is_captain || p.captain === true),
+            isWk: Boolean(p.isWk || p.is_wk || p.isWicketKeeper || p.wicketKeeper === true || p.wk === true),
+            role: String(p.role ?? '').trim() || undefined,
+          });
+        }
       }
+    };
+    if (Array.isArray(p3Detail?.homeTeam?.players) && p3Detail.homeTeam.players.length > 0) {
+      pushXiList(p3Detail.homeTeam.players, String(p3Detail.homeTeam.code || p3Detail.homeTeam.name || team1 || '').trim());
+    }
+    if (Array.isArray(p3Detail?.awayTeam?.players) && p3Detail.awayTeam.players.length > 0) {
+      pushXiList(p3Detail.awayTeam.players, String(p3Detail.awayTeam.code || p3Detail.awayTeam.name || team2 || '').trim());
+    }
+    if (playingXI.length === 0) {
+      const rawXi = findArr('playingXI', 'playing_xi', 'playing11', 'squad', 'squads', 'team1_players', 'team2_players', 'players', 'lineup', 'xi');
+      pushXiList(rawXi);
     }
 
     // Partnerships / Stands parser
@@ -12826,7 +13019,7 @@ async function startServer(): Promise<void> {
       });
     }
 
-    // Worm / Run graph points (from provider or computed from overGroups)
+    // Worm / Run graph points (use complete provider-3 recentOvers cumulativeRuns when available, else fallback)
     const rawWorm = findArr('worm', 'wormPoints', 'worm_points', 'runGraph', 'run_graph', 'graph');
     const wormPoints: Array<{ over: number; runs: number; wicket?: boolean }> = [];
     for (const wp of rawWorm.slice(0, 50)) {
@@ -12838,7 +13031,22 @@ async function startServer(): Promise<void> {
         }
       }
     }
-    if (wormPoints.length === 0 && overGroups.length > 0) {
+    if (wormPoints.length === 0 && allSortedOversAsc.length > 0) {
+      let runningCum = 0;
+      for (const ov of allSortedOversAsc) {
+        const ovNum = Number(ov.overNumber ?? ov.over ?? wormPoints.length + 1);
+        const ovBalls = Array.isArray(ov.balls) ? ov.balls.map(normalizeBallToken).filter(Boolean) : [];
+        if (ov.cumulativeRuns !== undefined && Number.isFinite(Number(ov.cumulativeRuns))) {
+          runningCum = Number(ov.cumulativeRuns);
+        } else {
+          runningCum += Number(ov.runs ?? computeOverRuns(ovBalls));
+        }
+        const hasWkt =
+          Boolean(ov.wickets && Number(ov.wickets) > 0) ||
+          ovBalls.some((b: string) => b.toUpperCase().includes('W') && !b.toUpperCase().includes('WD'));
+        wormPoints.push({ over: ovNum, runs: runningCum, wicket: hasWkt });
+      }
+    } else if (wormPoints.length === 0 && overGroups.length > 0) {
       const sorted = [...overGroups].reverse();
       let cum = 0;
       for (const og of sorted) {
@@ -12860,7 +13068,7 @@ async function startServer(): Promise<void> {
     }
 
     const hasData = Boolean(
-      team1 || team2 || score1 || score2 || statusText || lastBalls.length > 0 || batsmen.length > 0 || bowlers.length > 0
+      team1 || team2 || score1 || score2 || statusText || lastBalls.length > 0 || batsmen.length > 0 || bowlers.length > 0 || playingXI.length > 0
     );
     if (!hasData) return null;
     return {
@@ -13492,7 +13700,19 @@ async function startServer(): Promise<void> {
       }
       if (ctLow.includes('text/html')) {
         const htmlBody = await resp.text();
-        const origin = resolvedUrlObj.origin;
+        if (
+          htmlBody.trim().length < 4000 &&
+          (/Connecting to live stream\s*#?\d*/i.test(htmlBody) ||
+            (/window\.location\.reload\s*\(/i.test(htmlBody) && !/<video|<source|\.m3u8|\.mp4|<iframe/i.test(htmlBody)))
+        ) {
+          res.removeHeader('X-Frame-Options');
+          res.setHeader('Content-Type', 'text/html; charset=utf-8');
+          res.setHeader('Cache-Control', 'no-store');
+          res.status(200).send(
+            `<!doctype html><html><body style="margin:0;background:#07131a;color:#e2e8f0;font-family:system-ui,sans-serif;display:flex;flex-direction:column;gap:10px;align-items:center;justify-content:center;height:100vh;text-align:center;padding:20px;"><div style="font-size:13px;font-weight:700;color:#fde68a;">Live stream feed is waiting to go on air</div><div style="font-size:11.5px;color:#94a3b8;max-width:300px;">Upstream channel has not started video broadcast yet.</div><button onclick="window.location.reload()" style="background:#10b981;color:#052e16;border:0;border-radius:6px;padding:7px 14px;font-size:11.5px;font-weight:800;cursor:pointer;">Check Stream Now</button></body></html>`
+          );
+          return;
+        }
         const cleaned = htmlBody
           .replace(/<meta[^>]+http-equiv=["']?(?:Content-Security-Policy|X-Frame-Options)["']?[^>]*>/gi, '')
           .replace(/<base[^>]*>/gi, '')
@@ -13669,6 +13889,16 @@ async function startServer(): Promise<void> {
       return {};
     };
 
+    const isDiamondConnectingStub = (html: string): boolean => {
+      const t = html.trim();
+      if (!t || t.length > 4000) return false;
+      return (
+        /Connecting to live stream\s*#?\d*/i.test(t) ||
+        (/window\.location\.reload\s*\(/i.test(t) && !/<video|<source|\.m3u8|\.mp4|<iframe/i.test(t))
+      );
+    };
+
+    let sawConnectingStub = false;
     const visitedUrls = new Set<string>();
     const resolveAndServeUrl = async (rawTarget: string, depth = 0): Promise<boolean> => {
       if (depth > 4) return false;
@@ -13781,6 +14011,11 @@ async function startServer(): Promise<void> {
         return false;
       }
 
+      if (isDiamondConnectingStub(body)) {
+        sawConnectingStub = true;
+        return false;
+      }
+
       const origin = new URL(finalUrl).origin;
       const extracted = extractStreamOrNestedFromHtml(body, origin);
       if (extracted.hls && (await resolveAndServeUrl(extracted.hls, depth + 1))) return true;
@@ -13841,9 +14076,30 @@ async function startServer(): Promise<void> {
         if (extracted.iframe && (await resolveAndServeUrl(extracted.iframe, 0))) return;
       }
 
+      const escHtml = (s: string) =>
+        s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+      const matchObj = db.matches.find((m) => m.id.endsWith(`-${gmid}`));
+      const isUpcoming = Boolean(matchObj && !matchObj.isLive && matchObj.startTimeIso && Date.parse(matchObj.startTimeIso) > Date.now());
+      const safeTitle = escHtml(matchObj?.title || `Match #${gmid}`);
+      const safeGmid = escHtml(gmid);
+      const safeHeadline = sawConnectingStub
+        ? isUpcoming
+          ? `Match Scheduled — Broadcast Starts at Match Time`
+          : `Stream #${safeGmid} Waiting for Upstream Feed`
+        : `Live TV Unavailable Right Now`;
+      const safeDetail = sawConnectingStub
+        ? isUpcoming
+          ? `${safeTitle} has not started yet. Live TV stream activates automatically once play begins.`
+          : `Upstream video provider has not started broadcasting this feed yet (Match #${safeGmid}).`
+        : `Live TV stream is currently not provided by upstream for ${safeTitle}. Please check again shortly.`;
+      const altCheckHref = `/api/diamond/sports/tv-player/${encodeURIComponent(gmid)}${preferAlt ? '' : '?alt=1'}${
+        etId ? `${preferAlt ? '?' : '&'}etId=${encodeURIComponent(etId)}` : ''
+      }`;
+      const escapedAltHref = escHtml(altCheckHref);
+
       sendHtml(
-        `<!doctype html><html><body style="margin:0;background:#0b181f;color:#fde68a;font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;text-align:center;padding:16px;font-size:13px;">Live TV stream is currently not provided by upstream for this match. Please check again shortly.</body></html>`,
-        404
+        `<!doctype html><html><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><style>html,body{margin:0;padding:0;width:100%;height:100%;background:#061016;color:#e2e8f0;font-family:system-ui,-apple-system,sans-serif;display:flex;align-items:center;justify-content:center}.card{max-width:340px;padding:18px;text-align:center}.badge{display:inline-block;padding:3px 9px;border-radius:4px;background:#0e6b5c;color:#ecfdf5;font-size:10px;font-weight:800;letter-spacing:.05em;text-transform:uppercase;margin-bottom:10px}.title{font-size:13.5px;font-weight:800;color:#fde68a;margin-bottom:6px}.desc{font-size:11.5px;color:#94a3b8;line-height:1.45;margin-bottom:14px}.row{display:flex;gap:8px;justify-content:center;flex-wrap:wrap}.btn{border:0;border-radius:6px;padding:7px 13px;font-size:11px;font-weight:800;cursor:pointer;text-decoration:none;display:inline-block}.btn-pri{background:#10b981;color:#052e16}.btn-sec{background:#1e293b;color:#e2e8f0;border:1px solid rgba(255,255,255,.15)}</style></head><body><div class="card"><div class="badge">${sawConnectingStub ? 'Waiting for Live Feed' : 'Stream Notice'}</div><div class="title">${safeHeadline}</div><div class="desc">${safeDetail}</div><div class="row"><button type="button" class="btn btn-pri" onclick="window.location.reload()">Check Stream Now</button><a class="btn btn-sec" href="${escapedAltHref}">Switch Source</a></div></div></body></html>`,
+        sawConnectingStub ? 200 : 404
       );
     } catch {
       sendHtml(

@@ -1380,6 +1380,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
       }>;
       playingXI?: Array<{
         name: string;
+        team?: string;
         battingStyle?: string;
         bowlingStyle?: string;
         isCaptain?: boolean;
@@ -4745,13 +4746,26 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                             </button>
                           </div>
                         ) : (
-                          <div className="bg-black/40 border-y border-white/10 text-center text-[11px] font-bold py-1 text-slate-200">
-                            Match not started
+                          <div className="bg-black/40 border-y border-white/10 px-3 py-1 flex items-center justify-between gap-2 text-[11px] font-bold text-slate-200">
+                            <span className="flex-1 text-center">Match not started</span>
+                            {(sc?.playingXI && sc.playingXI.length > 0) && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  scorecardUserToggledRef.current = true;
+                                  setScorecardMiniTab('info');
+                                  setScorecardExpanded((p) => !p);
+                                }}
+                                className="px-2 py-0.5 rounded bg-white/10 hover:bg-white/20 text-[10px] text-[#38bdf8] font-extrabold shrink-0"
+                              >
+                                {scorecardExpanded ? 'Hide Squad' : `Squad (${sc.playingXI.length})`}
+                              </button>
+                            )}
                           </div>
                         )}
 
                         {/* Collapsible Batters & Bowler Table + EX/FOW/P'SHIP (auto-hidden when upstream feed omits players) + 6-Icon Toolbar */}
-                        {matchHasStarted && scorecardExpanded && (
+                        {(matchHasStarted || (sc?.playingXI && sc.playingXI.length > 0)) && scorecardExpanded && (
                           <>
                             {Boolean(
                               (sc?.batsmen && sc.batsmen.length > 0) ||
@@ -4892,7 +4906,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                               .slice(0, 2)
                                               .map((b, i) => `${b.name.toUpperCase()} ${b.runs} (${b.balls})${b.isStriker || i === 0 ? '*' : ''}`)
                                               .join(', ')
-                                          : 'Live batters updating...'}
+                                          : cleanStatusText || sc?.toss || (activeScoreObj.main ? 'Crease detail not provided in live feed' : 'Match scorecard syncing')}
                                       </div>
                                     </div>
                                     <div className="text-right shrink-0">
@@ -5349,7 +5363,9 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                     </div>
                                   ) : (
                                     <div className="py-4 text-center text-[10.5px] text-slate-400 font-semibold">
-                                      Live partnership stands updating...
+                                      {sc?.partnership
+                                        ? `Current partnership: ${sc.partnership}`
+                                        : 'Partnership breakdown not provided in current feed.'}
                                     </div>
                                   )}
                                 </div>
@@ -5403,6 +5419,11 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                             <span className="col-span-1 text-slate-400 tabular-nums">{idx + 1}</span>
                                             <div className="col-span-7 flex items-center gap-1.5 min-w-0 pr-1">
                                               <span className="truncate font-bold text-white">{pl.name}</span>
+                                              {(pl as { team?: string }).team && (
+                                                <span className="px-1 rounded bg-sky-500/20 border border-sky-400/40 text-sky-200 text-[8.5px] font-extrabold shrink-0">
+                                                  {(pl as { team?: string }).team}
+                                                </span>
+                                              )}
                                               {pl.isCaptain && (
                                                 <span className="px-1 rounded bg-amber-500/25 border border-amber-400/50 text-amber-300 text-[8.5px] font-extrabold shrink-0">
                                                   C
@@ -5426,7 +5447,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                     </div>
                                   ) : (
                                     <div className="px-3 py-3 text-center text-[10.5px] text-slate-400 font-semibold">
-                                      Playing XI updating from live feed...
+                                      Playing XI not announced yet in live feed.
                                     </div>
                                   )}
 
