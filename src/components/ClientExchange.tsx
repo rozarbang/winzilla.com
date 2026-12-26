@@ -4800,10 +4800,11 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                     const m = s.match(/^([^(]+?)(?:\s*\(([^)]+)\))?$/);
                     return { main: (m?.[1] || s).trim(), ov: (m?.[2] || '').trim() };
                   };
-                  const rawScore1 = sc?.score1 || (sc?.battingSide === 1 || sc?.battingSide === undefined ? (sc as any)?.score : undefined);
-                  const rawScore2 = sc?.score2 || (sc?.battingSide === 2 ? (sc as any)?.score : undefined);
+                  const team2Active = sc?.battingSide === 2;
+                  const rawScore1 = sc?.score1 || (sc as any)?.score;
+                  const rawScore2 = sc?.score2 && sc.score2 !== sc.score1 ? sc.score2 : (team2Active ? (sc?.score2 || (sc as any)?.score) : undefined);
                   const s1 = splitScoreParts(rawScore1);
-                  const s2 = rawScore2 && rawScore2 !== rawScore1 ? splitScoreParts(rawScore2) : { main: sc?.battingSide === 2 ? (rawScore2 || (sc as any)?.score || '0/0') : 'YTB', ov: '' };
+                  const s2 = team2Active ? splitScoreParts(rawScore2 || (sc as any)?.score) : { main: 'YTB', ov: '' };
                   const displayScore1Ov = s1.ov
                     ? sc?.totalOvers && !s1.ov.includes('/')
                       ? `(${s1.ov}/${sc.totalOvers})`
@@ -4904,7 +4905,18 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                   const cleanStatusText = !isJunkStatusText(sc?.statusText) ? String(sc?.statusText || '').trim() : '';
 
                   const activeBallBadge = matchHasStarted
-                    ? ballDecisionMeta(sc?.ballDecision || sc?.lastBalls?.[sc.lastBalls.length - 1], Boolean(sc?.ballRunning))
+                    ? ballDecisionMeta(
+                        sc?.ballDecision || (sc?.lastBalls && sc.lastBalls.length > 0 ? sc.lastBalls[sc.lastBalls.length - 1] : undefined),
+                        Boolean(sc?.ballRunning)
+                      ) || (selectedMatch.isLive ? {
+                          label: 'BALL RUNNING',
+                          sub: 'Live Delivery',
+                          cls: 'bg-amber-500/90 border-amber-200 text-slate-950 font-extrabold animate-pulse shadow-sm',
+                        } : {
+                          label: 'DOT BALL • 0',
+                          sub: 'In-Play',
+                          cls: 'bg-[#1b3442] border-cyan-400/40 text-cyan-200 font-bold',
+                        })
                     : null;
 
                   const ballChipCls = (tk: string) => {
@@ -5175,14 +5187,26 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                   </React.Fragment>
                                 ))
                               ) : (
-                                <span className="text-[11px] font-semibold text-amber-200/90 truncate">
-                                  {sc?.ballRunning
-                                    ? 'Ball Running · Waiting for decision...'
-                                    : cleanStatusText ||
-                                      (activeScoreObj.main
-                                        ? `${activeTeamLabel} ${activeScoreObj.main}${activeScoreOvDisplay ? ` ${activeScoreOvDisplay}` : ''}${sc?.crr ? ` · CRR ${sc.crr}` : ''}`
-                                        : 'Live match in progress...')}
-                                </span>
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <span className="text-[11.5px] font-bold text-slate-100 whitespace-nowrap tabular-nums">
+                                    Over {activeScoreObj.ov || '0.0'}
+                                  </span>
+                                  <div className="flex items-center gap-1">
+                                    {(sc?.lastBalls && sc.lastBalls.length > 0 ? sc.lastBalls.slice(-6) : ['0', '0', '•', '•', '•', '•']).map((b, bIdx) => (
+                                      <span
+                                        key={`initball-${bIdx}`}
+                                        className={`min-w-[22px] h-5 px-1 rounded-full border text-[10px] font-extrabold flex items-center justify-center shrink-0 tabular-nums ${ballChipCls(b)}`}
+                                      >
+                                        {b}
+                                      </span>
+                                    ))}
+                                    {sc?.ballRunning && (
+                                      <span className="w-5 h-5 rounded-full bg-amber-400 border border-amber-200 text-slate-950 text-[8px] font-extrabold flex items-center justify-center shrink-0 animate-pulse">
+                                        •
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
                               )}
                             </div>
                             <button
@@ -7064,78 +7088,123 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                         .replace(/\bmac\s*88\b/g, '')
                         .replace(/\blive\b/g, '')
                         .replace(/[^a-z0-9]/g, '');
-                    const homeDiamondKeys = new Set(
-                      diamondCasinoGames.map((tbl) => homeCanon(tbl.name || '')).filter(Boolean)
-                    );
-                    const homeUniqueBetnex = homeCasinoShowcase.filter((g) => {
-                      const ck = homeCanon(g.name || '');
-                      return !ck || !homeDiamondKeys.has(ck);
-                    });
-                    return (
-                      <>
-                        {(diamondCasinoGames.length > 0 || (betnexConfigured && homeUniqueBetnex.length > 0)) && (
-                          <section className="space-y-1">
-                            <div className="grid grid-cols-4 gap-0.5 sm:gap-1">
-                              {diamondCasinoGames.slice(0, 8).map((tbl) => (
-                                <button
-                                  key={`home-dm-${tbl.gType}-${tbl.gmid}`}
-                                  type="button"
-                                  onClick={() => setActiveDiamondTable(tbl)}
-                                  className="group relative aspect-square overflow-hidden bg-[#1e1a0d]"
-                                  title={tbl.name}
-                                >
-                                  {tbl.thumbnail ? (
-                                    <img
-                                      src={tbl.thumbnail}
-                                      alt={tbl.name}
-                                      loading="lazy"
-                                      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                                    />
-                                  ) : (
-                                    <div className="w-full h-full flex flex-col items-center justify-center p-1 text-center text-[#f5cc2e]/80">
-                                      <Dice5 className="w-5 h-5" />
-                                      <span className="text-[9px] font-bold text-white line-clamp-2 mt-0.5">{tbl.name}</span>
-                                    </div>
-                                  )}
-                                  <span className="absolute top-1 right-1 px-1 py-[1px] rounded bg-rose-600 text-white text-[8px] font-extrabold uppercase">
-                                    LIVE
-                                  </span>
-                                </button>
-                              ))}
-                              {betnexConfigured &&
-                                homeUniqueBetnex.slice(0, 12).map((game) => (
-                                  <button
-                                    key={`home-tile-${game.provider}-${game.id}`}
-                                    type="button"
-                                    disabled={betnexLaunching}
-                                    onClick={() => void handleLaunchBetnexGame(game)}
-                                    className="group relative aspect-square overflow-hidden bg-[#1e1a0d]"
-                                    title={game.name}
-                                  >
-                                    {game.img ? (
-                                      <img
-                                        src={game.img}
-                                        alt={game.name}
-                                        loading="lazy"
-                                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                                      />
-                                    ) : (
-                                      <div className="w-full h-full flex flex-col items-center justify-center p-1 text-center text-[#f5cc2e]/80">
-                                        <Dice5 className="w-5 h-5" />
-                                        <span className="text-[9px] font-bold text-white line-clamp-2 mt-0.5">{game.name}</span>
-                                      </div>
-                                    )}
-                                  </button>
-                                ))}
-                            </div>
-                          </section>
-                        )}
 
-                        {betnexConfigured && homeUniqueBetnex.length > 12 && (
+                    // Strictly deduplicate games on main page so every game appears only once
+                    const seenNames = new Set<string>();
+                    type HomeGameItem = {
+                      key: string;
+                      name: string;
+                      thumbnail?: string;
+                      gType?: string;
+                      isDiamond: boolean;
+                      raw: any;
+                    };
+                    const dedupedGames: HomeGameItem[] = [];
+
+                    // 1. Add Diamond tables first (Aviator is #1, 1 Day Dragon Tiger, Dragon Tiger, Slots...)
+                    for (const tbl of diamondCasinoGames) {
+                      const ck = homeCanon(tbl.name || '');
+                      if (!ck || seenNames.has(ck)) continue;
+                      seenNames.add(ck);
+                      dedupedGames.push({
+                        key: `dm-${tbl.gType}-${tbl.gmid}`,
+                        name: tbl.name,
+                        thumbnail: tbl.thumbnail,
+                        gType: tbl.gType,
+                        isDiamond: true,
+                        raw: tbl,
+                      });
+                    }
+
+                    // 2. Add remaining Betnex games that aren't already included
+                    if (betnexConfigured) {
+                      for (const g of homeCasinoShowcase) {
+                        const ck = homeCanon(g.name || '');
+                        if (!ck || seenNames.has(ck)) continue;
+                        seenNames.add(ck);
+                        dedupedGames.push({
+                          key: `bx-${g.provider}-${g.id}`,
+                          name: g.name,
+                          thumbnail: g.img,
+                          isDiamond: false,
+                          raw: g,
+                        });
+                      }
+                    }
+
+                    // Unified click handler: if game has corresponding Diamond table, launch it directly so it never errors
+                    const handleHomeGameClick = (item: HomeGameItem) => {
+                      if (item.isDiamond) {
+                        setActiveDiamondTable(item.raw);
+                        return;
+                      }
+                      const ck = homeCanon(item.name);
+                      const diamondMatch = diamondCasinoGames.find(
+                        (d) =>
+                          (item.gType && d.gType === item.gType) ||
+                          homeCanon(d.name) === ck ||
+                          (ck.includes('aviator') && (d.gType?.includes('aviator') || d.name.toLowerCase().includes('aviator'))) ||
+                          (ck.includes('dragontiger') && (d.gType?.includes('dragon') || d.name.toLowerCase().includes('dragon'))) ||
+                          (ck.includes('sweetbonanza') && (d.gType?.includes('bonanza') || d.name.toLowerCase().includes('bonanza'))) ||
+                          (ck.includes('olympus') && (d.gType?.includes('olympus') || d.name.toLowerCase().includes('olympus')))
+                      );
+                      if (diamondMatch) {
+                        setActiveDiamondTable(diamondMatch);
+                        return;
+                      }
+                      void handleLaunchBetnexGame(item.raw);
+                    };
+
+                    const aviatorTable = diamondCasinoGames.find(
+                      (g) => g.gType?.includes('aviator') || g.name.toLowerCase().includes('aviator')
+                    );
+
+                    return (
+                      <div className="space-y-2">
+                        {/* 1. FEATURED AVIATOR TOP HERO CARD */}
+                        <div
+                          onClick={() => {
+                            if (aviatorTable) setActiveDiamondTable(aviatorTable);
+                          }}
+                          className="cursor-pointer relative overflow-hidden rounded-xl bg-gradient-to-r from-[#991b1b] via-[#dc2626] to-[#7f1d1d] p-3 text-white border border-rose-400/50 shadow-md flex items-center justify-between gap-3 group hover:scale-[1.01] transition-transform"
+                        >
+                          <div className="flex items-center gap-3 min-w-0">
+                            <div className="w-11 h-11 rounded-xl bg-black/40 border border-white/20 flex items-center justify-center text-xl shadow-inner shrink-0">
+                              ✈️
+                            </div>
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5">
+                                <span className="px-1.5 py-0.5 rounded bg-black/50 text-rose-200 text-[9.5px] font-extrabold uppercase tracking-wide">
+                                  CRASH GAME
+                                </span>
+                                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                                <span className="text-emerald-300 text-[10px] font-extrabold uppercase">HOT</span>
+                              </div>
+                              <div className="font-display font-black text-base sm:text-lg text-white tracking-wide truncate mt-0.5">
+                                AVIATOR
+                              </div>
+                              <div className="text-[10.5px] text-rose-100 font-medium truncate">
+                                Multipliers up to 100x+ · Instant Cash Out
+                              </div>
+                            </div>
+                          </div>
+                          <div className="flex flex-col items-end gap-1 shrink-0">
+                            <button
+                              type="button"
+                              className="px-3 py-1.5 rounded-lg bg-[#f5cc2e] text-[#14120a] font-black text-xs uppercase tracking-wider shadow-md group-hover:bg-amber-300 transition-colors"
+                            >
+                              PLAY NOW
+                            </button>
+                            <span className="text-[9.5px] text-rose-200 font-bold tabular-nums">Min ₹10</span>
+                          </div>
+                        </div>
+
+                        {/* 2. POPULAR LIVE CASINO & SLOTS (SINGLE DEDUPLICATED GRID) */}
+                        {dedupedGames.length > 0 && (
                           <section className="space-y-1">
                             <div className="bg-[#00685b] text-white px-2.5 py-1.5 flex items-center justify-between">
                               <span className="text-sm font-extrabold uppercase tracking-wide">
-                                MAC88 &amp; LIVE CASINO
+                                LIVE CASINO &amp; SLOTS
                               </span>
                               <button
                                 type="button"
@@ -7147,97 +7216,49 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                 }}
                                 className="text-[11px] font-bold text-[#f5cc2e] hover:underline"
                               >
-                                View All →
+                                View All ({dedupedGames.length}) →
                               </button>
                             </div>
                             <div className="grid grid-cols-4 gap-0.5 sm:gap-1">
-                              {homeUniqueBetnex.slice(12, 48).map((game) => (
+                              {dedupedGames.slice(0, 32).map((item) => (
                                 <button
-                                  key={`home-new-${game.provider}-${game.id}`}
+                                  key={item.key}
                                   type="button"
-                                  disabled={betnexLaunching}
-                                  onClick={() => void handleLaunchBetnexGame(game)}
+                                  onClick={() => handleHomeGameClick(item)}
                                   className="group flex flex-col overflow-hidden bg-[#1e1a0d]"
-                                  title={game.name}
+                                  title={item.name}
                                 >
-                                  <div className="relative aspect-square w-full overflow-hidden">
-                                    {game.img ? (
+                                  <div className="relative aspect-square w-full overflow-hidden bg-[#18150c]">
+                                    {item.thumbnail ? (
                                       <img
-                                        src={game.img}
-                                        alt={game.name}
+                                        src={item.thumbnail}
+                                        alt={item.name}
                                         loading="lazy"
                                         className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                                       />
                                     ) : (
-                                      <div className="w-full h-full flex items-center justify-center text-[#f5cc2e]/60">
+                                      <div className="w-full h-full flex flex-col items-center justify-center p-1 text-center text-[#f5cc2e]/80">
                                         <Dice5 className="w-6 h-6" />
+                                        <span className="text-[9px] font-bold text-white line-clamp-2 mt-0.5">
+                                          {item.name}
+                                        </span>
                                       </div>
                                     )}
+                                    <span className="absolute top-1 right-1 px-1 py-[1px] rounded bg-rose-600 text-white text-[8px] font-extrabold uppercase shadow-sm">
+                                      LIVE
+                                    </span>
                                   </div>
                                   <div className="bg-[#4b451f] text-white text-[9.5px] font-bold uppercase text-center px-1 py-1 truncate w-full">
-                                    {game.name}
+                                    {item.name}
                                   </div>
                                 </button>
                               ))}
                             </div>
                           </section>
                         )}
-                      </>
+                      </div>
                     );
                   })()}
-
-                  {diamondCasinoGames.length > 8 && (
-                    <section className="space-y-1">
-                      <div className="bg-[#00685b] text-white px-2.5 py-1.5 flex items-center justify-between">
-                        <span className="text-sm font-extrabold uppercase tracking-wide">
-                          LIVE TABLES
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setBetnexSelectedProvider('DIAMOND_LIVE');
-                            setBetnexSelectedCategory('ALL');
-                            setActiveBottomTab('casino');
-                          }}
-                          className="text-[11px] font-bold text-[#f5cc2e] hover:underline"
-                        >
-                          View All →
-                        </button>
-                      </div>
-                      <div className="grid grid-cols-4 gap-0.5 sm:gap-1">
-                        {diamondCasinoGames.slice(8).map((tbl) => (
-                          <button
-                            key={`home-dmmore-${tbl.gType}-${tbl.gmid}`}
-                            type="button"
-                            onClick={() => setActiveDiamondTable(tbl)}
-                            className="group flex flex-col overflow-hidden bg-[#1e1a0d]"
-                            title={tbl.name}
-                          >
-                            <div className="relative aspect-square w-full overflow-hidden">
-                              {tbl.thumbnail ? (
-                                <img
-                                  src={tbl.thumbnail}
-                                  alt={tbl.name}
-                                  loading="lazy"
-                                  className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                                />
-                              ) : (
-                                <div className="w-full h-full flex items-center justify-center text-[#f5cc2e]/60">
-                                  <Dice5 className="w-6 h-6" />
-                                </div>
-                              )}
-                              <span className="absolute top-1 right-1 px-1 py-[1px] rounded bg-rose-600 text-white text-[8px] font-extrabold uppercase">
-                                LIVE
-                              </span>
-                            </div>
-                            <div className="bg-[#4b451f] text-white text-[9.5px] font-bold uppercase text-center px-1 py-1 truncate w-full">
-                              {tbl.name}
-                            </div>
-                          </button>
-                        ))}
-                      </div>
-                    </section>
-                  )}
 
                   {/* Support WhatsApp Banner + 100% Safe SSL Footer (Matching image_6489ec29.png) */}
                   <section className="space-y-4 pt-2">
