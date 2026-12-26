@@ -12014,6 +12014,17 @@ async function startServer(): Promise<void> {
     const crr = pickStr('spnrunrate1', 'spnrunrate2', 'crr', 'runRate', 'run_rate', 'rr', 'current_rr');
     const rrr = pickStr('spnreqrate1', 'spnreqrate2', 'rrr', 'reqRate', 'req_rate', 'required_rr');
     const target = pickStr('spntarget', 'target', 'targetScore', 'target_score');
+    const ballStatusRaw = pickStr(
+      'spnballrunningstatus',
+      'ballRunningStatus',
+      'ball_running_status',
+      'ball_status',
+      'ballStatus',
+      'last_ball',
+      'lastBall',
+      'ball_event',
+      'current_ball'
+    );
     let statusText = pickStr(
       'spnmessage',
       'spnballrunningstatus',
@@ -12030,6 +12041,55 @@ async function startServer(): Promise<void> {
     }
     const toss = pickStr('toss', 'spntoss', 'toss_info', 'toss_result');
     const venue = pickStr('venue', 'stadium', 'ground');
+    const matchFormat = pickStr('matchFormat', 'match_format', 'format', 'matchType', 'match_type', 'gtype');
+    const totalOvers = pickStr('totalOvers', 'total_overs', 'maxOvers', 'max_overs', 'oversLimit', 'overs_limit');
+
+    let extras = pickStr('extras', 'extra', 'ex', 'extra_runs', 'extraRuns');
+    if (!extras) {
+      for (const r of roots) {
+        if (r?.extras && typeof r.extras === 'object') {
+          const ex = r.extras;
+          const total = ex.total ?? ex.t ?? '';
+          const parts = [
+            ex.b || ex.byes ? `b${ex.b ?? ex.byes}` : '',
+            ex.lb || ex.legByes || ex.leg_byes ? `lb${ex.lb ?? ex.legByes ?? ex.leg_byes}` : '',
+            ex.w || ex.wd || ex.wides ? `w${ex.w ?? ex.wd ?? ex.wides}` : '',
+            ex.nb || ex.noBalls || ex.no_balls ? `nb${ex.nb ?? ex.noBalls ?? ex.no_balls}` : '',
+            ex.p || ex.penalty ? `p${ex.p ?? ex.penalty}` : '',
+          ].filter(Boolean);
+          if (total !== '' || parts.length > 0) {
+            extras = `${total !== '' ? total : ''}${parts.length > 0 ? ` (${parts.join(' ')})` : ''}`.trim();
+            break;
+          }
+        }
+      }
+    }
+
+    const normalizeBallToken = (raw: any): string => {
+      if (raw === null || raw === undefined) return '';
+      if (typeof raw === 'object') {
+        if (raw.isWicket || raw.is_wicket || raw.wicket === true) return 'W';
+        if (raw.isNoBall || raw.is_no_ball || raw.noBall === true) {
+          const r = raw.run ?? raw.runs ?? '';
+          return r && String(r) !== '0' ? `NB+${r}` : 'NB';
+        }
+        if (raw.isWide || raw.is_wide || raw.wide === true) {
+          const r = raw.run ?? raw.runs ?? '';
+          return r && String(r) !== '0' && String(r) !== '1' ? `WD+${r}` : 'WD';
+        }
+        return normalizeBallToken(raw.val ?? raw.run ?? raw.text ?? raw.ball ?? raw.label ?? '');
+      }
+      const s = String(raw).trim();
+      if (!s) return '';
+      const up = s.toUpperCase();
+      if (up === 'WICKET' || up === 'OUT' || up === 'WKT') return 'W';
+      if (up === 'NO BALL' || up === 'NOBALL') return 'NB';
+      if (up === 'WIDE' || up === 'WD') return 'WD';
+      if (up === 'FOUR') return '4';
+      if (up === 'SIX') return '6';
+      if (up === 'DOT' || up === '•' || up === '.') return '0';
+      return s.slice(0, 5);
+    };
 
     const rawBalls =
       roots
@@ -12043,24 +12103,19 @@ async function startServer(): Promise<void> {
             r?.this_over ??
             r?.current_over ??
             r?.last6 ??
+            r?.all_balls ??
             r?.ball_by_ball ??
             r?.ballbyball
         )
         .find((b) => Array.isArray(b) || (typeof b === 'string' && b.trim().length > 0)) || null;
     const lastBalls: string[] = Array.isArray(rawBalls)
-      ? rawBalls
-          .map((x: any) =>
-            typeof x === 'object' && x !== null ? String(x?.val ?? x?.run ?? x?.text ?? x?.ball ?? '') : String(x ?? '')
-          )
-          .map((s) => s.trim())
-          .filter(Boolean)
-          .slice(-12)
+      ? rawBalls.map(normalizeBallToken).filter(Boolean).slice(-18)
       : typeof rawBalls === 'string'
       ? rawBalls
           .split(/[\s,|]+/)
-          .map((s) => s.trim())
+          .map(normalizeBallToken)
           .filter(Boolean)
-          .slice(-12)
+          .slice(-18)
       : [];
 
     const findArr = (...keys: string[]): any[] => {
@@ -12120,8 +12175,25 @@ async function startServer(): Promise<void> {
     const partnership = pickStr('partnership', 'current_partnership', 'spnpartnership', 'pship');
     const lastWicket = pickStr('lastWicket', 'last_wicket', 'lastWkt', 'last_wkt', 'fow', 'fall_of_wicket');
 
+    const computeOverRuns = (balls: string[]): number => {
+      let total = 0;
+      for (const tk of balls) {
+        const up = tk.toUpperCase();
+        if (/^[0-6]$/.test(up)) total += Number(up);
+        else if (up.startsWith('NB+') || up.startsWith('WD+')) {
+          const extraNum = Number(up.split('+')[1] || 0);
+          total += 1 + (Number.isFinite(extraNum) ? extraNum : 0);
+        } else if (up === 'NB' || up === 'WD') total += 1;
+        else {
+          const m = up.match(/(\d+)/);
+          if (m) total += Number(m[1]);
+        }
+      }
+      return total;
+    };
+
     // Parse over-by-over ball groups if provider sends them, otherwise group flat lastBalls into 6-ball overs
-    const overGroups: Array<{ over: string; balls: string[] }> = [];
+    const overGroups: Array<{ over: string; runs?: number; balls: string[] }> = [];
     for (const r of roots) {
       const rawOversArr = r?.overHistory || r?.over_history || r?.oversList || r?.overs_list || r?.recentOvers || r?.recent_overs;
       if (Array.isArray(rawOversArr) && rawOversArr.length > 0) {
@@ -12129,13 +12201,19 @@ async function startServer(): Promise<void> {
           if (ov && typeof ov === 'object') {
             const ovLabel = String(ov.over ?? ov.ov ?? ov.num ?? ov.title ?? '').trim();
             const ballsList = Array.isArray(ov.balls)
-              ? ov.balls.map((x: any) => String(typeof x === 'object' ? x?.val ?? x?.run ?? '' : x ?? '').trim()).filter(Boolean)
+              ? ov.balls.map(normalizeBallToken).filter(Boolean)
               : typeof ov.balls === 'string'
-              ? ov.balls.split(/[\s,|]+/).filter(Boolean)
+              ? ov.balls.split(/[\s,|]+/).map(normalizeBallToken).filter(Boolean)
               : [];
             if (ballsList.length > 0) {
+              const runsVal = ov.runs ?? ov.total ?? ov.overRuns;
               overGroups.push({
-                over: ovLabel ? (ovLabel.toLowerCase().startsWith('over') ? ovLabel : `Over ${ovLabel}`) : `Over ${overGroups.length + 1}`,
+                over: ovLabel
+                  ? /^ov/i.test(ovLabel)
+                    ? ovLabel.replace(/^over\s*/i, 'Ov ')
+                    : `Ov ${ovLabel}`
+                  : `Ov ${overGroups.length + 1}`,
+                runs: runsVal !== undefined && Number.isFinite(Number(runsVal)) ? Number(runsVal) : computeOverRuns(ballsList),
                 balls: ballsList,
               });
             }
@@ -12145,16 +12223,51 @@ async function startServer(): Promise<void> {
       }
     }
     if (overGroups.length === 0 && lastBalls.length > 0) {
-      const ovNumMatch = (score1 || score2 || '').match(/\((\d+)/);
-      const currentOvNum = ovNumMatch ? Math.max(1, Number(ovNumMatch[1])) : 1;
-      for (let i = 0; i < lastBalls.length; i += 6) {
-        const chunk = lastBalls.slice(Math.max(0, lastBalls.length - i - 6), lastBalls.length - i);
-        if (chunk.length > 0) {
-          const labelNum = Math.max(1, currentOvNum - Math.floor(i / 6));
-          overGroups.push({ over: `Over ${labelNum}`, balls: chunk });
-        }
-        if (overGroups.length >= 2) break;
+      const ovNumMatch = (score1 || score2 || '').match(/\((\d+)(?:\.(\d+))?/);
+      const completedOv = ovNumMatch ? Math.max(0, Number(ovNumMatch[1])) : 0;
+      const ballsInCur = ovNumMatch && ovNumMatch[2] ? Math.min(6, Math.max(0, Number(ovNumMatch[2]))) : 0;
+      const currentOvNum = ballsInCur > 0 ? completedOv + 1 : Math.max(1, completedOv);
+
+      let cursor = lastBalls.length;
+      if (ballsInCur > 0 && lastBalls.length >= ballsInCur) {
+        const curChunk = lastBalls.slice(cursor - ballsInCur, cursor);
+        overGroups.push({ over: `Ov ${currentOvNum}`, runs: computeOverRuns(curChunk), balls: curChunk });
+        cursor -= ballsInCur;
       }
+      let backIdx = ballsInCur > 0 ? 1 : 0;
+      while (cursor > 0 && overGroups.length < 3) {
+        const start = Math.max(0, cursor - 6);
+        const chunk = lastBalls.slice(start, cursor);
+        if (chunk.length > 0) {
+          const labelNum = Math.max(1, currentOvNum - backIdx);
+          overGroups.push({ over: `Ov ${labelNum}`, runs: computeOverRuns(chunk), balls: chunk });
+        }
+        cursor = start;
+        backIdx += 1;
+      }
+    }
+
+    // Detect live ball-running vs explicit ball decision (0,1,2,3,4,5,6,W,NB,WD,LB,B)
+    const combinedBallTxt = (ballStatusRaw || statusText || '').toUpperCase();
+    const ballRunning =
+      /\b(BALL\s*RUN(?:NING)?|RUNNING|IN\s*PLAY|BOWLER\s*STOP|BALL\s*START|FREE\s*HIT)\b/i.test(combinedBallTxt) ||
+      roots.some((r) => r?.isBallRunning === true || r?.ball_running === true || r?.ballRunning === true);
+    let ballDecision = '';
+    if (!ballRunning && ballStatusRaw) {
+      const up = ballStatusRaw.trim().toUpperCase();
+      if (/^([0-6])$/.test(up)) ballDecision = up;
+      else if (/(WICKET|\bW\b|\bOUT\b|CAUGHT|BOWLED|LBW|RUN\s*OUT|STUMPED)/.test(up)) ballDecision = 'W';
+      else if (/(NO\s*BALL|\bNB\b)/.test(up)) ballDecision = 'NB';
+      else if (/(WIDE|\bWD\b)/.test(up)) ballDecision = 'WD';
+      else if (/(SIX|\b6\b)/.test(up)) ballDecision = '6';
+      else if (/(FOUR|\b4\b)/.test(up)) ballDecision = '4';
+      else if (/(LEG\s*BYE|\bLB\b)/.test(up)) ballDecision = 'LB';
+      else if (/(\bBYE\b|\bB\b)/.test(up)) ballDecision = 'B';
+      else if (/^([1-5])\s*RUN/.test(up)) ballDecision = up.match(/^([1-5])/)?.[1] || '';
+      else if (/DOT/.test(up)) ballDecision = '0';
+    }
+    if (!ballDecision && lastBalls.length > 0) {
+      ballDecision = lastBalls[lastBalls.length - 1];
     }
 
     // Fallback: detect score-like strings like "145/3 (16.2)" in any root field if still empty
@@ -12192,8 +12305,14 @@ async function startServer(): Promise<void> {
       rrr: rrr || undefined,
       target: target || undefined,
       statusText: statusText || undefined,
+      ballStatus: ballStatusRaw || undefined,
+      ballRunning,
+      ballDecision: ballDecision || undefined,
       toss: toss || undefined,
       venue: venue || undefined,
+      matchFormat: matchFormat || undefined,
+      totalOvers: totalOvers || undefined,
+      extras: extras || undefined,
       partnership: partnership || undefined,
       lastWicket: lastWicket || undefined,
       overGroups,
@@ -12281,30 +12400,32 @@ async function startServer(): Promise<void> {
 
   const extractDiamondTvCandidates = (
     payload: unknown,
-    baseUrl: string
+    baseUrl: string,
+    isDedicatedTvEndpoint = true
   ): { urls: string[]; iframeHtml: string } => {
     const out: string[] = [];
     let iframeHtml = '';
     const seen = new Set<string>();
     const pushUrl = (raw: unknown) => {
       if (typeof raw !== 'string') return;
-      let v = raw.trim();
+      let v = raw.trim().replace(/\\\//g, '/').replace(/&amp;/g, '&');
       if (!v) return;
       if (/^<iframe/i.test(v)) {
         if (!iframeHtml) iframeHtml = v;
         const m = v.match(/src=["']([^"']+)["']/i);
-        if (m?.[1]) v = m[1].trim();
+        if (m?.[1]) v = m[1].trim().replace(/&amp;/g, '&');
         else return;
       }
       if (v.startsWith('//')) v = `https:${v}`;
       else if (v.startsWith('/')) v = `${baseUrl.replace(/\/+$/, '')}${v}`;
       if (!/^https?:\/\//i.test(v)) return;
+      // Avoid image/icon URLs from accidentally being picked as video players
+      if (/\.(png|jpg|jpeg|gif|svg|webp|ico|css)(\?|$)/i.test(v)) return;
       if (!seen.has(v)) {
         seen.add(v);
         out.push(v);
       }
     };
-    // Strictly extract TV/iframe/stream fields so non-TV URLs (icons/logos/links) never hijack the player
     const keys = [
       'iframe_url',
       'iframeUrl',
@@ -12325,26 +12446,46 @@ async function startServer(): Promise<void> {
       'tv_link',
       'live_url',
       'channel_url',
+      'video_url',
+      'videoUrl',
+      'tv',
+      'stream',
+      'video',
+      'embed',
+      ...(isDedicatedTvEndpoint ? ['url', 'src', 'link', 'href', 'liveUrl', 'player'] : []),
     ];
     const visit = (node: unknown, depth: number) => {
-      if (!node || depth > 3) return;
+      if (!node || depth > 4) return;
       if (typeof node === 'string') {
-        if (/\.(m3u8|mp4)(\?|$)/i.test(node) || /mediaplayer\/virtual/i.test(node)) pushUrl(node);
+        const cleaned = node.replace(/\\\//g, '/');
+        if (
+          isDedicatedTvEndpoint ||
+          /\.(m3u8|mp4)(\?|$)/i.test(cleaned) ||
+          /mediaplayer\/virtual|mediaplayer\/live|iframe/i.test(cleaned)
+        ) {
+          pushUrl(cleaned);
+        }
         return;
       }
       if (Array.isArray(node)) {
-        for (const item of node.slice(0, 4)) visit(item, depth + 1);
+        for (const item of node.slice(0, 6)) visit(item, depth + 1);
         return;
       }
       if (typeof node !== 'object') return;
       const obj = node as Record<string, unknown>;
       for (const k of keys) {
-        if (k in obj) pushUrl(obj[k]);
+        if (k in obj) {
+          const val = obj[k];
+          if (typeof val === 'string') pushUrl(val);
+        }
       }
       if (typeof obj.iframe_html === 'string' && !iframeHtml) iframeHtml = obj.iframe_html;
       if (typeof obj.iframeHtml === 'string' && !iframeHtml) iframeHtml = obj.iframeHtml;
-      for (const nk of ['data', 'result', 'tv', 'stream', 'payload']) {
-        if (obj[nk] && typeof obj[nk] === 'object') visit(obj[nk], depth + 1);
+      if (typeof obj.html === 'string' && /<iframe/i.test(obj.html) && !iframeHtml) iframeHtml = obj.html;
+      for (const nk of ['data', 'result', 'tv', 'stream', 'payload', 'response', 'channel']) {
+        const val = obj[nk];
+        if (val && typeof val === 'object') visit(val, depth + 1);
+        else if (isDedicatedTvEndpoint && typeof val === 'string') pushUrl(val);
       }
     };
     visit(payload, 0);
@@ -12440,25 +12581,34 @@ async function startServer(): Promise<void> {
       return;
     }
     const proxyUrl = `/api/diamond/sports/tv-player/${encodeURIComponent(gmid)}`;
-    // Strictly match documented Diamond TV endpoints in priority order
-    const tvQueries: Array<{ ep: string; q: Record<string, string | undefined> }> = [
+    const etId = resolveEtIdForGmid(gmid, req.query.etId);
+    const redact = (txt: string) => (cfg.apiKey ? txt.split(cfg.apiKey).join('[REDACTED]') : txt);
+    // Probe documented Virtual + Live TV endpoints in priority order
+    const tvQueries: Array<{ ep: string; q: Record<string, string | undefined>; strict?: boolean }> = [
       { ep: '/api/v/tv', q: { gmid } },
-      { ep: '/vazirexch/tv', q: { gmid } },
+      ...(etId ? [{ ep: '/api/v/tv', q: { gmid, etId } }, { ep: '/api/v/tv', q: { gmid, sid: etId } }] : []),
+      { ep: '/vazirexch/tv', q: etId ? { gmid, etId } : { gmid } },
+      { ep: '/api/v/livetv', q: etId ? { gmid, etId } : { gmid } },
+      { ep: '/vazirexch/gamedata', q: { gmid }, strict: true },
     ];
     let lastError = '';
+    const statuses: string[] = [];
     for (const item of tvQueries) {
       const result = await diamondFetchJson(item.ep, item.q);
+      statuses.push(`${item.ep}:${result.status}`);
       if (!result.ok) {
         lastError = result.error || lastError;
         continue;
       }
-      const { urls, iframeHtml } = extractDiamondTvCandidates(result.data, cfg.baseUrl);
+      const { urls, iframeHtml } = extractDiamondTvCandidates(result.data, cfg.baseUrl, !item.strict);
       if (urls.length > 0 || iframeHtml) {
         const diamondHost = new URL(cfg.baseUrl).hostname.toLowerCase();
+        // Only direct-embed clean HTTPS external URLs (prevents browser Mixed-Content blocks on https://winzilla247.com)
         const directExternal = urls.find((u) => {
           try {
             const parsed = new URL(u);
             return (
+              parsed.protocol === 'https:' &&
               parsed.hostname.toLowerCase() !== diamondHost &&
               (!cfg.apiKey || !u.includes(cfg.apiKey)) &&
               !/\.m3u8(\?|$)/i.test(parsed.pathname + parsed.search)
@@ -12468,16 +12618,17 @@ async function startServer(): Promise<void> {
           }
         });
         const cleanFirst = urls[0] ? stripDiamondKeyFromUrl(urls[0], cfg.apiKey) || null : null;
-        // For clean external embed URLs (no API key & not on Diamond host), embed directly in a single iframe
-        // so players that block double-nested iframes or no-referrer headers work seamlessly.
         const bestPlayerUrl = directExternal || proxyUrl;
         const tvPayload = {
           gmid,
           available: true,
           playerUrl: bestPlayerUrl,
+          proxyUrl,
           iframeUrl: bestPlayerUrl,
+          altPlayerUrl: directExternal ? proxyUrl : cleanFirst && /^https:\/\//i.test(cleanFirst) ? cleanFirst : null,
           tvUrl: cleanFirst || bestPlayerUrl,
           directEmbed: Boolean(directExternal),
+          mode: directExternal ? 'direct' : 'proxy',
         };
         diamondTvCache.set(gmid, { data: tvPayload, fetchedAt: Date.now() });
         res.json(tvPayload);
@@ -12485,42 +12636,58 @@ async function startServer(): Promise<void> {
       }
     }
 
-    // Fallback check: try Diamond direct virtual mediaplayer endpoint server-side
-    try {
-      const mpUrl = new URL(`${cfg.baseUrl}/mediaplayer/virtual/${encodeURIComponent(gmid)}`);
-      mpUrl.searchParams.set('key', cfg.apiKey);
-      const mpRes = await fetch(mpUrl.toString(), {
-        headers: {
-          'x-client-license-key': cfg.apiKey,
-          'User-Agent':
-            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
-          Referer: `${cfg.baseUrl}/`,
-          Accept: 'text/html,application/xhtml+xml,*/*;q=0.8',
-        },
-        signal: AbortSignal.timeout(7000),
-      });
-      if (mpRes.ok) {
-        const bodyTxt = await mpRes.text();
-        if (bodyTxt && bodyTxt.trim().length > 20 && !/"success"\s*:\s*false/i.test(bodyTxt)) {
-          const tvPayload = {
-            gmid,
-            available: true,
-            playerUrl: proxyUrl,
-            iframeUrl: proxyUrl,
-            tvUrl: proxyUrl,
-          };
-          diamondTvCache.set(gmid, { data: tvPayload, fetchedAt: Date.now() });
-          res.json(tvPayload);
-          return;
+    // Fallback check: probe direct Diamond mediaplayer HTML endpoints (virtual & live)
+    const mpPaths = [
+      `/mediaplayer/virtual/${encodeURIComponent(gmid)}`,
+      `/mediaplayer/live/${encodeURIComponent(gmid)}`,
+      `/mediaplayer/${encodeURIComponent(gmid)}`,
+    ];
+    for (const mpPath of mpPaths) {
+      try {
+        const mpUrl = new URL(`${cfg.baseUrl}${mpPath}`);
+        mpUrl.searchParams.set('key', cfg.apiKey);
+        const mpRes = await fetch(mpUrl.toString(), {
+          headers: {
+            'x-client-license-key': cfg.apiKey,
+            'User-Agent':
+              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+            Referer: `${cfg.baseUrl}/`,
+            Accept: 'text/html,application/xhtml+xml,*/*;q=0.8',
+          },
+          signal: AbortSignal.timeout(6000),
+        });
+        statuses.push(`${mpPath}:${mpRes.status}`);
+        if (mpRes.ok) {
+          const bodyTxt = await mpRes.text();
+          if (
+            bodyTxt &&
+            bodyTxt.trim().length > 25 &&
+            !/"success"\s*:\s*false/i.test(bodyTxt) &&
+            !/not\s+found|stream\s+offline|no\s+stream/i.test(bodyTxt.slice(0, 400))
+          ) {
+            const tvPayload = {
+              gmid,
+              available: true,
+              playerUrl: proxyUrl,
+              proxyUrl,
+              iframeUrl: proxyUrl,
+              tvUrl: proxyUrl,
+              mode: 'proxy',
+            };
+            diamondTvCache.set(gmid, { data: tvPayload, fetchedAt: Date.now() });
+            res.json(tvPayload);
+            return;
+          }
         }
+      } catch {
+        statuses.push(`${mpPath}:err`);
       }
-    } catch {
-      // Ignore fallback probe errors and return message below
     }
 
     diamondTvCache.set(gmid, { data: null, fetchedAt: Date.now() });
+    const safeDiag = redact(lastError || `Provider returned no active TV stream (${statuses.slice(0, 5).join(', ')}).`);
     res.status(404).json({
-      error: lastError || 'Live / Virtual TV stream is not active for this match right now. Try Retry in a few seconds.',
+      error: safeDiag,
     });
   });
 
@@ -12564,32 +12731,38 @@ async function startServer(): Promise<void> {
     try {
       const candidateUrls: string[] = [];
       let fallbackHtml = '';
-      // Exact documented Virtual TV API first: /api/v/tv?gmid=...
-      const tvProbes: Array<{ ep: string; q: Record<string, string | undefined> }> = [
+      const etId = resolveEtIdForGmid(gmid, req.query.etId);
+      const tvProbes: Array<{ ep: string; q: Record<string, string | undefined>; strict?: boolean }> = [
         { ep: '/api/v/tv', q: { gmid } },
-        { ep: '/vazirexch/tv', q: { gmid } },
+        ...(etId ? [{ ep: '/api/v/tv', q: { gmid, etId } }, { ep: '/api/v/tv', q: { gmid, sid: etId } }] : []),
+        { ep: '/vazirexch/tv', q: etId ? { gmid, etId } : { gmid } },
+        { ep: '/api/v/livetv', q: etId ? { gmid, etId } : { gmid } },
+        { ep: '/vazirexch/gamedata', q: { gmid }, strict: true },
       ];
       for (const probe of tvProbes) {
         const tvInfo = await diamondFetchJson(probe.ep, probe.q);
         if (tvInfo.ok) {
-          const parsed = extractDiamondTvCandidates(tvInfo.data, cfg.baseUrl);
+          const parsed = extractDiamondTvCandidates(tvInfo.data, cfg.baseUrl, !probe.strict);
           for (const u of parsed.urls) {
             if (!candidateUrls.includes(u)) candidateUrls.push(u);
           }
           if (!fallbackHtml && parsed.iframeHtml) fallbackHtml = parsed.iframeHtml;
         }
       }
-      // Exact documented fallback order: mode=html, then direct /mediaplayer/virtual/:gmid
+      // Direct HTML fallback endpoints (mode=html + virtual + live mediaplayer)
       candidateUrls.push(
         `${cfg.baseUrl}/api/v/tv?gmid=${encodeURIComponent(gmid)}&mode=html&key=${encodeURIComponent(cfg.apiKey)}`,
-        `${cfg.baseUrl}/mediaplayer/virtual/${encodeURIComponent(gmid)}?key=${encodeURIComponent(cfg.apiKey)}`
+        `${cfg.baseUrl}/mediaplayer/virtual/${encodeURIComponent(gmid)}?key=${encodeURIComponent(cfg.apiKey)}`,
+        `${cfg.baseUrl}/mediaplayer/live/${encodeURIComponent(gmid)}?key=${encodeURIComponent(cfg.apiKey)}`,
+        `${cfg.baseUrl}/mediaplayer/${encodeURIComponent(gmid)}?key=${encodeURIComponent(cfg.apiKey)}`
       );
 
       const diamondHost = new URL(cfg.baseUrl).hostname.toLowerCase();
 
-      const tryUnwrapHtml = async (html: string, origin: string): Promise<boolean> => {
-        // 1) Direct HLS .m3u8 URL embedded inside HTML
-        const hlsMatch = html.match(/https?:\/\/[^"'\\\s<>]+\.m3u8[^"'\\\s<>]*/i);
+      const tryUnwrapHtml = async (rawHtml: string, origin: string): Promise<boolean> => {
+        const unescaped = rawHtml.replace(/\\\//g, '/').replace(/&amp;/g, '&');
+        // 1) Direct HLS .m3u8 URL embedded inside HTML/inline JS (including JSON-escaped slashes)
+        const hlsMatch = unescaped.match(/https?:\/\/[^"'\\\s<>]+\.m3u8[^"'\\\s<>]*/i);
         if (hlsMatch?.[0]) {
           const safeHls = await assertSafePublicUrl(hlsMatch[0]).catch(() => null);
           if (safeHls) {
@@ -12604,7 +12777,7 @@ async function startServer(): Promise<void> {
           }
         }
         // 2) Inner external <iframe src="..."> inside Diamond wrapper HTML
-        const iframeMatch = html.match(/<iframe[^>]+src=["']([^"']+)["']/i);
+        const iframeMatch = unescaped.match(/<iframe[^>]+src=["']([^"']+)["']/i);
         if (iframeMatch?.[1]) {
           let innerSrc = iframeMatch[1].trim();
           if (innerSrc.startsWith('//')) innerSrc = `https:${innerSrc}`;
@@ -12646,19 +12819,23 @@ async function startServer(): Promise<void> {
           if (!target.searchParams.get('key')) {
             target.searchParams.set('key', cfg.apiKey);
           }
-          const resp = await fetch(target.toString(), {
-            redirect: 'follow',
-            headers: {
-              'x-client-license-key': cfg.apiKey,
-              'User-Agent':
-                'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
-              Referer: `${cfg.baseUrl}/`,
-              Origin: cfg.baseUrl,
-              Accept: 'text/html,application/xhtml+xml,application/json,*/*;q=0.8',
-              'Accept-Language': 'en-US,en;q=0.9',
-            },
-            signal: AbortSignal.timeout(8000),
-          });
+          let resp: globalThis.Response;
+          try {
+            resp = await fetch(target.toString(), {
+              redirect: 'follow',
+              headers: {
+                'x-client-license-key': cfg.apiKey,
+                'User-Agent':
+                  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+                Referer: `${cfg.baseUrl}/`,
+                Accept: 'text/html,application/xhtml+xml,application/json,*/*;q=0.8',
+                'Accept-Language': 'en-US,en;q=0.9',
+              },
+              signal: AbortSignal.timeout(8000),
+            });
+          } catch {
+            continue;
+          }
           if (!resp.ok) continue;
           const finalUrl = resp.url || target.toString();
           if (/\.m3u8(\?|$)/i.test(finalUrl)) {
@@ -12673,7 +12850,7 @@ async function startServer(): Promise<void> {
           if (ct.includes('json')) {
             try {
               const j = JSON.parse(body);
-              const nested = extractDiamondTvCandidates(j, cfg.baseUrl);
+              const nested = extractDiamondTvCandidates(j, cfg.baseUrl, true);
               const nestedUrl = nested.urls.find((u) => !u.includes('/api/v/tv'));
               if (nestedUrl) {
                 const safeNested = await assertSafePublicUrl(nestedUrl).catch(() => null);
