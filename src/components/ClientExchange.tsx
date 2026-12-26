@@ -4800,21 +4800,6 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                     const m = s.match(/^([^(]+?)(?:\s*\(([^)]+)\))?$/);
                     return { main: (m?.[1] || s).trim(), ov: (m?.[2] || '').trim() };
                   };
-                  const team2Active = sc?.battingSide === 2;
-                  const rawScore1 = sc?.score1 || (sc as any)?.score;
-                  const rawScore2 = sc?.score2 && sc.score2 !== sc.score1 ? sc.score2 : (team2Active ? (sc?.score2 || (sc as any)?.score) : undefined);
-                  const s1 = splitScoreParts(rawScore1);
-                  const s2 = team2Active ? splitScoreParts(rawScore2 || (sc as any)?.score) : { main: 'YTB', ov: '' };
-                  const displayScore1Ov = s1.ov
-                    ? sc?.totalOvers && !s1.ov.includes('/')
-                      ? `(${s1.ov}/${sc.totalOvers})`
-                      : `(${s1.ov})`
-                    : '';
-                  const displayScore2Ov = s2.ov
-                    ? sc?.totalOvers && !s2.ov.includes('/')
-                      ? `(${s2.ov}/${sc.totalOvers})`
-                      : `(${s2.ov})`
-                    : '';
                   const isJunkTeamStr = (t?: string) => {
                     const s = String(t || '').trim();
                     if (!s || /^\d+$/.test(s) || s.length > 48) return true;
@@ -4826,10 +4811,85 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                   const cleanTeam2 = !isJunkTeamStr(sc?.team2) ? String(sc?.team2 || '').trim() : '';
                   const team1Display = cleanTeam1 || selectedMatch.runners[0]?.name || teamACode;
                   const team2Display = cleanTeam2 || selectedMatch.runners[1]?.name || teamBCode;
-                  const isTeam2Batting =
-                    sc?.battingSide === 2 ||
-                    (sc?.battingSide === undefined &&
-                      Boolean(s2.main && !/^ytb$/i.test(s2.main) && s2.main !== '0/0' && s2.main !== '0'));
+
+                  // Determine active batting team accurately
+                  const isTeam2Batting = ((): boolean => {
+                    if (sc?.battingSide === 2) return true;
+                    if (sc?.battingSide === 1) return false;
+                    if (sc?.activeTeam) {
+                      const act = sc.activeTeam.toLowerCase();
+                      const t2 = (cleanTeam2 || selectedMatch.runners[1]?.name || '').toLowerCase();
+                      const t1 = (cleanTeam1 || selectedMatch.runners[0]?.name || '').toLowerCase();
+                      if (t2 && (act.includes(t2) || t2.includes(act))) return true;
+                      if (t1 && (act.includes(t1) || t1.includes(act))) return false;
+                    }
+                    if (sc?.score2 && !sc?.score1 && !/^ytb$/i.test(sc.score2)) return true;
+                    return false;
+                  })();
+
+                  // Active live innings score from feed
+                  const activeLiveScoreStr = String(
+                    sc?.activeScore ||
+                      (isTeam2Batting ? (sc?.score2 || sc?.score1) : (sc?.score1 || sc?.score2)) ||
+                      (sc as any)?.score ||
+                      ''
+                  ).trim();
+
+                  let s1 = { main: '', ov: '' };
+                  let s2 = { main: '', ov: '' };
+
+                  if (isTeam2Batting) {
+                    // Team 2 is actively batting
+                    s2 = splitScoreParts(activeLiveScoreStr);
+                    if (sc?.target && Number(sc.target) > 0) {
+                      const targetRuns = Number(sc.target);
+                      const s1Candidate = String(sc?.score1 || '').trim();
+                      if (s1Candidate && s1Candidate !== s2.main && !s1Candidate.startsWith(s2.main)) {
+                        s1 = splitScoreParts(s1Candidate);
+                      } else {
+                        s1 = { main: `${targetRuns - 1} runs`, ov: '' };
+                      }
+                    } else if (sc?.score1 && String(sc.score1).trim() !== s2.main && !String(sc.score1).includes(s2.main)) {
+                      s1 = splitScoreParts(sc.score1);
+                    } else {
+                      // Team 2 batting in 1st innings; Team 1 has not batted yet
+                      s1 = { main: 'YTB', ov: '' };
+                    }
+                  } else {
+                    // Team 1 is actively batting
+                    s1 = splitScoreParts(activeLiveScoreStr);
+                    if (sc?.target && Number(sc.target) > 0) {
+                      const targetRuns = Number(sc.target);
+                      const s2Candidate = String(sc?.score2 || '').trim();
+                      if (s2Candidate && s2Candidate !== s1.main && !s2Candidate.startsWith(s1.main) && !/^ytb$/i.test(s2Candidate)) {
+                        s2 = splitScoreParts(s2Candidate);
+                      } else {
+                        s2 = { main: `${targetRuns - 1} runs`, ov: '' };
+                      }
+                    } else if (sc?.score2 && String(sc.score2).trim() !== s1.main && !String(sc.score2).includes(s1.main) && !/^ytb$/i.test(sc.score2)) {
+                      s2 = splitScoreParts(sc.score2);
+                    } else {
+                      // Team 1 batting in 1st innings; Team 2 has not batted yet
+                      s2 = { main: 'YTB', ov: '' };
+                    }
+                  }
+
+                  const displayScore1Ov =
+                    !isTeam2Batting && s1.ov
+                      ? sc?.totalOvers && !s1.ov.includes('/')
+                        ? `(${s1.ov}/${sc.totalOvers})`
+                        : `(${s1.ov})`
+                      : isTeam2Batting && s1.ov && s1.main !== 'YTB'
+                      ? `(${s1.ov})`
+                      : '';
+                  const displayScore2Ov =
+                    isTeam2Batting && s2.ov
+                      ? sc?.totalOvers && !s2.ov.includes('/')
+                        ? `(${s2.ov}/${sc.totalOvers})`
+                        : `(${s2.ov})`
+                      : !isTeam2Batting && s2.ov && s2.main !== 'YTB'
+                      ? `(${s2.ov})`
+                      : '';
                   const activeTeamLabel = isTeam2Batting ? (cleanTeam2 || teamBCode) : (cleanTeam1 || teamACode);
                   const activeScoreObj = isTeam2Batting ? s2 : s1;
                   const activeScoreOvDisplay = isTeam2Batting ? displayScore2Ov : displayScore1Ov;
@@ -7097,11 +7157,29 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                       thumbnail?: string;
                       gType?: string;
                       isDiamond: boolean;
+                      category?: string;
                       raw: any;
                     };
                     const dedupedGames: HomeGameItem[] = [];
 
-                    // 1. Add Diamond tables first (Aviator is #1, 1 Day Dragon Tiger, Dragon Tiger, Slots...)
+                    // 1. Surface Aviator directly from provider list (Betnex / Spribe catalog)
+                    const aviatorFromProvider =
+                      homeCasinoShowcase.find((g) => (g.name || '').toLowerCase().includes('aviator')) ||
+                      betnexGames.find((g) => (g.name || '').toLowerCase().includes('aviator'));
+                    if (aviatorFromProvider) {
+                      const ck = homeCanon(aviatorFromProvider.name || '');
+                      seenNames.add(ck);
+                      dedupedGames.push({
+                        key: `bx-${aviatorFromProvider.provider}-${aviatorFromProvider.id}`,
+                        name: aviatorFromProvider.name,
+                        thumbnail: aviatorFromProvider.img,
+                        isDiamond: false,
+                        category: aviatorFromProvider.category || 'Crash',
+                        raw: aviatorFromProvider,
+                      });
+                    }
+
+                    // 2. Add genuine Diamond live tables from the real Diamond API
                     for (const tbl of diamondCasinoGames) {
                       const ck = homeCanon(tbl.name || '');
                       if (!ck || seenNames.has(ck)) continue;
@@ -7112,11 +7190,12 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                         thumbnail: tbl.thumbnail,
                         gType: tbl.gType,
                         isDiamond: true,
+                        category: tbl.category || 'Live Casino',
                         raw: tbl,
                       });
                     }
 
-                    // 2. Add remaining Betnex games that aren't already included
+                    // 3. Add genuine provider games from Betnex showcase (slots, live, table)
                     if (betnexConfigured) {
                       for (const g of homeCasinoShowcase) {
                         const ck = homeCanon(g.name || '');
@@ -7127,79 +7206,24 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                           name: g.name,
                           thumbnail: g.img,
                           isDiamond: false,
+                          category: g.category || g.type || 'Slots',
                           raw: g,
                         });
                       }
                     }
 
-                    // Unified click handler: if game has corresponding Diamond table, launch it directly so it never errors
+                    // Unified click handler: if Diamond live table, open Diamond stream; else launch provider game directly!
                     const handleHomeGameClick = (item: HomeGameItem) => {
                       if (item.isDiamond) {
                         setActiveDiamondTable(item.raw);
                         return;
                       }
-                      const ck = homeCanon(item.name);
-                      const diamondMatch = diamondCasinoGames.find(
-                        (d) =>
-                          (item.gType && d.gType === item.gType) ||
-                          homeCanon(d.name) === ck ||
-                          (ck.includes('aviator') && (d.gType?.includes('aviator') || d.name.toLowerCase().includes('aviator'))) ||
-                          (ck.includes('dragontiger') && (d.gType?.includes('dragon') || d.name.toLowerCase().includes('dragon'))) ||
-                          (ck.includes('sweetbonanza') && (d.gType?.includes('bonanza') || d.name.toLowerCase().includes('bonanza'))) ||
-                          (ck.includes('olympus') && (d.gType?.includes('olympus') || d.name.toLowerCase().includes('olympus')))
-                      );
-                      if (diamondMatch) {
-                        setActiveDiamondTable(diamondMatch);
-                        return;
-                      }
                       void handleLaunchBetnexGame(item.raw);
                     };
 
-                    const aviatorTable = diamondCasinoGames.find(
-                      (g) => g.gType?.includes('aviator') || g.name.toLowerCase().includes('aviator')
-                    );
-
                     return (
                       <div className="space-y-2">
-                        {/* 1. FEATURED AVIATOR TOP HERO CARD */}
-                        <div
-                          onClick={() => {
-                            if (aviatorTable) setActiveDiamondTable(aviatorTable);
-                          }}
-                          className="cursor-pointer relative overflow-hidden rounded-xl bg-gradient-to-r from-[#991b1b] via-[#dc2626] to-[#7f1d1d] p-3 text-white border border-rose-400/50 shadow-md flex items-center justify-between gap-3 group hover:scale-[1.01] transition-transform"
-                        >
-                          <div className="flex items-center gap-3 min-w-0">
-                            <div className="w-11 h-11 rounded-xl bg-black/40 border border-white/20 flex items-center justify-center text-xl shadow-inner shrink-0">
-                              ✈️
-                            </div>
-                            <div className="min-w-0">
-                              <div className="flex items-center gap-1.5">
-                                <span className="px-1.5 py-0.5 rounded bg-black/50 text-rose-200 text-[9.5px] font-extrabold uppercase tracking-wide">
-                                  CRASH GAME
-                                </span>
-                                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-                                <span className="text-emerald-300 text-[10px] font-extrabold uppercase">HOT</span>
-                              </div>
-                              <div className="font-display font-black text-base sm:text-lg text-white tracking-wide truncate mt-0.5">
-                                AVIATOR
-                              </div>
-                              <div className="text-[10.5px] text-rose-100 font-medium truncate">
-                                Multipliers up to 100x+ · Instant Cash Out
-                              </div>
-                            </div>
-                          </div>
-                          <div className="flex flex-col items-end gap-1 shrink-0">
-                            <button
-                              type="button"
-                              className="px-3 py-1.5 rounded-lg bg-[#f5cc2e] text-[#14120a] font-black text-xs uppercase tracking-wider shadow-md group-hover:bg-amber-300 transition-colors"
-                            >
-                              PLAY NOW
-                            </button>
-                            <span className="text-[9.5px] text-rose-200 font-bold tabular-nums">Min ₹10</span>
-                          </div>
-                        </div>
-
-                        {/* 2. POPULAR LIVE CASINO & SLOTS (SINGLE DEDUPLICATED GRID) */}
+                        {/* POPULAR LIVE CASINO & SLOTS (SINGLE DEDUPLICATED GRID) */}
                         {dedupedGames.length > 0 && (
                           <section className="space-y-1">
                             <div className="bg-[#00685b] text-white px-2.5 py-1.5 flex items-center justify-between">
@@ -7220,39 +7244,49 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                               </button>
                             </div>
                             <div className="grid grid-cols-4 gap-0.5 sm:gap-1">
-                              {dedupedGames.slice(0, 32).map((item) => (
-                                <button
-                                  key={item.key}
-                                  type="button"
-                                  onClick={() => handleHomeGameClick(item)}
-                                  className="group flex flex-col overflow-hidden bg-[#1e1a0d]"
-                                  title={item.name}
-                                >
-                                  <div className="relative aspect-square w-full overflow-hidden bg-[#18150c]">
-                                    {item.thumbnail ? (
-                                      <img
-                                        src={item.thumbnail}
-                                        alt={item.name}
-                                        loading="lazy"
-                                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                                      />
-                                    ) : (
-                                      <div className="w-full h-full flex flex-col items-center justify-center p-1 text-center text-[#f5cc2e]/80">
-                                        <Dice5 className="w-6 h-6" />
-                                        <span className="text-[9px] font-bold text-white line-clamp-2 mt-0.5">
-                                          {item.name}
+                              {dedupedGames.slice(0, 32).map((item) => {
+                                const isLive = item.isDiamond || (item.category && /live/i.test(item.category));
+                                const isHot = item.name.toLowerCase().includes('aviator');
+                                return (
+                                  <button
+                                    key={item.key}
+                                    type="button"
+                                    onClick={() => handleHomeGameClick(item)}
+                                    className="group flex flex-col overflow-hidden bg-[#1e1a0d]"
+                                    title={item.name}
+                                  >
+                                    <div className="relative aspect-square w-full overflow-hidden bg-[#18150c]">
+                                      {item.thumbnail ? (
+                                        <img
+                                          src={item.thumbnail}
+                                          alt={item.name}
+                                          loading="lazy"
+                                          className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                                        />
+                                      ) : (
+                                        <div className="w-full h-full flex flex-col items-center justify-center p-1 text-center text-[#f5cc2e]/80">
+                                          <Dice5 className="w-6 h-6" />
+                                          <span className="text-[9px] font-bold text-white line-clamp-2 mt-0.5">
+                                            {item.name}
+                                          </span>
+                                        </div>
+                                      )}
+                                      {isLive ? (
+                                        <span className="absolute top-1 right-1 px-1 py-[1px] rounded bg-rose-600 text-white text-[8px] font-extrabold uppercase shadow-sm">
+                                          LIVE
                                         </span>
-                                      </div>
-                                    )}
-                                    <span className="absolute top-1 right-1 px-1 py-[1px] rounded bg-rose-600 text-white text-[8px] font-extrabold uppercase shadow-sm">
-                                      LIVE
-                                    </span>
-                                  </div>
-                                  <div className="bg-[#4b451f] text-white text-[9.5px] font-bold uppercase text-center px-1 py-1 truncate w-full">
-                                    {item.name}
-                                  </div>
-                                </button>
-                              ))}
+                                      ) : isHot ? (
+                                        <span className="absolute top-1 right-1 px-1 py-[1px] rounded bg-emerald-600 text-white text-[8px] font-extrabold uppercase shadow-sm">
+                                          HOT
+                                        </span>
+                                      ) : null}
+                                    </div>
+                                    <div className="bg-[#4b451f] text-white text-[9.5px] font-bold uppercase text-center px-1 py-1 truncate w-full">
+                                      {item.name}
+                                    </div>
+                                  </button>
+                                );
+                              })}
                             </div>
                           </section>
                         )}

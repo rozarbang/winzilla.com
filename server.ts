@@ -11487,41 +11487,24 @@ async function startServer(): Promise<void> {
     }));
   };
 
-  const getCuratedCasinoGames = () => [
-    { gType: 'aviator-spribe', gmid: 'av-01', name: 'Aviator', category: 'Crash', provider: 'Spribe', minBet: 10, maxBet: 100000, thumbnail: '' },
-    { gType: '1day-dragon-tiger', gmid: 'dt-1day', name: '1 Day Dragon Tiger', category: 'Dragon Tiger', provider: 'Diamond', minBet: 100, maxBet: 200000, thumbnail: '' },
-    { gType: 'dragon-tiger', gmid: 'dt-live', name: 'Dragon Tiger', category: 'Dragon Tiger', provider: 'Diamond', minBet: 100, maxBet: 200000, thumbnail: '' },
-    { gType: 'gates-of-olympus', gmid: 'slot-goo', name: 'Gates of Olympus', category: 'Slots', provider: 'Pragmatic Play', minBet: 10, maxBet: 50000, thumbnail: '' },
-    { gType: 'sweet-bonanza', gmid: 'slot-sb', name: 'Sweet Bonanza', category: 'Slots', provider: 'Pragmatic Play', minBet: 10, maxBet: 50000, thumbnail: '' },
-    { gType: 'fortune-tiger', gmid: 'slot-ft', name: 'Fortune Tiger', category: 'Slots', provider: 'PG Soft', minBet: 10, maxBet: 50000, thumbnail: '' },
-    { gType: 'spaceman', gmid: 'crash-sp', name: 'Spaceman', category: 'Crash', provider: 'Pragmatic Play', minBet: 10, maxBet: 100000, thumbnail: '' },
-    { gType: 'andar-bahar', gmid: 'ab-live', name: 'Andar Bahar', category: 'Card', provider: 'Diamond', minBet: 100, maxBet: 200000, thumbnail: '' },
-    { gType: 'teen-patti-2020', gmid: 'tp-20', name: 'Teen Patti 20-20', category: 'Card', provider: 'Diamond', minBet: 100, maxBet: 200000, thumbnail: '' },
-  ];
-
   const fetchDiamondCasinoMasterList = async (force = false) => {
     const cfg = getDiamondConfig();
-    const curated = getCuratedCasinoGames();
     const now = Date.now();
     if (!force && diamondListCache.data.length > 0 && now - diamondListCache.fetchedAt < 5 * 60 * 1000) {
       return { ok: true, games: diamondListCache.data, error: null };
     }
     if (!cfg.configured) {
-      diamondListCache.data = curated;
+      diamondListCache.data = [];
       diamondListCache.fetchedAt = now;
-      return { ok: true, games: curated, error: null };
+      return { ok: true, games: [], error: null };
     }
     const result = await diamondFetchJson('/api/front/casino/alllist', {});
     const remoteGames = result.ok ? normalizeDiamondCasinoList(result.data, cfg.apiKey) : [];
-    const mergedMap = new Map();
-    for (const g of curated) mergedMap.set(g.gType, g);
-    for (const g of remoteGames) mergedMap.set(g.gType, g);
-    const games = Array.from(mergedMap.values());
-    diamondListCache.data = games;
+    diamondListCache.data = remoteGames;
     diamondListCache.fetchedAt = now;
     diamondListCache.error = null;
     diamondLastSyncedAt = new Date().toISOString();
-    return { ok: true, games, error: null };
+    return { ok: true, games: remoteGames, error: null };
   };
 
   const diamondTreeCache: { data: unknown; fetchedAt: number } = { data: null, fetchedAt: 0 };
