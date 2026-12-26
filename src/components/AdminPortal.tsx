@@ -2203,10 +2203,13 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       },
       body: JSON.stringify({ outcome }),
     });
+    const data = await res.json().catch(() => ({}));
     if (res.ok) {
       setAdminToast(`Bet settled as ${outcome}. Client ID & Upline P/L updated.`);
       await loadOverview(token);
       await onBootstrapRefresh();
+    } else {
+      setAdminToast(data?.error || 'Bet settlement failed.');
     }
   };
 
@@ -2221,7 +2224,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       },
       body: JSON.stringify({ winnerRunner: chosenWinner }),
     });
-    const data = await res.json();
+    const data = await res.json().catch(() => ({}));
     if (res.ok) {
       setAdminToast(
         `Settled ${data.settledCount ?? 0} bet(s) on ${match.title} (${
@@ -2230,6 +2233,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       );
       await loadOverview(token);
       await onBootstrapRefresh();
+    } else {
+      setAdminToast(data?.error || 'Match settlement failed.');
     }
   };
 

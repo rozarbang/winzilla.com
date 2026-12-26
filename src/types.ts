@@ -217,13 +217,15 @@ export interface LedgerEntry {
     | 'COMMISSION'
     | 'MINT'
     | 'BONUS_CLAIMED'
-    | 'BONUS_UNLOCKED';
+    | 'BONUS_UNLOCKED'
+    | 'ROLLBACK';
   credit: number;
   debit: number;
   balanceAfter: number;
   remark: string;
   counterparty: string;
   createdAt: string;
+  isReversed?: boolean;
 }
 
 export interface SettlementRecord {
