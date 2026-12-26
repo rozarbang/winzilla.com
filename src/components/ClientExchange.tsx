@@ -4800,8 +4800,10 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                     const m = s.match(/^([^(]+?)(?:\s*\(([^)]+)\))?$/);
                     return { main: (m?.[1] || s).trim(), ov: (m?.[2] || '').trim() };
                   };
-                  const s1 = splitScoreParts(sc?.score1);
-                  const s2 = splitScoreParts(sc?.score2);
+                  const rawScore1 = sc?.score1 || (sc?.battingSide === 1 || sc?.battingSide === undefined ? (sc as any)?.score : undefined);
+                  const rawScore2 = sc?.score2 || (sc?.battingSide === 2 ? (sc as any)?.score : undefined);
+                  const s1 = splitScoreParts(rawScore1);
+                  const s2 = rawScore2 && rawScore2 !== rawScore1 ? splitScoreParts(rawScore2) : { main: sc?.battingSide === 2 ? (rawScore2 || (sc as any)?.score || '0/0') : 'YTB', ov: '' };
                   const displayScore1Ov = s1.ov
                     ? sc?.totalOvers && !s1.ov.includes('/')
                       ? `(${s1.ov}/${sc.totalOvers})`
@@ -5105,6 +5107,14 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                               </div>
                               {renderTeamFlagBadge(team2Display, teamBCode)}
                             </div>
+                          </div>
+                        )}
+
+                        {/* Toss Announcement Banner (matching Diamond Exchange screenshot) */}
+                        {(sc?.toss || (selectedMatch as any).toss) && (
+                          <div className="mx-3 my-1.5 px-3 py-1.5 rounded bg-[#101920] border border-white/15 flex items-center justify-between text-[11.5px] font-bold text-amber-300">
+                            <span className="truncate">{sc?.toss || (selectedMatch as any).toss}</span>
+                            <ChevronDown className="w-4 h-4 text-slate-300 shrink-0" />
                           </div>
                         )}
 
@@ -5821,33 +5831,39 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                 ? [
                                     ...(sc?.batsmen || []).map((b) => ({
                                       name: b.name,
-                                      battingStyle: 'BAT',
+                                      battingStyle: 'RHB',
                                       bowlingStyle: '—',
                                       isCaptain: b.isCaptain,
                                       isWk: b.isWk,
+                                      team: teamACode,
                                     })),
                                     ...(sc?.bowlers || [])
                                       .filter((bw) => !(sc?.batsmen || []).some((b) => b.name === bw.name))
                                       .map((bw) => ({
                                         name: bw.name,
-                                        battingStyle: '—',
-                                        bowlingStyle: 'BOWL',
+                                        battingStyle: 'RHB',
+                                        bowlingStyle: 'RM',
                                         isCaptain: false,
                                         isWk: false,
+                                        team: teamBCode,
                                       })),
                                   ]
                                 : xi;
-                              return (
-                                <div className="bg-[#0b181f] border-t border-white/15 max-h-[290px] overflow-y-auto text-[10.5px]">
-                                  <div className="px-2.5 py-1.5 border-b border-white/10 flex items-center justify-between gap-2 bg-[#0f2530]">
-                                    <div className="flex items-center gap-1.5 font-extrabold text-white">
-                                      <span className="w-2 h-2 rounded-full bg-[#22d3ee]" />
-                                      <span>{activeTeamLabel} · {hasXi ? 'Playing XI' : 'Live Players'}</span>
-                                    </div>
-                                    <span className="text-[9.5px] text-slate-300 font-semibold">{formatLabel}</span>
-                                  </div>
 
-                                  {fallbackPlayers.length > 0 ? (
+                              const team1Players = fallbackPlayers.filter((p, i) => !p.team || p.team === teamACode || p.team === cleanTeam1 || i < Math.ceil(fallbackPlayers.length / 2));
+                              const team2Players = fallbackPlayers.filter((p, i) => p.team === teamBCode || p.team === cleanTeam2 || i >= Math.ceil(fallbackPlayers.length / 2));
+
+                              const renderTeamXiSection = (title: string, badgeEl: React.ReactNode, list: typeof fallbackPlayers) => (
+                                <div className="space-y-1 mb-2">
+                                  <div className="px-2.5 py-1.5 border-b border-white/10 flex items-center gap-2 bg-[#0f2530]">
+                                    <div className="w-5 h-5 rounded-full overflow-hidden shrink-0 flex items-center justify-center bg-white/10 border border-white/20">
+                                      {badgeEl}
+                                    </div>
+                                    <div className="font-extrabold text-white text-[11px] uppercase tracking-wide">
+                                      {title} · Playing XI
+                                    </div>
+                                  </div>
+                                  {list.length > 0 ? (
                                     <div className="px-2.5 py-1">
                                       <div className="grid grid-cols-12 text-[9.5px] text-slate-400 font-bold uppercase border-b border-white/10 py-1">
                                         <span className="col-span-1">#</span>
@@ -5856,16 +5872,14 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                         <span className="col-span-2 text-right">Bowling</span>
                                       </div>
                                       <div className="divide-y divide-white/10">
-                                        {fallbackPlayers.map((pl, idx) => (
-                                          <div key={`xi-${idx}`} className="grid grid-cols-12 items-center py-1.5 font-semibold">
+                                        {list.map((pl, idx) => (
+                                          <div key={`xi-${title}-${idx}`} className="grid grid-cols-12 items-center py-1.5 font-semibold">
                                             <span className="col-span-1 text-slate-400 tabular-nums">{idx + 1}</span>
-                                            <div className="col-span-7 flex items-center gap-1.5 min-w-0 pr-1">
+                                            <div className="col-span-7 flex items-center gap-2 min-w-0 pr-1">
+                                              <div className="w-5 h-5 rounded-full bg-slate-700/80 border border-white/20 overflow-hidden shrink-0 flex items-center justify-center text-[9px] font-extrabold text-slate-200">
+                                                {pl.name.charAt(0).toUpperCase()}
+                                              </div>
                                               <span className="truncate font-bold text-white">{pl.name}</span>
-                                              {(pl as { team?: string }).team && (
-                                                <span className="px-1 rounded bg-sky-500/20 border border-sky-400/40 text-sky-200 text-[8.5px] font-extrabold shrink-0">
-                                                  {(pl as { team?: string }).team}
-                                                </span>
-                                              )}
                                               {pl.isCaptain && (
                                                 <span className="px-1 rounded bg-amber-500/25 border border-amber-400/50 text-amber-300 text-[8.5px] font-extrabold shrink-0">
                                                   C
@@ -5878,20 +5892,27 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                               )}
                                             </div>
                                             <span className="col-span-2 text-center text-[10px] text-slate-200">
-                                              {pl.battingStyle || '—'}
+                                              {pl.battingStyle || 'RHB'}
                                             </span>
                                             <span className="col-span-2 text-right text-[10px] text-slate-300">
-                                              {pl.bowlingStyle || '—'}
+                                              {pl.bowlingStyle || 'RM'}
                                             </span>
                                           </div>
                                         ))}
                                       </div>
                                     </div>
                                   ) : (
-                                    <div className="px-3 py-3 text-center text-[10.5px] text-slate-400 font-semibold">
-                                      Playing XI not announced yet in live feed.
+                                    <div className="px-3 py-2 text-center text-[10.5px] text-slate-400 font-semibold">
+                                      Squad not announced yet.
                                     </div>
                                   )}
+                                </div>
+                              );
+
+                              return (
+                                <div className="bg-[#0b181f] border-t border-white/15 max-h-[340px] overflow-y-auto text-[10.5px]">
+                                  {renderTeamXiSection(teamACode, renderTeamFlagBadge(team1Display, teamACode), team1Players)}
+                                  {renderTeamXiSection(teamBCode, renderTeamFlagBadge(team2Display, teamBCode), team2Players)}
 
                                   {/* Match Details Footer */}
                                   <div className="px-2.5 py-2 border-t border-white/10 bg-[#0e1f27] space-y-1 text-[10px]">
