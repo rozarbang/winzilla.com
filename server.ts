@@ -1124,20 +1124,11 @@ function normalizeLoadedDb(parsed: Partial<WinzillDatabase>): {
     }
   }
 
-  // Reconcile stuck/ghost exposures directly against active MATCHED bets
+  // Reconcile stuck/ghost exposures directly against active MATCHED bets (using net market exposure for MO/BM)
   const loadedBets = Array.isArray(parsed.bets) ? parsed.bets : seed.bets;
-  const expectedExpByUser = new Map<string, number>();
-  for (const b of loadedBets) {
-    if (!b || b.status !== 'MATCHED') continue;
-    const add = b.cashoutLocked
-      ? typeof b.cashoutHeldExposure === 'number'
-        ? Math.max(0, Number(b.cashoutHeldExposure) || 0)
-        : 0
-      : Math.max(0, Number(b.liability) || 0);
-    expectedExpByUser.set(b.userId, (expectedExpByUser.get(b.userId) || 0) + add);
-  }
+  const loadedMatches = Array.isArray(parsed.matches) ? parsed.matches : seed.matches;
   for (const acc of accounts) {
-    const expected = Math.round((expectedExpByUser.get(acc.id) || 0) * 100) / 100;
+    const expected = computeExpectedExposureForBets(acc.id, loadedBets, loadedMatches);
     const current = Math.round((Number(acc.exposure) || 0) * 100) / 100;
     if (Math.abs(current - expected) >= 0.01) {
       acc.exposure = expected;
@@ -1358,20 +1349,241 @@ function saveDatabase(): void {
   }
 }
 
-function computeExpectedExposure(userId: string): number {
+function getMarketRunnerNamesFromMatches(
+  matchId: string,
+  marketType: 'MO' | 'BM',
+  groupBets: BetRecord[],
+  matchesList: MatchMarket[]
+): string[] {
+  const match = matchesList.find((m) => m.id === matchId);
+  const sourceRunners =
+    marketType === 'BM' && match?.bmRunners && match.bmRunners.length > 0
+      ? match.bmRunners
+      : match?.runners || [];
+  const names: string[] = [];
+  const seen = new Set<string>();
+  for (const r of sourceRunners) {
+    if (r?.name && !seen.has(r.name)) {
+      seen.add(r.name);
+      names.push(r.name);
+    }
+  }
+  for (const b of groupBets) {
+    if (b.runnerName && !seen.has(b.runnerName)) {
+      seen.add(b.runnerName);
+      names.push(b.runnerName);
+    }
+  }
+  return names;
+}
+
+function calculateMarketExposure(
+  selections: string[],
+  allBets: Array<{
+    selectionId: string;
+    type: 'BACK' | 'LAY';
+    odds: number;
+    stake: number;
+    potentialProfit?: number;
+    liability?: number;
+  }>
+): {
+  book: Record<string, number>;
+  marketExposure: number;
+} {
+  const outcomePL: Record<string, number> = {};
+  for (const id of selections) {
+    outcomePL[id] = 0;
+  }
+  for (const bet of allBets) {
+    const potProfit =
+      typeof bet.potentialProfit === 'number'
+        ? bet.potentialProfit
+        : bet.type === 'BACK'
+        ? Math.round((bet.odds - 1) * bet.stake * 100) / 100
+        : bet.stake;
+    const liab =
+      typeof bet.liability === 'number'
+        ? bet.liability
+        : bet.type === 'BACK'
+        ? bet.stake
+        : Math.round((bet.odds - 1) * bet.stake * 100) / 100;
+
+    for (const currentOutcome of selections) {
+      if (bet.type === 'BACK') {
+        outcomePL[currentOutcome] += currentOutcome === bet.selectionId ? potProfit : -liab;
+      } else {
+        outcomePL[currentOutcome] += currentOutcome === bet.selectionId ? -liab : potProfit;
+      }
+      outcomePL[currentOutcome] = Math.round(outcomePL[currentOutcome] * 100) / 100;
+    }
+  }
+  const values = Object.values(outcomePL);
+  const worstCasePL = values.length > 0 ? Math.min(...values) : 0;
+  const requiredExposure = worstCasePL < 0 ? Math.abs(worstCasePL) : 0;
+  return {
+    book: outcomePL,
+    marketExposure: Math.round(requiredExposure * 100) / 100,
+  };
+}
+
+function validateWalletForNewBet(
+  userTotalBalance: number,
+  totalExposureOtherMarkets: number,
+  _oldMarketExposure: number,
+  newMarketExposure: number
+):
+  | { allowed: false; reason: string; shortfall: string }
+  | { allowed: true; updatedTotalExposure: number; remainingAvailableBalance: number } {
+  const updatedTotalExposure = Math.round((totalExposureOtherMarkets + newMarketExposure) * 100) / 100;
+  const availableBalance = Math.round((userTotalBalance - updatedTotalExposure) * 100) / 100;
+  if (availableBalance < -0.01) {
+    return {
+      allowed: false,
+      reason: 'Insufficient wallet balance for this liability',
+      shortfall: Math.abs(availableBalance).toFixed(2),
+    };
+  }
+  return {
+    allowed: true,
+    updatedTotalExposure,
+    remainingAvailableBalance: Math.max(0, availableBalance),
+  };
+}
+
+function extractFancySessionInfo(runnerName: string): {
+  sessionKey: string;
+  lineType: 'YES' | 'NO' | null;
+  runLine: number | null;
+} {
+  const raw = String(runnerName || '').trim();
+  const match = raw.match(/^(.*?)\s*\((YES|NO)\s+(\d+(?:\.\d+)?)\)\s*$/i);
+  if (match) {
+    return {
+      sessionKey: match[1].trim().toUpperCase() || raw.toUpperCase(),
+      lineType: match[2].toUpperCase() === 'NO' ? 'NO' : 'YES',
+      runLine: Number(match[3]),
+    };
+  }
+  return { sessionKey: raw.toUpperCase(), lineType: null, runLine: null };
+}
+
+function computeFancySessionExposure(sessionBets: BetRecord[]): number {
+  if (sessionBets.length === 0) return 0;
+  const thresholds = new Set<number>();
+  let allParsed = true;
+  const parsed = sessionBets.map((b) => {
+    const info = extractFancySessionInfo(b.runnerName);
+    if (info.runLine === null || !Number.isFinite(info.runLine)) {
+      allParsed = false;
+    } else {
+      thresholds.add(info.runLine);
+    }
+    return { bet: b, info };
+  });
+
+  if (!allParsed || thresholds.size === 0 || sessionBets.length === 1) {
+    return Math.round(sessionBets.reduce((s, b) => s + Math.max(0, Number(b.liability) || 0), 0) * 100) / 100;
+  }
+
+  const sorted = Array.from(thresholds).sort((a, b) => a - b);
+  const sampleScores: number[] = [sorted[0] - 1];
+  for (let i = 0; i < sorted.length; i++) {
+    sampleScores.push(sorted[i]);
+    if (i + 1 < sorted.length && sorted[i + 1] - sorted[i] > 0.01) {
+      sampleScores.push((sorted[i] + sorted[i + 1]) / 2);
+    }
+  }
+  sampleScores.push(sorted[sorted.length - 1] + 1);
+
+  let worstPnl = Infinity;
+  for (const score of sampleScores) {
+    let pnl = 0;
+    for (const { bet, info } of parsed) {
+      const line = info.runLine!;
+      const isYesBet = bet.side === 'BACK' || info.lineType === 'YES';
+      const won = isYesBet ? score >= line : score < line;
+      pnl += won ? bet.potentialProfit : -bet.liability;
+    }
+    if (pnl < worstPnl) worstPnl = pnl;
+  }
+  return worstPnl < 0 ? Math.round(Math.abs(worstPnl) * 100) / 100 : 0;
+}
+
+function computeMoBmGroupExposure(
+  matchId: string,
+  marketType: 'MO' | 'BM',
+  groupBets: BetRecord[],
+  matchesList: MatchMarket[]
+): number {
+  if (groupBets.length === 0) return 0;
+  const runnerNames = getMarketRunnerNamesFromMatches(matchId, marketType, groupBets, matchesList);
+  if (runnerNames.length < 2) {
+    return Math.round(groupBets.reduce((s, b) => s + Math.max(0, Number(b.liability) || 0), 0) * 100) / 100;
+  }
+  const res = calculateMarketExposure(
+    runnerNames,
+    groupBets.map((b) => ({
+      selectionId: b.runnerName,
+      type: b.side,
+      odds: b.odds,
+      stake: b.stake,
+      potentialProfit: b.potentialProfit,
+      liability: b.liability,
+    }))
+  );
+  return res.marketExposure;
+}
+
+function computeExpectedExposureForBets(
+  userId: string,
+  betsList: BetRecord[],
+  matchesList: MatchMarket[]
+): number {
   let total = 0;
-  for (const b of db.bets) {
-    if (b.userId !== userId || b.status !== 'MATCHED' || b.marketType === 'CASINO') continue;
+  const moBmGroups = new Map<string, { matchId: string; marketType: 'MO' | 'BM'; bets: BetRecord[] }>();
+  const fancyGroups = new Map<string, BetRecord[]>();
+  for (const b of betsList) {
+    if (!b || b.userId !== userId || (b.status !== 'MATCHED' && b.status !== 'OPEN') || b.marketType === 'CASINO') continue;
     if (b.cashoutLocked) {
       total +=
         typeof b.cashoutHeldExposure === 'number'
           ? Math.max(0, Number(b.cashoutHeldExposure) || 0)
           : 0;
+      continue;
+    }
+    if (b.marketType === 'MO' || b.marketType === 'BM') {
+      const key = `${b.matchId}::${b.marketType}`;
+      let grp = moBmGroups.get(key);
+      if (!grp) {
+        grp = { matchId: b.matchId, marketType: b.marketType, bets: [] };
+        moBmGroups.set(key, grp);
+      }
+      grp.bets.push(b);
+    } else if (b.marketType === 'FANCY') {
+      const { sessionKey } = extractFancySessionInfo(b.runnerName);
+      const fKey = `${b.matchId}::FANCY::${sessionKey}`;
+      let fGrp = fancyGroups.get(fKey);
+      if (!fGrp) {
+        fGrp = [];
+        fancyGroups.set(fKey, fGrp);
+      }
+      fGrp.push(b);
     } else {
       total += Math.max(0, Number(b.liability) || 0);
     }
   }
+  for (const grp of moBmGroups.values()) {
+    total += computeMoBmGroupExposure(grp.matchId, grp.marketType, grp.bets, matchesList);
+  }
+  for (const fBets of fancyGroups.values()) {
+    total += computeFancySessionExposure(fBets);
+  }
   return Math.round(total * 100) / 100;
+}
+
+function computeExpectedExposure(userId: string): number {
+  return computeExpectedExposureForBets(userId, db.bets, db.matches);
 }
 
 function reconcileAccountExposure(acc: StoredAccount): boolean {
@@ -1382,6 +1594,215 @@ function reconcileAccountExposure(acc: StoredAccount): boolean {
     return true;
   }
   return false;
+}
+
+const DEFAULT_MO_COMMISSION_PCT = 2;
+
+function calculateDiamondCashout(
+  profitIfTeamAWins: number,
+  profitIfTeamBWins: number,
+  liveBackOdds: number,
+  liveLayOdds: number,
+  minBetLimit = 100
+): {
+  available: boolean;
+  reason?: string;
+  belowMinLimit?: boolean;
+  noOdds?: boolean;
+  action?: 'LAY_TEAM_A' | 'BACK_TEAM_A';
+  odds?: number;
+  stake?: number;
+  cashoutValue?: number;
+} {
+  const diff = profitIfTeamAWins - profitIfTeamBWins;
+  if (Math.abs(diff) < 1) {
+    return { available: false, reason: 'Book is already balanced' };
+  }
+
+  let action: 'LAY_TEAM_A' | 'BACK_TEAM_A';
+  let hedgeStake = 0;
+  let oddsUsed = 0;
+  let finalEqualProfitLoss = 0;
+
+  if (diff > 0) {
+    if (!liveLayOdds || liveLayOdds <= 1) {
+      return { available: false, noOdds: true, reason: 'No Lay odds' };
+    }
+    action = 'LAY_TEAM_A';
+    oddsUsed = liveLayOdds;
+    hedgeStake = diff / liveLayOdds;
+    finalEqualProfitLoss = profitIfTeamAWins - hedgeStake * (liveLayOdds - 1);
+  } else {
+    if (!liveBackOdds || liveBackOdds <= 1) {
+      return { available: false, noOdds: true, reason: 'No Back odds' };
+    }
+    action = 'BACK_TEAM_A';
+    oddsUsed = liveBackOdds;
+    hedgeStake = Math.abs(diff) / liveBackOdds;
+    finalEqualProfitLoss = profitIfTeamAWins + hedgeStake * (liveBackOdds - 1);
+  }
+
+  const roundedStake = Math.round(hedgeStake * 100) / 100;
+  const roundedCashout = Math.round(finalEqualProfitLoss * 100) / 100;
+
+  if (roundedStake < minBetLimit) {
+    return {
+      available: false,
+      belowMinLimit: true,
+      action,
+      odds: oddsUsed,
+      stake: roundedStake,
+      cashoutValue: roundedCashout,
+      reason: `Invalid Stake Error: Hedge stake (${roundedStake.toFixed(2)}) is below minimum limit (${minBetLimit})`,
+    };
+  }
+
+  return {
+    available: true,
+    action,
+    odds: oddsUsed,
+    stake: roundedStake,
+    cashoutValue: roundedCashout,
+  };
+}
+
+function calculateThreeWayCashout(
+  outcomes: Array<{ id: string; currentPL: number; liveLayOdds: number }>,
+  minBetLimit = 100
+): {
+  available: boolean;
+  reason?: string;
+  belowMinLimit?: boolean;
+  noOdds?: boolean;
+  balanced?: boolean;
+  cashoutValue?: number;
+  betsToPlace?: Array<{ selectionId: string; type: 'LAY'; odds: number; stake: number }>;
+} {
+  if (!Array.isArray(outcomes) || outcomes.length === 0) {
+    return { available: false, reason: 'No market outcomes available' };
+  }
+  const minPL = Math.min(...outcomes.map((o) => o.currentPL));
+  let totalHedgeStakes = 0;
+  const requiredBets: Array<{ selectionId: string; type: 'LAY'; odds: number; stake: number }> = [];
+
+  for (const item of outcomes) {
+    const diff = item.currentPL - minPL;
+    if (diff <= 0.5) continue;
+    if (!item.liveLayOdds || item.liveLayOdds <= 1) {
+      return { available: false, noOdds: true, reason: `Missing Lay odds for ${item.id}` };
+    }
+    const layStake = diff / item.liveLayOdds;
+    const roundedLayStake = Number(layStake.toFixed(2));
+    if (roundedLayStake < minBetLimit) {
+      return {
+        available: false,
+        belowMinLimit: true,
+        reason: `Invalid Stake Error: Hedge stake (${roundedLayStake.toFixed(2)}) for ${item.id} is below min limit (${minBetLimit})`,
+      };
+    }
+    totalHedgeStakes += roundedLayStake;
+    requiredBets.push({
+      selectionId: item.id,
+      type: 'LAY',
+      odds: item.liveLayOdds,
+      stake: roundedLayStake,
+    });
+  }
+
+  if (requiredBets.length === 0) {
+    return { available: false, balanced: true, reason: 'Book is already balanced across all outcomes' };
+  }
+
+  const finalCashoutValue = minPL + totalHedgeStakes;
+  return {
+    available: true,
+    cashoutValue: Number(finalCashoutValue.toFixed(2)),
+    betsToPlace: requiredBets,
+  };
+}
+
+// Per-user transaction lock (prevents race/double-spend) & requestId idempotency cache
+const userTxInFlight = new Set<string>();
+const processedRequestIds = new Map<string, { userId: string; createdAt: number; payload: Record<string, unknown> }>();
+
+function hasDuplicateRequestId(userId: string, requestId: string): Record<string, unknown> | null {
+  if (!requestId) return null;
+  const memHit = processedRequestIds.get(`${userId}:${requestId}`);
+  if (memHit) return memHit.payload;
+  const dbHit = db.bets.some((b) => b.userId === userId && b.requestId === requestId);
+  if (dbHit) {
+    return {
+      ok: true,
+      deduplicated: true,
+      account: (() => {
+        const a = db.accounts.find((x) => x.id === userId);
+        return a ? toPublicAccount(a) : undefined;
+      })(),
+      bets: db.bets.filter((b) => b.userId === userId),
+      ledger: db.ledger.filter((l) => l.accountId === userId),
+    };
+  }
+  return null;
+}
+
+function recordProcessedRequestId(userId: string, requestId: string, payload: Record<string, unknown>): void {
+  if (!requestId) return;
+  const now = Date.now();
+  processedRequestIds.set(`${userId}:${requestId}`, { userId, createdAt: now, payload });
+  if (processedRequestIds.size > 5000) {
+    for (const [k, v] of processedRequestIds.entries()) {
+      if (now - v.createdAt > 15 * 60 * 1000) processedRequestIds.delete(k);
+    }
+  }
+}
+
+function assertPositiveBalanceConstraint(acc: StoredAccount): void {
+  const chips = Math.round((Number(acc.chips) || 0) * 100) / 100;
+  const exp = Math.round((Number(acc.exposure) || 0) * 100) / 100;
+  const totalBalance = Math.round((chips + exp) * 100) / 100;
+  if (!Number.isFinite(chips) || !Number.isFinite(exp) || chips < -0.01 || exp < -0.01 || totalBalance < exp - 0.01) {
+    throw new Error('CONSTRAINT_NEGATIVE_BALANCE');
+  }
+  acc.chips = Math.max(0, chips);
+  acc.exposure = Math.max(0, exp);
+}
+
+function executeAtomicAccountTx<T>(acc: StoredAccount, work: () => T): T {
+  if (userTxInFlight.has(acc.id)) {
+    throw new Error('TRANSACTION_LOCKED_RETRY');
+  }
+  userTxInFlight.add(acc.id);
+  const snapChips = acc.chips;
+  const snapExposure = acc.exposure;
+  const snapBonusLocked = acc.bonusLocked;
+  const snapBonusRedeemed = acc.bonusRedeemed;
+  const snapBonusReq = acc.bonusWagerRequired;
+  const snapBonusProg = acc.bonusWagerProgress;
+  const snapBonusCode = acc.activeBonusCode;
+  const snapBetsLen = db.bets.length;
+  const snapLedgerLen = db.ledger.length;
+  const snapHistoryLen = db.history.length;
+
+  try {
+    const result = work();
+    assertPositiveBalanceConstraint(acc);
+    return result;
+  } catch (err) {
+    // Full ACID Rollback on any failure (partial hedge bets, suspended market, odds change, constraint violation)
+    acc.chips = snapChips;
+    acc.exposure = snapExposure;
+    acc.bonusLocked = snapBonusLocked;
+    acc.bonusRedeemed = snapBonusRedeemed;
+    acc.bonusWagerRequired = snapBonusReq;
+    acc.bonusWagerProgress = snapBonusProg;
+    acc.activeBonusCode = snapBonusCode;
+    while (db.bets.length > snapBetsLen) db.bets.shift();
+    while (db.ledger.length > snapLedgerLen) db.ledger.shift();
+    while (db.history.length > snapHistoryLen) db.history.shift();
+    throw err;
+  } finally {
+    userTxInFlight.delete(acc.id);
+  }
 }
 
 function reconcileAllExposures(): boolean {
@@ -1855,9 +2276,29 @@ function isAccountEffectivelyLocked(acc: StoredAccount): { betLocked: boolean; u
   return { betLocked, userLocked };
 }
 
+function getMatchOddsCommissionPct(acc: StoredAccount): number {
+  if ((acc.commissionPct ?? 0) > 0) return acc.commissionPct;
+  let curr: StoredAccount | undefined = acc;
+  const visited = new Set<string>([acc.id]);
+  while (curr && curr.parentId) {
+    const parent = db.accounts.find((a) => a.id === curr?.parentId);
+    if (!parent || visited.has(parent.id)) break;
+    visited.add(parent.id);
+    if ((parent.commissionPct ?? 0) > 0) return parent.commissionPct;
+    curr = parent;
+  }
+  return DEFAULT_MO_COMMISSION_PCT;
+}
+
 // Client profit goes to Client ID; opposite side flows upline through Branch -> Master -> SM -> SDM
-function applyUplinePLFlow(clientAccount: StoredAccount, clientNetDelta: number): void {
+// Diamond Exchange Commission Rule: Commission accrues ONLY on Match Odds (MO) net profits (clientNetDelta > 0).
+function applyUplinePLFlow(
+  clientAccount: StoredAccount,
+  clientNetDelta: number,
+  options?: { marketType?: 'MO' | 'BM' | 'FANCY' | 'CASINO' }
+): void {
   const houseDelta = Math.round(-clientNetDelta * 100) / 100;
+  const isMatchOddsNetProfit = options?.marketType === 'MO' && clientNetDelta > 0;
   let curr: StoredAccount | undefined = clientAccount;
   const visited = new Set<string>([clientAccount.id]);
 
@@ -1869,8 +2310,8 @@ function applyUplinePLFlow(clientAccount: StoredAccount, clientNetDelta: number)
     parent.myPL = Math.round((parent.myPL + houseDelta) * 100) / 100;
     parent.uplinkPL = Math.round((parent.uplinkPL + houseDelta) * 100) / 100;
     parent.settlementBalance = Math.round((parent.settlementBalance + houseDelta) * 100) / 100;
-    if (parent.commissionPct > 0) {
-      const commDelta = Math.round(Math.abs(clientNetDelta) * (parent.commissionPct / 100) * 100) / 100;
+    if (isMatchOddsNetProfit && parent.commissionPct > 0) {
+      const commDelta = Math.round(clientNetDelta * (parent.commissionPct / 100) * 100) / 100;
       parent.affComm = Math.round(((parent.affComm ?? 0) + commDelta) * 100) / 100;
     }
     curr = parent;
@@ -3721,6 +4162,13 @@ async function startServer(): Promise<void> {
       return;
     }
 
+    const requestId = String(req.body?.requestId || req.headers['x-idempotency-key'] || '').trim().slice(0, 80);
+    const dupPayload = hasDuplicateRequestId(acc.id, requestId);
+    if (dupPayload) {
+      res.json(dupPayload);
+      return;
+    }
+
     const matchId = String(req.body?.matchId || '');
     const runnerName = String(req.body?.runnerName || '');
     const side = req.body?.side === 'LAY' ? 'LAY' : 'BACK';
@@ -3747,15 +4195,6 @@ async function startServer(): Promise<void> {
     const potentialProfit = side === 'BACK' ? Math.round((odds - 1) * stake * 100) / 100 : stake;
     const liability = side === 'BACK' ? stake : Math.round((odds - 1) * stake * 100) / 100;
 
-    if (liability > acc.chips) {
-      res.status(400).json({ error: 'Insufficient chip balance for required exposure.' });
-      return;
-    }
-
-    acc.chips = Math.round((acc.chips - liability) * 100) / 100;
-    acc.exposure = Math.round((acc.exposure + liability) * 100) / 100;
-    trackRealMoneyWagerAndUnlockBonus(acc, stake, `Sports Bet (${match.title})`);
-
     const bet: BetRecord = {
       id: `bet-${Date.now()}`,
       userId: acc.id,
@@ -3774,32 +4213,61 @@ async function startServer(): Promise<void> {
       status: 'MATCHED',
       pnl: 0,
       placedAt: new Date().toISOString(),
+      ...(requestId ? { requestId } : {}),
     };
 
-    db.bets.unshift(bet);
-    db.ledger.unshift({
-      id: `led-${Date.now()}`,
-      accountId: acc.id,
-      username: acc.username,
-      type: 'BET_PLACED',
-      credit: 0,
-      debit: liability,
-      balanceAfter: acc.chips,
-      remark: `${side} ${stake} @ ${odds} on ${runnerName} (${match.title})`,
-      counterparty: 'EXCHANGE_ESCROW',
-      createdAt: bet.placedAt,
-    });
+    try {
+      executeAtomicAccountTx(acc, () => {
+        const userTotalBalance = Math.round(((Number(acc.chips) || 0) + (Number(acc.exposure) || 0)) * 100) / 100;
+        const beforeExp = computeExpectedExposure(acc.id);
+        db.bets.unshift(bet);
+        const afterExp = computeExpectedExposure(acc.id);
+        const deltaExp = Math.round((afterExp - beforeExp) * 100) / 100;
+
+        const walletCheck = validateWalletForNewBet(userTotalBalance, 0, beforeExp, afterExp);
+        if (!walletCheck.allowed || deltaExp > acc.chips + 0.01) {
+          throw new Error('Insufficient chip balance for required exposure.');
+        }
+
+        acc.chips = walletCheck.remainingAvailableBalance;
+        acc.exposure = walletCheck.updatedTotalExposure;
+        trackRealMoneyWagerAndUnlockBonus(acc, stake, `Sports Bet (${match.title})`);
+
+        db.ledger.unshift({
+          id: `led-${Date.now()}`,
+          accountId: acc.id,
+          username: acc.username,
+          type: deltaExp < 0 ? 'BET_SETTLED' : 'BET_PLACED',
+          credit: deltaExp < 0 ? Math.abs(deltaExp) : 0,
+          debit: deltaExp > 0 ? deltaExp : 0,
+          balanceAfter: acc.chips,
+          remark:
+            deltaExp < 0
+              ? `Hedge Bet (${side} ${stake} @ ${odds} on ${runnerName}): ${Math.abs(deltaExp)} exposure released (${match.title})`
+              : `${side} ${stake} @ ${odds} on ${runnerName} (${match.title})`,
+          counterparty: 'EXCHANGE_ESCROW',
+          createdAt: bet.placedAt,
+        });
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to place bet.';
+      res.status(400).json({ error: msg });
+      return;
+    }
+
     saveDatabase();
 
-    res.json({
+    const responsePayload = {
       bet,
       account: toPublicAccount(acc),
       bets: db.bets.filter((b) => b.userId === acc.id),
       ledger: db.ledger.filter((l) => l.accountId === acc.id),
-    });
+    };
+    recordProcessedRequestId(acc.id, requestId, responsePayload);
+    res.json(responsePayload);
   });
 
-  // Helper: Clear remaining held exposure & credit any pending Cash Out profit once the match is turned off / settled
+  // Helper: Clear remaining held exposure & credit any pending legacy locked Cash Out profit once the match is turned off / settled
   const creditLockedCashoutBet = (
     bet: BetRecord,
     user: StoredAccount,
@@ -3807,10 +4275,14 @@ async function startServer(): Promise<void> {
     reasonLabel: string,
     now: string
   ): { payout: number; lockedPnl: number; releasedExposure: number } => {
-    const lockedPnl = Math.max(
+    const grossLockedPnl = Math.max(
       -bet.liability,
       Math.min(bet.potentialProfit, Math.round(Number(bet.cashoutPnl ?? 0) * 100) / 100)
     );
+    const commRate = bet.marketType === 'MO' && grossLockedPnl > 0 ? getMatchOddsCommissionPct(user) : 0;
+    const commAmt = commRate > 0 ? Math.round(grossLockedPnl * (commRate / 100) * 100) / 100 : 0;
+    const lockedPnl = Math.round((grossLockedPnl - commAmt) * 100) / 100;
+
     const hasSplit =
       typeof bet.cashoutHeldExposure === 'number' || typeof bet.cashoutReleasedNow === 'number';
     const releasedExposure = hasSplit
@@ -3819,16 +4291,16 @@ async function startServer(): Promise<void> {
     const releasedAlready = hasSplit
       ? Math.max(0, Math.round(Number(bet.cashoutReleasedNow ?? 0) * 100) / 100)
       : 0;
-    // Remaining credit due at match off (for loss cashed out: 0 because remaining stake was already returned; for profit: +profit)
-    const payout = hasSplit
-      ? Math.max(0, Math.round(Number(bet.cashoutPendingCredit ?? (lockedPnl > 0 ? lockedPnl : 0)) * 100) / 100)
-      : Math.max(0, Math.round((bet.liability + lockedPnl) * 100) / 100);
+    const rawPendingCredit = hasSplit
+      ? Math.max(0, Math.round(Number(bet.cashoutPendingCredit ?? (grossLockedPnl > 0 ? grossLockedPnl : 0)) * 100) / 100)
+      : Math.max(0, Math.round((bet.liability + grossLockedPnl) * 100) / 100);
+    const payout = Math.max(0, Math.round((rawPendingCredit - commAmt) * 100) / 100);
 
     user.exposure = Math.max(0, Math.round((user.exposure - releasedExposure) * 100) / 100);
     user.chips = Math.round((user.chips + payout) * 100) / 100;
     user.myPL = Math.round((user.myPL + lockedPnl) * 100) / 100;
     user.settlementBalance = Math.round((user.settlementBalance + lockedPnl) * 100) / 100;
-    applyUplinePLFlow(user, lockedPnl);
+    applyUplinePLFlow(user, grossLockedPnl, { marketType: bet.marketType });
 
     bet.status = lockedPnl >= 0 ? 'SETTLED_WON' : 'SETTLED_LOST';
     bet.pnl = lockedPnl;
@@ -3842,21 +4314,440 @@ async function startServer(): Promise<void> {
       accountId: user.id,
       username: user.username,
       type: 'BET_SETTLED',
-      credit: payout,
+      credit: rawPendingCredit,
       debit: 0,
-      balanceAfter: user.chips,
-      remark: `Cash Out Finalized (${lockedPnl >= 0 ? `+${lockedPnl}` : lockedPnl}, exp cleared ${releasedExposure}) · ${reasonLabel}: ${bet.runnerName} (${bet.matchTitle})`,
+      balanceAfter: Math.round((user.chips + commAmt) * 100) / 100,
+      remark: `Cash Out Finalized (${grossLockedPnl >= 0 ? `+${grossLockedPnl}` : grossLockedPnl}, exp cleared ${releasedExposure}) · ${reasonLabel}: ${bet.runnerName} (${bet.matchTitle})`,
       counterparty,
       createdAt: now,
     });
+    if (commAmt > 0) {
+      db.ledger.unshift({
+        id: `led-${Date.now()}-coc-${bet.id}`,
+        accountId: user.id,
+        username: user.username,
+        type: 'COMMISSION',
+        credit: 0,
+        debit: commAmt,
+        balanceAfter: user.chips,
+        remark: `Diamond Commission (${commRate}% on Match Odds Net Profit +${grossLockedPnl}): -${commAmt}`,
+        counterparty,
+        createdAt: now,
+      });
+    }
     return { payout, lockedPnl, releasedExposure };
   };
 
-  // Client Bet Cash Out:
-  // - If in LOSS (e.g. liability 39, cashoutPnl -6.11): hold 6.11 in exposure, immediately credit 32.89 to main ID.
-  // - If in PROFIT (e.g. liability 39, cashoutPnl +10): hold 0 in exposure, immediately return 39 stake to main ID,
-  //   and credit +10 profit only after match off / settlement.
-  // - My P/L, settlement balance, and upline always finalize at match off / settlement.
+  // Shared settlement helper for grouped Match Odds (MO) and Bookmaker (BM) markets:
+  // Computes gross net P/L, releases exact net exposure difference, and applies Diamond Exchange Commission
+  // ONLY on positive Match Odds (MO) net profits (0 commission on losses and 0 commission on BM/Fancy).
+  const settleUserMatchMarketGroup = (
+    user: StoredAccount,
+    groupBets: BetRecord[],
+    matchId: string,
+    marketType: 'MO' | 'BM',
+    winnerRunner: string,
+    isVoid: boolean,
+    counterparty: string,
+    reasonLabel: string,
+    now: string
+  ): number => {
+    if (groupBets.length === 0) return 0;
+    const beforeExp = computeExpectedExposure(user.id);
+    let grossPnl = 0;
+
+    for (const bet of groupBets) {
+      if (isVoid) {
+        bet.status = 'VOID';
+        bet.pnl = 0;
+        bet.cashoutLocked = false;
+      } else {
+        const runnerMatched =
+          bet.runnerName.toLowerCase().trim() === String(winnerRunner || '').toLowerCase().trim();
+        const clientWon =
+          (bet.side === 'BACK' && runnerMatched) || (bet.side === 'LAY' && !runnerMatched);
+        const bPnl = clientWon ? bet.potentialProfit : -bet.liability;
+        bet.status = clientWon ? 'SETTLED_WON' : 'SETTLED_LOST';
+        bet.pnl = bPnl;
+        grossPnl += bPnl;
+      }
+    }
+    grossPnl = Math.round(grossPnl * 100) / 100;
+
+    const afterExp = computeExpectedExposure(user.id);
+    const expDelta = Math.round((beforeExp - afterExp) * 100) / 100;
+    const releasedExp = Math.max(0, expDelta);
+    user.exposure = afterExp;
+
+    if (isVoid) {
+      user.chips = Math.max(0, Math.round((user.chips + expDelta) * 100) / 100);
+      db.ledger.unshift({
+        id: `led-${Date.now()}-void-${matchId}-${marketType}`,
+        accountId: user.id,
+        username: user.username,
+        type: 'BET_SETTLED',
+        credit: releasedExp,
+        debit: 0,
+        balanceAfter: user.chips,
+        remark: `${reasonLabel} (VOID): ${groupBets[0]?.matchTitle || matchId} [${marketType}]`,
+        counterparty,
+        createdAt: now,
+      });
+      return groupBets.length;
+    }
+
+    const commRate = marketType === 'MO' && grossPnl > 0 ? getMatchOddsCommissionPct(user) : 0;
+    const commAmt = commRate > 0 ? Math.round(grossPnl * (commRate / 100) * 100) / 100 : 0;
+    const netClientPnl = Math.round((grossPnl - commAmt) * 100) / 100;
+    const grossPayout = Math.max(0, Math.round((expDelta + grossPnl) * 100) / 100);
+
+    user.chips = Math.max(0, Math.round((user.chips + expDelta + netClientPnl) * 100) / 100);
+    user.myPL = Math.round((user.myPL + netClientPnl) * 100) / 100;
+    user.settlementBalance = Math.round((user.settlementBalance + netClientPnl) * 100) / 100;
+    applyUplinePLFlow(user, grossPnl, { marketType });
+
+    db.ledger.unshift({
+      id: `led-${Date.now()}-stl-${matchId}-${marketType}`,
+      accountId: user.id,
+      username: user.username,
+      type: 'BET_SETTLED',
+      credit: grossPayout,
+      debit: 0,
+      balanceAfter: Math.round((user.chips + commAmt) * 100) / 100,
+      remark: `${reasonLabel} (Winner: ${winnerRunner}, ${marketType}, Net P/L: ${grossPnl >= 0 ? `+${grossPnl}` : grossPnl}): ${groupBets[0]?.matchTitle || matchId}`,
+      counterparty,
+      createdAt: now,
+    });
+    if (commAmt > 0) {
+      db.ledger.unshift({
+        id: `led-${Date.now()}-comm-${matchId}-${marketType}`,
+        accountId: user.id,
+        username: user.username,
+        type: 'COMMISSION',
+        credit: 0,
+        debit: commAmt,
+        balanceAfter: user.chips,
+        remark: `Diamond Commission (${commRate}% on Match Odds Net Profit +${grossPnl}): -${commAmt}`,
+        counterparty,
+        createdAt: now,
+      });
+    }
+    return groupBets.length;
+  };
+
+  // Shared Diamond Exchange Multi-Bet Cashout Engine:
+  // Computes P&L across ALL open MATCHED/OPEN bets on (matchId, marketType),
+  // uses Diamond 2-Way Cashout for 2-runner markets OR 3-Way Cashout (Lay non-min outcomes) for 3+ runner markets,
+  // enforces minBetLimit (100), validates live status/odds per leg inside an Atomic Rollback Transaction,
+  // supports requestId idempotency, and releases freed exposure immediately to main chips.
+  const executeDiamondMarketCashout = (
+    acc: StoredAccount,
+    matchId: string,
+    marketType: 'MO' | 'BM',
+    options?: {
+      requestId?: string;
+      expectedBets?: Array<{ selectionId?: string; type?: string; odds?: number }>;
+    }
+  ):
+    | {
+        ok: false;
+        status: number;
+        error: string;
+        code?: string;
+      }
+    | {
+        ok: true;
+        payload: Record<string, unknown>;
+      } => {
+    const requestId = String(options?.requestId || '').trim().slice(0, 80);
+    const dupPayload = hasDuplicateRequestId(acc.id, requestId);
+    if (dupPayload) {
+      return { ok: true, payload: dupPayload };
+    }
+
+    const match = db.matches.find((m) => m.id === matchId);
+    if (!match || match.betLocked) {
+      return { ok: false, status: 400, error: 'Market is suspended or locked for cashout.' };
+    }
+
+    const openBets = db.bets.filter(
+      (b) =>
+        b.userId === acc.id &&
+        b.matchId === matchId &&
+        b.marketType === marketType &&
+        (b.status === 'MATCHED' || b.status === 'OPEN') &&
+        !b.cashoutLocked
+    );
+    if (openBets.length === 0) {
+      return { ok: false, status: 400, error: 'No eligible open bets to cash out on this market.' };
+    }
+
+    const sourceRunners =
+      marketType === 'BM' && match.bmRunners && match.bmRunners.length > 0
+        ? match.bmRunners
+        : match.runners || [];
+
+    const runnerNames = getMarketRunnerNamesFromMatches(matchId, marketType, openBets, db.matches);
+    if (runnerNames.length < 2) {
+      return { ok: false, status: 400, error: 'Market runners unavailable for cash out.' };
+    }
+
+    const pnlByRunner = new Map<string, number>();
+    for (const rName of runnerNames) {
+      let pnl = 0;
+      for (const b of openBets) {
+        const won =
+          (b.side === 'BACK' && b.runnerName === rName) ||
+          (b.side === 'LAY' && b.runnerName !== rName);
+        pnl += won ? b.potentialProfit : -b.liability;
+      }
+      pnlByRunner.set(rName, Math.round(pnl * 100) / 100);
+    }
+
+    const minBetLimit = 100;
+    const minP = Math.min(...runnerNames.map((n) => pnlByRunner.get(n) ?? 0));
+    const maxP = Math.max(...runnerNames.map((n) => pnlByRunner.get(n) ?? 0));
+    if (Math.abs(maxP - minP) < 1) {
+      return { ok: false, status: 400, error: 'Book is already balanced.', code: 'BALANCED' };
+    }
+
+    const now = new Date().toISOString();
+    const plannedLegs: Array<{ runnerName: string; side: 'BACK' | 'LAY'; odds: number; stake: number }> = [];
+    let cashoutAction = '';
+    let hedgeOddsUsed = 0;
+    let totalHedgeStake = 0;
+    let equalPnl = 0;
+
+    if (runnerNames.length === 2) {
+      const teamAName = runnerNames[0];
+      const profitIfTeamAWins = pnlByRunner.get(teamAName) ?? 0;
+      const profitIfTeamBWins = pnlByRunner.get(runnerNames[1]) ?? 0;
+      const runnerA = sourceRunners.find((r) => r.name === teamAName);
+      const liveBackA = runnerA && runnerA.backPrice > 1 ? runnerA.backPrice : 0;
+      const liveLayA = runnerA && runnerA.layPrice > 1 ? runnerA.layPrice : 0;
+
+      const calc = calculateDiamondCashout(
+        profitIfTeamAWins,
+        profitIfTeamBWins,
+        liveBackA,
+        liveLayA,
+        minBetLimit
+      );
+      if (!calc.available) {
+        return {
+          ok: false,
+          status: 400,
+          error: calc.reason || 'Cashout unavailable right now.',
+          code: calc.belowMinLimit ? 'MIN_LIMIT' : calc.noOdds ? 'NO_ODDS' : 'BALANCED',
+        };
+      }
+      const side: 'BACK' | 'LAY' = calc.action === 'LAY_TEAM_A' ? 'LAY' : 'BACK';
+      plannedLegs.push({ runnerName: teamAName, side, odds: calc.odds!, stake: calc.stake! });
+      cashoutAction = calc.action!;
+      hedgeOddsUsed = calc.odds!;
+      totalHedgeStake = calc.stake!;
+      equalPnl = calc.cashoutValue!;
+    } else {
+      // 3-Way (or N-Way) Market Cashout: place simultaneous LAY bets on all outcomes with currentPL > minPL + 0.5
+      const outcomes = runnerNames.map((rName) => {
+        const rObj = sourceRunners.find((r) => r.name === rName);
+        return {
+          id: rName,
+          currentPL: pnlByRunner.get(rName) ?? 0,
+          liveLayOdds: rObj && rObj.layPrice > 1 ? rObj.layPrice : 0,
+        };
+      });
+      const calc3 = calculateThreeWayCashout(outcomes, minBetLimit);
+      if (!calc3.available || !calc3.betsToPlace) {
+        return {
+          ok: false,
+          status: 400,
+          error: calc3.reason || '3-Way Cashout unavailable right now.',
+          code: calc3.belowMinLimit ? 'MIN_LIMIT' : calc3.noOdds ? 'NO_ODDS' : 'BALANCED',
+        };
+      }
+      for (const leg of calc3.betsToPlace) {
+        plannedLegs.push({
+          runnerName: leg.selectionId,
+          side: 'LAY',
+          odds: leg.odds,
+          stake: leg.stake,
+        });
+        totalHedgeStake = Math.round((totalHedgeStake + leg.stake) * 100) / 100;
+        if (!hedgeOddsUsed) hedgeOddsUsed = leg.odds;
+      }
+      cashoutAction = plannedLegs.length > 1 ? 'THREE_WAY_LAY' : 'LAY_HEDGE';
+      equalPnl = calc3.cashoutValue!;
+    }
+
+    const beforeExp = computeExpectedExposure(acc.id);
+    const beforeGroupExp = computeMoBmGroupExposure(matchId, marketType, openBets, db.matches);
+    const expectedList = Array.isArray(options?.expectedBets) ? options!.expectedBets! : [];
+
+    let placedHedgeBets: BetRecord[] = [];
+    let deltaExp = 0;
+
+    try {
+      executeAtomicAccountTx(acc, () => {
+        const userTotalBalance = Math.round(((Number(acc.chips) || 0) + (Number(acc.exposure) || 0)) * 100) / 100;
+        const legsBuilt: BetRecord[] = [];
+
+        // Per-leg live validation + atomic insertion (rolls back ALL legs if ANY leg fails)
+        for (let i = 0; i < plannedLegs.length; i++) {
+          const leg = plannedLegs[i];
+          const liveMatch = db.matches.find((m) => m.id === matchId);
+          if (!liveMatch || liveMatch.betLocked) {
+            throw new Error(`Market suspended while placing cashout bet #${i + 1}. Rolled back.`);
+          }
+          const liveList =
+            marketType === 'BM' && liveMatch.bmRunners && liveMatch.bmRunners.length > 0
+              ? liveMatch.bmRunners
+              : liveMatch.runners || [];
+          const liveRunner = liveList.find((r) => r.name === leg.runnerName);
+          if (!liveRunner || liveRunner.suspended) {
+            throw new Error(`Market suspended for ${leg.runnerName} at leg #${i + 1}. Rolled back.`);
+          }
+          const currentMarketOdds = leg.side === 'LAY' ? liveRunner.layPrice : liveRunner.backPrice;
+          if (!currentMarketOdds || currentMarketOdds <= 1) {
+            throw new Error(`Live ${leg.side} odds unavailable for ${leg.runnerName}. Rolled back.`);
+          }
+          const expBet = expectedList.find(
+            (eb) =>
+              eb &&
+              String(eb.selectionId || '').trim().toLowerCase() === leg.runnerName.toLowerCase() &&
+              (!eb.type || String(eb.type).toUpperCase() === leg.side)
+          );
+          if (expBet && Number(expBet.odds) > 1) {
+            const quotedOdds = Number(expBet.odds);
+            if (leg.side === 'LAY' && currentMarketOdds > quotedOdds + 0.02) {
+              throw new Error(`Odds changed for ${leg.runnerName} (${quotedOdds} → ${currentMarketOdds}). Rolled back.`);
+            }
+            if (leg.side === 'BACK' && currentMarketOdds < quotedOdds - 0.02) {
+              throw new Error(`Odds changed for ${leg.runnerName} (${quotedOdds} → ${currentMarketOdds}). Rolled back.`);
+            }
+          }
+
+          const pot =
+            leg.side === 'BACK' ? Math.round((leg.odds - 1) * leg.stake * 100) / 100 : leg.stake;
+          const liab =
+            leg.side === 'BACK' ? leg.stake : Math.round((leg.odds - 1) * leg.stake * 100) / 100;
+
+          const hedgeBet: BetRecord = {
+            id: `bet-co-${Date.now()}-${i}-${Math.floor(Math.random() * 1000)}`,
+            userId: acc.id,
+            username: acc.username,
+            branchName: acc.branchName,
+            sport: match.sport,
+            matchId,
+            matchTitle: match.title,
+            marketType,
+            runnerName: leg.runnerName,
+            side: leg.side,
+            odds: leg.odds,
+            stake: leg.stake,
+            potentialProfit: pot,
+            liability: liab,
+            status: 'MATCHED',
+            pnl: 0,
+            placedAt: now,
+            isCashoutHedge: true,
+            ...(requestId && i === 0 ? { requestId } : {}),
+          };
+          db.bets.unshift(hedgeBet);
+          legsBuilt.push(hedgeBet);
+        }
+
+        const afterExp = computeExpectedExposure(acc.id);
+        deltaExp = Math.round((afterExp - beforeExp) * 100) / 100;
+        const walletCheck = validateWalletForNewBet(userTotalBalance, 0, beforeExp, afterExp);
+        if (!walletCheck.allowed || deltaExp > acc.chips + 0.05) {
+          throw new Error('Insufficient chip balance for required cashout hedge exposure.');
+        }
+
+        acc.chips = walletCheck.remainingAvailableBalance;
+        acc.exposure = walletCheck.updatedTotalExposure;
+        placedHedgeBets = legsBuilt;
+
+        db.ledger.unshift({
+          id: `led-${Date.now()}-com-${matchId}`,
+          accountId: acc.id,
+          username: acc.username,
+          type: 'BET_SETTLED',
+          credit: deltaExp < 0 ? Math.abs(deltaExp) : 0,
+          debit: deltaExp > 0 ? deltaExp : 0,
+          balanceAfter: acc.chips,
+          remark:
+            equalPnl < 0
+              ? `Cashout Auto-Hedge (${cashoutAction} ${totalHedgeStake} @ ${hedgeOddsUsed}, ${placedHedgeBets.length} leg${placedHedgeBets.length > 1 ? 's' : ''}): Book balanced at ${equalPnl} (0 comm on loss · ${match.title})`
+              : `Cashout Auto-Hedge (${cashoutAction} ${totalHedgeStake} @ ${hedgeOddsUsed}, ${placedHedgeBets.length} leg${placedHedgeBets.length > 1 ? 's' : ''}): Book balanced at +${equalPnl} · ${match.title}`,
+          counterparty: 'EXCHANGE_CASHOUT',
+          createdAt: now,
+        });
+
+        reconcileAccountExposure(acc);
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Cashout transaction rolled back.';
+      return { ok: false, status: 400, error: msg, code: 'ROLLED_BACK' };
+    }
+
+    const allMarketBetsNow = db.bets.filter(
+      (b) =>
+        b.userId === acc.id &&
+        b.matchId === matchId &&
+        b.marketType === marketType &&
+        (b.status === 'MATCHED' || b.status === 'OPEN') &&
+        !b.cashoutLocked
+    );
+    const afterGroupExp = computeMoBmGroupExposure(matchId, marketType, allMarketBetsNow, db.matches);
+    const releasedNow = Math.max(0, Math.round((beforeGroupExp - afterGroupExp) * 100) / 100);
+    const commRate = marketType === 'MO' && equalPnl > 0 ? getMatchOddsCommissionPct(acc) : 0;
+    const estCommission = commRate > 0 ? Math.round(equalPnl * (commRate / 100) * 100) / 100 : 0;
+    const netEstimatedPnl = Math.round((equalPnl - estCommission) * 100) / 100;
+
+    const updatedPnlByRunner = new Map<string, number>();
+    for (const rName of runnerNames) {
+      let pnl = 0;
+      for (const b of allMarketBetsNow) {
+        const won =
+          (b.side === 'BACK' && b.runnerName === rName) ||
+          (b.side === 'LAY' && b.runnerName !== rName);
+        pnl += won ? b.potentialProfit : -b.liability;
+      }
+      updatedPnlByRunner.set(rName, Math.round(pnl * 100) / 100);
+    }
+
+    saveDatabase();
+
+    const payload = {
+      ok: true,
+      equalized: true,
+      bookBalanced: true,
+      marketType,
+      matchId,
+      action: cashoutAction,
+      odds: hedgeOddsUsed,
+      stake: totalHedgeStake,
+      betsCashedOut: openBets.length,
+      hedgeBetsPlaced: placedHedgeBets.length,
+      cashoutPnl: equalPnl,
+      cashoutValue: equalPnl,
+      commissionPct: commRate,
+      estimatedCommission: estCommission,
+      netEstimatedPnl,
+      heldExposure: afterGroupExp,
+      releasedNow,
+      pendingCreditAtMatchOff: equalPnl > 0 ? netEstimatedPnl : 0,
+      pnlByRunner: Object.fromEntries(updatedPnlByRunner),
+      account: toPublicAccount(acc),
+      bets: db.bets.filter((b) => b.userId === acc.id),
+      ledger: db.ledger.filter((l) => l.accountId === acc.id),
+    };
+    recordProcessedRequestId(acc.id, requestId, payload);
+
+    return { ok: true, payload };
+  };
+
   app.post('/api/client/bets/:id/cashout', requireAuth, (req: AuthedRequest, res) => {
     const acc = db.accounts.find((a) => a.id === req.auth?.sub);
     if (!acc) {
@@ -3871,7 +4762,7 @@ async function startServer(): Promise<void> {
     }
 
     const bet = db.bets.find((b) => b.id === req.params.id && b.userId === acc.id);
-    if (!bet || bet.status !== 'MATCHED') {
+    if (!bet || (bet.status !== 'MATCHED' && bet.status !== 'OPEN')) {
       res.status(400).json({ error: 'Open matched bet not found.' });
       return;
     }
@@ -3880,89 +4771,20 @@ async function startServer(): Promise<void> {
       return;
     }
     if (bet.marketType === 'FANCY' || bet.marketType === 'CASINO') {
-      res.status(400).json({ error: 'Cash Out is available on Match Odds & Bookmaker bets.' });
+      res.status(400).json({ error: 'Cash Out is available on Match Odds & Bookmaker bets only.' });
       return;
     }
 
-    const match = db.matches.find((m) => m.id === bet.matchId);
-    const sourceRunners = bet.marketType === 'BM' && match?.bmRunners ? match.bmRunners : match?.runners;
-    const runner = sourceRunners?.find((r) => r.name === bet.runnerName);
-    const liveLay = runner ? Math.max(1.02, runner.layPrice) : bet.odds;
-    const liveBack = runner ? Math.max(1.02, runner.backPrice) : bet.odds;
-
-    let rawPnl = 0;
-    if (bet.side === 'BACK') {
-      rawPnl = (bet.odds / liveLay - 1) * bet.stake;
-    } else {
-      rawPnl = (1 - bet.odds / liveBack) * bet.stake;
+    const requestId = String(req.body?.requestId || req.headers['x-idempotency-key'] || '').trim();
+    const result = executeDiamondMarketCashout(acc, bet.matchId, bet.marketType === 'BM' ? 'BM' : 'MO', { requestId });
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error, code: result.code });
+      return;
     }
-    // Clamp cleanly between -liability and potentialProfit
-    const cashoutPnl = Math.max(
-      -bet.liability,
-      Math.min(bet.potentialProfit, Math.round(rawPnl * 100) / 100)
-    );
-    const heldExposure =
-      cashoutPnl < 0 ? Math.min(bet.liability, Math.round(Math.abs(cashoutPnl) * 100) / 100) : 0;
-    const releasedNow = Math.max(0, Math.round((bet.liability - heldExposure) * 100) / 100);
-    const pendingCreditAtMatchOff = cashoutPnl > 0 ? Math.round(cashoutPnl * 100) / 100 : 0;
-    const totalPayout = Math.max(0, Math.round((bet.liability + cashoutPnl) * 100) / 100);
-
-    // Release non-at-risk stake to main ID immediately; keep only the loss amount in exposure
-    if (releasedNow > 0) {
-      acc.exposure = Math.max(0, Math.round((acc.exposure - releasedNow) * 100) / 100);
-      acc.chips = Math.round((acc.chips + releasedNow) * 100) / 100;
-    }
-
-    const now = new Date().toISOString();
-    bet.cashoutLocked = true;
-    bet.cashoutPnl = cashoutPnl;
-    bet.cashoutPayout = totalPayout;
-    bet.cashoutHeldExposure = heldExposure;
-    bet.cashoutReleasedNow = releasedNow;
-    bet.cashoutPendingCredit = pendingCreditAtMatchOff;
-    bet.cashoutAt = now;
-    bet.cashoutCredited = false;
-
-    if (releasedNow > 0) {
-      db.ledger.unshift({
-        id: `led-${Date.now()}-cor-${bet.id}`,
-        accountId: acc.id,
-        username: acc.username,
-        type: 'BET_SETTLED',
-        credit: releasedNow,
-        debit: 0,
-        balanceAfter: acc.chips,
-        remark:
-          cashoutPnl < 0
-            ? `Cash Out Released (${releasedNow} credited, ${heldExposure} held in exposure for -${heldExposure} P/L): ${bet.runnerName} (${bet.matchTitle})`
-            : `Cash Out Stake Released (${releasedNow} credited, +${pendingCreditAtMatchOff} profit pending match off): ${bet.runnerName} (${bet.matchTitle})`,
-        counterparty: 'EXCHANGE_CASHOUT',
-        createdAt: now,
-      });
-    }
-    reconcileAccountExposure(acc);
-    saveDatabase();
-
-    res.json({
-      bet,
-      cashoutLocked: true,
-      pendingMatchEnd: true,
-      cashoutPnl,
-      cashoutPayout: totalPayout,
-      heldExposure,
-      releasedNow,
-      pendingCreditAtMatchOff,
-      account: toPublicAccount(acc),
-      bets: db.bets.filter((b) => b.userId === acc.id),
-      ledger: db.ledger.filter((l) => l.accountId === acc.id),
-    });
+    res.json(result.payload);
   });
 
-  // Equalized Market-Level Cash Out (handles single-side OR both-sides hedged books accurately):
-  // - Computes exact net P/L if each runner wins across all open non-locked MATCHED bets on that market.
-  // - Equalizes BOTH sides to a single guaranteed P/L using live Back/Lay odds (exchange green-book math).
-  // - Immediately releases non-at-risk liability back to main ID chips and holds only |loss| in exposure.
-  // - Positive equalized profit credits to main ID automatically when the match finishes / result callback arrives.
+  // Diamond Exchange Multi-Bet Cash Out (2-Way & 3-Way atomic rollback engine)
   app.post('/api/client/matches/:matchId/cashout-market', requireAuth, (req: AuthedRequest, res) => {
     const acc = db.accounts.find((a) => a.id === req.auth?.sub);
     if (!acc) {
@@ -3976,194 +4798,20 @@ async function startServer(): Promise<void> {
       return;
     }
     const matchId = String(req.params.matchId || '').trim();
-    const marketType = String(req.body?.marketType || 'MO').toUpperCase() === 'BM' ? 'BM' : 'MO';
-    const openBets = db.bets.filter(
-      (b) =>
-        b.userId === acc.id &&
-        b.matchId === matchId &&
-        b.marketType === marketType &&
-        b.status === 'MATCHED' &&
-        !b.cashoutLocked
-    );
-    if (openBets.length === 0) {
-      res.status(400).json({ error: 'No eligible open bets to cash out on this market.' });
+    const rawMt = String(req.body?.marketType || 'MO').toUpperCase();
+    if (rawMt === 'FANCY' || rawMt === 'CASINO') {
+      res.status(400).json({ error: 'Cash Out is available only on Match Odds & Bookmaker markets (not Fancy/Session).' });
       return;
     }
-
-    const match = db.matches.find((m) => m.id === matchId);
-    const sourceRunners =
-      marketType === 'BM' && match?.bmRunners && match.bmRunners.length > 0
-        ? match.bmRunners
-        : match?.runners || [];
-
-    // Unique runner list from market + any runner present in openBets
-    const runnerNames: string[] = [];
-    const seenRunners = new Set<string>();
-    for (const r of sourceRunners) {
-      if (r.name && !seenRunners.has(r.name)) {
-        seenRunners.add(r.name);
-        runnerNames.push(r.name);
-      }
-    }
-    for (const b of openBets) {
-      if (b.runnerName && !seenRunners.has(b.runnerName)) {
-        seenRunners.add(b.runnerName);
-        runnerNames.push(b.runnerName);
-      }
-    }
-    if (runnerNames.length === 0) {
-      res.status(400).json({ error: 'Market runners unavailable for cash out.' });
+    const marketType: 'MO' | 'BM' = rawMt === 'BM' ? 'BM' : 'MO';
+    const requestId = String(req.body?.requestId || req.headers['x-idempotency-key'] || '').trim();
+    const expectedBets = Array.isArray(req.body?.expectedBets) ? req.body.expectedBets : undefined;
+    const result = executeDiamondMarketCashout(acc, matchId, marketType, { requestId, expectedBets });
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error, code: result.code });
       return;
     }
-
-    // Net P/L if each runner wins across ALL open bets (supports both-sides positions!)
-    const pnlByRunner = new Map<string, number>();
-    for (const rName of runnerNames) {
-      let pnl = 0;
-      for (const b of openBets) {
-        const won = (b.side === 'BACK' && b.runnerName === rName) || (b.side === 'LAY' && b.runnerName !== rName);
-        pnl += won ? b.potentialProfit : -b.liability;
-      }
-      pnlByRunner.set(rName, Math.round(pnl * 100) / 100);
-    }
-
-    const pnlValues = runnerNames.map((n) => pnlByRunner.get(n) ?? 0);
-    const minP = Math.min(...pnlValues);
-    const maxP = Math.max(...pnlValues);
-    const totalOriginalLiability = Math.round(
-      openBets.reduce((s, b) => s + Math.max(0, Number(b.liability) || 0), 0) * 100
-    ) / 100;
-
-    let rawEqualPnl = minP;
-    if (Math.abs(maxP - minP) < 0.01) {
-      rawEqualPnl = minP;
-    } else if (runnerNames.length === 2) {
-      const [r0, r1] = runnerNames;
-      const p0 = pnlByRunner.get(r0) ?? 0;
-      const p1 = pnlByRunner.get(r1) ?? 0;
-      const leaderName = p0 >= p1 ? r0 : r1;
-      const trailerName = p0 >= p1 ? r1 : r0;
-      const pLeader = Math.max(p0, p1);
-      const pTrailer = Math.min(p0, p1);
-      const leaderRunner = sourceRunners.find((r) => r.name === leaderName);
-      const trailerRunner = sourceRunners.find((r) => r.name === trailerName);
-      const liveLayLeader = leaderRunner && leaderRunner.layPrice > 1.01 ? leaderRunner.layPrice : 0;
-      const liveBackTrailer = trailerRunner && trailerRunner.backPrice > 1.01 ? trailerRunner.backPrice : 0;
-      if (liveLayLeader > 1.01) {
-        rawEqualPnl = pTrailer + (pLeader - pTrailer) / liveLayLeader;
-      } else if (liveBackTrailer > 1.01) {
-        rawEqualPnl = pLeader - (pLeader - pTrailer) / liveBackTrailer;
-      } else if (openBets.length === 1) {
-        const b = openBets[0];
-        const r = sourceRunners.find((x) => x.name === b.runnerName);
-        const lLay = r && r.layPrice > 1.01 ? r.layPrice : b.odds;
-        const lBack = r && r.backPrice > 1.01 ? r.backPrice : b.odds;
-        rawEqualPnl = b.side === 'BACK' ? (b.odds / lLay - 1) * b.stake : (1 - b.odds / lBack) * b.stake;
-      } else {
-        rawEqualPnl = (pLeader + pTrailer) / 2;
-      }
-    } else {
-      // Multi-runner (3+) green-book equalizer using normalized implied probabilities
-      let weightSum = 0;
-      let weightedPnl = 0;
-      for (const rName of runnerNames) {
-        const rObj = sourceRunners.find((r) => r.name === rName);
-        const refOdds = rObj && rObj.backPrice > 1.01 ? rObj.backPrice : rObj && rObj.layPrice > 1.01 ? rObj.layPrice : 0;
-        if (refOdds > 1.01) {
-          const w = 1 / refOdds;
-          weightSum += w;
-          weightedPnl += w * (pnlByRunner.get(rName) ?? 0);
-        }
-      }
-      rawEqualPnl = weightSum > 0 ? weightedPnl / weightSum : minP;
-    }
-
-    const equalPnl = Math.max(
-      -totalOriginalLiability,
-      Math.max(minP, Math.min(maxP, Math.round(rawEqualPnl * 100) / 100))
-    );
-    const totalHeldExposure =
-      equalPnl < 0 ? Math.min(totalOriginalLiability, Math.round(Math.abs(equalPnl) * 100) / 100) : 0;
-    const totalReleasedNow = Math.max(0, Math.round((totalOriginalLiability - totalHeldExposure) * 100) / 100);
-    const totalPendingCredit = equalPnl > 0 ? Math.round(equalPnl * 100) / 100 : 0;
-    const totalPayout = Math.max(0, Math.round((totalOriginalLiability + equalPnl) * 100) / 100);
-
-    // Distribute exact totals across openBets proportionally (last bet gets rounding remainder)
-    const now = new Date().toISOString();
-    let remPnl = equalPnl;
-    let remHeld = totalHeldExposure;
-    let remRel = totalReleasedNow;
-    let remPend = totalPendingCredit;
-
-    openBets.forEach((b, idx) => {
-      const isLast = idx === openBets.length - 1;
-      const weight = totalOriginalLiability > 0 ? b.liability / totalOriginalLiability : 1 / openBets.length;
-      const sharePnl = isLast ? Math.round(remPnl * 100) / 100 : Math.round(equalPnl * weight * 100) / 100;
-      const shareHeld = isLast
-        ? Math.max(0, Math.round(remHeld * 100) / 100)
-        : Math.max(0, Math.round(totalHeldExposure * weight * 100) / 100);
-      const shareRel = isLast
-        ? Math.max(0, Math.round(remRel * 100) / 100)
-        : Math.max(0, Math.round(totalReleasedNow * weight * 100) / 100);
-      const sharePend = isLast
-        ? Math.max(0, Math.round(remPend * 100) / 100)
-        : Math.max(0, Math.round(totalPendingCredit * weight * 100) / 100);
-
-      remPnl = Math.round((remPnl - sharePnl) * 100) / 100;
-      remHeld = Math.round((remHeld - shareHeld) * 100) / 100;
-      remRel = Math.round((remRel - shareRel) * 100) / 100;
-      remPend = Math.round((remPend - sharePend) * 100) / 100;
-
-      b.cashoutLocked = true;
-      b.cashoutPnl = sharePnl;
-      b.cashoutHeldExposure = shareHeld;
-      b.cashoutReleasedNow = shareRel;
-      b.cashoutPendingCredit = sharePend;
-      b.cashoutPayout = Math.max(0, Math.round((shareRel + sharePend) * 100) / 100);
-      b.cashoutAt = now;
-      b.cashoutCredited = false;
-    });
-
-    if (totalReleasedNow > 0) {
-      acc.chips = Math.round((acc.chips + totalReleasedNow) * 100) / 100;
-      db.ledger.unshift({
-        id: `led-${Date.now()}-com-${matchId}`,
-        accountId: acc.id,
-        username: acc.username,
-        type: 'BET_SETTLED',
-        credit: totalReleasedNow,
-        debit: 0,
-        balanceAfter: acc.chips,
-        remark:
-          equalPnl < 0
-            ? `Equalized Cash Out (${openBets.length} bet${openBets.length > 1 ? 's' : ''}, ${equalPnl} equal P/L on both sides): ${totalReleasedNow} credited to main ID, ${totalHeldExposure} held in exposure until match complete (${match?.title || matchId})`
-            : `Equalized Cash Out (${openBets.length} bet${openBets.length > 1 ? 's' : ''}, +${equalPnl} equal P/L on both sides): ${totalReleasedNow} released to main ID, +${totalPendingCredit} profit credits on match complete (${match?.title || matchId})`,
-        counterparty: 'EXCHANGE_CASHOUT',
-        createdAt: now,
-      });
-    }
-
-    reconcileAccountExposure(acc);
-    saveDatabase();
-
-    res.json({
-      ok: true,
-      equalized: true,
-      marketType,
-      matchId,
-      betsCashedOut: openBets.length,
-      cashoutLocked: true,
-      pendingMatchEnd: true,
-      cashoutPnl: equalPnl,
-      cashoutPayout: totalPayout,
-      heldExposure: totalHeldExposure,
-      releasedNow: totalReleasedNow,
-      pendingCreditAtMatchOff: totalPendingCredit,
-      pnlByRunner: Object.fromEntries(pnlByRunner),
-      account: toPublicAccount(acc),
-      bets: db.bets.filter((b) => b.userId === acc.id),
-      ledger: db.ledger.filter((l) => l.accountId === acc.id),
-    });
+    res.json(result.payload);
   });
 
   // Instant Real-Chip Casino Game Play (Profit -> Client ID; House outcome -> Upline)
@@ -7194,31 +7842,37 @@ async function startServer(): Promise<void> {
     let voidedBetsCount = 0;
     if (voidOpenBets) {
       const openBets = db.bets.filter((b) => branchScopeIds.has(b.userId) && b.status === 'MATCHED');
+      const expBeforeByUser = new Map<string, number>();
       for (const bet of openBets) {
-        const user = db.accounts.find((a) => a.id === bet.userId);
-        if (!user) continue;
-        const remainingExp =
-          bet.cashoutLocked && typeof bet.cashoutHeldExposure === 'number'
-            ? Math.max(0, Math.round(bet.cashoutHeldExposure * 100) / 100)
-            : bet.liability;
+        if (!expBeforeByUser.has(bet.userId)) {
+          expBeforeByUser.set(bet.userId, computeExpectedExposure(bet.userId));
+        }
         bet.status = 'VOID';
         bet.pnl = 0;
         bet.cashoutLocked = false;
-        user.exposure = Math.max(0, Math.round((user.exposure - remainingExp) * 100) / 100);
-        user.chips = Math.round((user.chips + remainingExp) * 100) / 100;
-        db.ledger.unshift({
-          id: `led-${Date.now()}-mv-${bet.id}`,
-          accountId: user.id,
-          username: user.username,
-          type: 'BET_SETTLED',
-          credit: remainingExp,
-          debit: 0,
-          balanceAfter: user.chips,
-          remark: `Branch Mass-Settle Void: ${bet.matchTitle} (${bet.runnerName})`,
-          counterparty: caller.username,
-          createdAt: now,
-        });
         voidedBetsCount += 1;
+      }
+      for (const [uid, beforeExp] of expBeforeByUser.entries()) {
+        const user = db.accounts.find((a) => a.id === uid);
+        if (!user) continue;
+        const afterExp = computeExpectedExposure(user.id);
+        const releasedExp = Math.max(0, Math.round((beforeExp - afterExp) * 100) / 100);
+        user.exposure = afterExp;
+        user.chips = Math.round((user.chips + releasedExp) * 100) / 100;
+        if (releasedExp > 0) {
+          db.ledger.unshift({
+            id: `led-${Date.now()}-mv-${uid}`,
+            accountId: user.id,
+            username: user.username,
+            type: 'BET_SETTLED',
+            credit: releasedExp,
+            debit: 0,
+            balanceAfter: user.chips,
+            remark: `Branch Mass-Settle Void (${releasedExp} exposure returned)`,
+            counterparty: caller.username,
+            createdAt: now,
+          });
+        }
       }
     }
 
@@ -7446,7 +8100,7 @@ async function startServer(): Promise<void> {
     if (typeof req.body?.hasFancy === 'boolean') match.hasFancy = req.body.hasFancy;
     if (Array.isArray(req.body?.runners)) match.runners = req.body.runners;
 
-    // Credit any locked Cash Out bets once the match is switched OFF (live -> off)
+    // Credit any locked Cash Out bets AND finalize any equalized MO/BM books once the match is switched OFF (live -> off)
     let creditedCashoutCount = 0;
     if (wasLive && match.isLive === false) {
       const now = new Date().toISOString();
@@ -7458,6 +8112,54 @@ async function startServer(): Promise<void> {
         if (!user) continue;
         creditLockedCashoutBet(bet, user, req.auth?.username || 'EXCHANGE_CASHOUT', 'Match Off', now);
         creditedCashoutCount += 1;
+      }
+
+      // Also auto-finalize any balanced auto-hedged MO/BM market books where Profit_A == Profit_B
+      const activeMoBm = db.bets.filter(
+        (b) =>
+          b.matchId === match.id &&
+          b.status === 'MATCHED' &&
+          !b.cashoutLocked &&
+          (b.marketType === 'MO' || b.marketType === 'BM')
+      );
+      const userMktGroups = new Map<string, { userId: string; marketType: 'MO' | 'BM'; bets: BetRecord[] }>();
+      for (const b of activeMoBm) {
+        const mt = b.marketType === 'BM' ? 'BM' : 'MO';
+        const k = `${b.userId}::${mt}`;
+        let g = userMktGroups.get(k);
+        if (!g) {
+          g = { userId: b.userId, marketType: mt, bets: [] };
+          userMktGroups.set(k, g);
+        }
+        g.bets.push(b);
+      }
+      for (const grp of userMktGroups.values()) {
+        const user = db.accounts.find((a) => a.id === grp.userId);
+        if (!user) continue;
+        const rNames = getMarketRunnerNamesFromMatches(match.id, grp.marketType, grp.bets, db.matches);
+        if (rNames.length < 2) continue;
+        const pnls = rNames.map((rName) =>
+          grp.bets.reduce((sum, b) => {
+            const won = (b.side === 'BACK' && b.runnerName === rName) || (b.side === 'LAY' && b.runnerName !== rName);
+            return sum + (won ? b.potentialProfit : -b.liability);
+          }, 0)
+        );
+        const minP = Math.min(...pnls);
+        const maxP = Math.max(...pnls);
+        if (Math.abs(maxP - minP) < 1) {
+          settleUserMatchMarketGroup(
+            user,
+            grp.bets,
+            match.id,
+            grp.marketType,
+            rNames[0],
+            false,
+            req.auth?.username || 'EXCHANGE_CASHOUT',
+            'Balanced Cashout Match Off',
+            now
+          );
+          creditedCashoutCount += grp.bets.length;
+        }
       }
     }
 
@@ -7526,47 +8228,85 @@ async function startServer(): Promise<void> {
       return;
     }
 
-    const remainingExp =
-      bet.cashoutLocked && typeof bet.cashoutHeldExposure === 'number'
-        ? Math.max(0, Math.round(bet.cashoutHeldExposure * 100) / 100)
-        : bet.liability;
-    user.exposure = Math.max(0, Math.round((user.exposure - remainingExp) * 100) / 100);
-    let payout = 0;
+    const beforeExp = computeExpectedExposure(user.id);
+    let grossPnl = 0;
+    let isVoidOutcome = false;
     if (outcome === 'WON') {
       bet.status = 'SETTLED_WON';
-      bet.pnl = bet.potentialProfit;
-      payout = bet.liability + bet.potentialProfit;
-      user.myPL = Math.round((user.myPL + bet.potentialProfit) * 100) / 100;
-      user.settlementBalance = Math.round((user.settlementBalance + bet.potentialProfit) * 100) / 100;
-      applyUplinePLFlow(user, bet.potentialProfit);
+      grossPnl = bet.potentialProfit;
+      bet.pnl = grossPnl;
     } else if (outcome === 'LOST') {
       bet.status = 'SETTLED_LOST';
-      bet.pnl = -bet.liability;
-      payout = 0;
-      user.myPL = Math.round((user.myPL - bet.liability) * 100) / 100;
-      user.settlementBalance = Math.round((user.settlementBalance - bet.liability) * 100) / 100;
-      applyUplinePLFlow(user, -bet.liability);
+      grossPnl = -bet.liability;
+      bet.pnl = grossPnl;
     } else {
       bet.status = 'VOID';
       bet.pnl = 0;
       bet.cashoutLocked = false;
-      payout = remainingExp;
+      isVoidOutcome = true;
     }
 
-    user.chips = Math.round((user.chips + payout) * 100) / 100;
+    const afterExp = computeExpectedExposure(user.id);
+    const expDelta = Math.round((beforeExp - afterExp) * 100) / 100;
+    const releasedExp = Math.max(0, expDelta);
+    user.exposure = afterExp;
+
+    if (isVoidOutcome) {
+      user.chips = Math.max(0, Math.round((user.chips + expDelta) * 100) / 100);
+      db.ledger.unshift({
+        id: `led-${Date.now()}`,
+        accountId: user.id,
+        username: user.username,
+        type: 'BET_SETTLED',
+        credit: releasedExp,
+        debit: 0,
+        balanceAfter: user.chips,
+        remark: `Bet VOID: ${bet.matchTitle} (${bet.runnerName})`,
+        counterparty: req.auth.username,
+        createdAt: new Date().toISOString(),
+      });
+    } else {
+      const commRate = bet.marketType === 'MO' && grossPnl > 0 ? getMatchOddsCommissionPct(user) : 0;
+      const commAmt = commRate > 0 ? Math.round(grossPnl * (commRate / 100) * 100) / 100 : 0;
+      const netClientPnl = Math.round((grossPnl - commAmt) * 100) / 100;
+      bet.pnl = netClientPnl;
+      const grossPayout = Math.max(0, Math.round((expDelta + grossPnl) * 100) / 100);
+
+      user.myPL = Math.round((user.myPL + netClientPnl) * 100) / 100;
+      user.settlementBalance = Math.round((user.settlementBalance + netClientPnl) * 100) / 100;
+      applyUplinePLFlow(user, grossPnl, { marketType: bet.marketType });
+      user.chips = Math.max(0, Math.round((user.chips + expDelta + netClientPnl) * 100) / 100);
+
+      const nowIso = new Date().toISOString();
+      db.ledger.unshift({
+        id: `led-${Date.now()}`,
+        accountId: user.id,
+        username: user.username,
+        type: 'BET_SETTLED',
+        credit: grossPayout,
+        debit: 0,
+        balanceAfter: Math.round((user.chips + commAmt) * 100) / 100,
+        remark: `Bet ${outcome}: ${bet.matchTitle} (${bet.runnerName})`,
+        counterparty: req.auth.username,
+        createdAt: nowIso,
+      });
+      if (commAmt > 0) {
+        db.ledger.unshift({
+          id: `led-${Date.now()}-comm`,
+          accountId: user.id,
+          username: user.username,
+          type: 'COMMISSION',
+          credit: 0,
+          debit: commAmt,
+          balanceAfter: user.chips,
+          remark: `Diamond Commission (${commRate}% on Match Odds Net Profit +${grossPnl}): -${commAmt}`,
+          counterparty: req.auth.username,
+          createdAt: nowIso,
+        });
+      }
+    }
+
     reconcileAccountExposure(user);
-    db.ledger.unshift({
-      id: `led-${Date.now()}`,
-      accountId: user.id,
-      username: user.username,
-      type: 'BET_SETTLED',
-      credit: payout,
-      debit: 0,
-      balanceAfter: user.chips,
-      remark: `Bet ${outcome}: ${bet.matchTitle} (${bet.runnerName})`,
-      counterparty: req.auth.username,
-      createdAt: new Date().toISOString(),
-    });
     saveDatabase();
     res.json({ bet });
   });
@@ -7593,6 +8333,8 @@ async function startServer(): Promise<void> {
     const now = new Date().toISOString();
 
     let creditedCashoutCount = 0;
+    const groupedMoBm = new Map<string, { userId: string; marketType: 'MO' | 'BM'; bets: BetRecord[] }>();
+
     for (const bet of openBets) {
       const user = db.accounts.find((a) => a.id === bet.userId);
       if (!user) continue;
@@ -7600,6 +8342,17 @@ async function startServer(): Promise<void> {
       if (!isVoid && bet.cashoutLocked) {
         creditLockedCashoutBet(bet, user, req.auth.username, 'Match Off/Settled', now);
         creditedCashoutCount += 1;
+        continue;
+      }
+
+      if (!bet.cashoutLocked && (bet.marketType === 'MO' || bet.marketType === 'BM')) {
+        const key = `${bet.userId}::${bet.marketType}`;
+        let grp = groupedMoBm.get(key);
+        if (!grp) {
+          grp = { userId: bet.userId, marketType: bet.marketType, bets: [] };
+          groupedMoBm.set(key, grp);
+        }
+        grp.bets.push(bet);
         continue;
       }
 
@@ -7624,14 +8377,14 @@ async function startServer(): Promise<void> {
           payout = bet.liability + bet.potentialProfit;
           user.myPL = Math.round((user.myPL + bet.potentialProfit) * 100) / 100;
           user.settlementBalance = Math.round((user.settlementBalance + bet.potentialProfit) * 100) / 100;
-          applyUplinePLFlow(user, bet.potentialProfit);
+          applyUplinePLFlow(user, bet.potentialProfit, { marketType: bet.marketType });
         } else {
           bet.status = 'SETTLED_LOST';
           bet.pnl = -bet.liability;
           payout = 0;
           user.myPL = Math.round((user.myPL - bet.liability) * 100) / 100;
           user.settlementBalance = Math.round((user.settlementBalance - bet.liability) * 100) / 100;
-          applyUplinePLFlow(user, -bet.liability);
+          applyUplinePLFlow(user, -bet.liability, { marketType: bet.marketType });
         }
       }
 
@@ -7649,6 +8402,23 @@ async function startServer(): Promise<void> {
         counterparty: req.auth.username,
         createdAt: now,
       });
+    }
+
+    for (const grp of groupedMoBm.values()) {
+      const user = db.accounts.find((a) => a.id === grp.userId);
+      if (!user) continue;
+      settleUserMatchMarketGroup(
+        user,
+        grp.bets,
+        match.id,
+        grp.marketType,
+        winnerRunner,
+        isVoid,
+        req.auth.username,
+        'Match Settled',
+        now
+      );
+      reconcileAccountExposure(user);
     }
 
     match.betLocked = true;
@@ -11864,6 +12634,23 @@ async function startServer(): Promise<void> {
         }
       }
     }
+    const syncMatchObj = db.matches.find((m) => m.id.startsWith('dm-') && m.id.endsWith(`-${gmid}`));
+    if (syncMatchObj) {
+      if (Array.isArray(parsed.runners) && parsed.runners.length > 0) {
+        syncMatchObj.runners = parsed.runners;
+      }
+      if (Array.isArray(parsed.bmRunners) && parsed.bmRunners.length > 0) {
+        syncMatchObj.bmRunners = parsed.bmRunners;
+        syncMatchObj.hasBM = true;
+      }
+      if (Array.isArray(parsed.miniBmRunners) && parsed.miniBmRunners.length > 0) {
+        syncMatchObj.miniBmRunners = parsed.miniBmRunners;
+        if (parsed.miniBmTitle) syncMatchObj.miniBmTitle = parsed.miniBmTitle;
+      }
+      if (Array.isArray(parsed.tossRunners) && parsed.tossRunners.length > 0) {
+        syncMatchObj.tossRunners = parsed.tossRunners;
+      }
+    }
     const responseBody = attachParsed(result.data, parsed);
     diamondGameDataCache.set(cacheKey, { data: responseBody, fetchedAt: Date.now() });
     res.json(responseBody);
@@ -11993,6 +12780,16 @@ async function startServer(): Promise<void> {
       const hasStructuredPeers = Boolean(
         obj.innings || obj.recentOvers || obj.batters || obj.homeTeam || obj.awayTeam || obj.sportDetails || obj.detail
       );
+      const rawGtype = String(obj.gtype || obj.mname || '').trim().toLowerCase();
+      const isBettingMarketNode =
+        Array.isArray(obj.odds) ||
+        Array.isArray(obj.oddDatas) ||
+        /^(fancy|fancy1|fancy2|session|normal|oddeven|odd_even|meter|khado|khadda|bookmaker|match_odds|toss|mini_bookmaker|line)$/i.test(
+          rawGtype
+        );
+      if (isBettingMarketNode && !obj.spnnation1 && !obj.spnnation2 && !obj.score1 && !obj.score2) {
+        return;
+      }
       for (const k of Object.keys(obj)) {
         if (roots.length >= MAX_ROOTS) break;
         // Skip duplicated raw JSON blob strings when sibling structured fields exist so traversal budget isn't exhausted
@@ -12015,6 +12812,25 @@ async function startServer(): Promise<void> {
             return v.trim();
           }
           if (typeof v === 'number' && Number.isFinite(v)) return String(v);
+        }
+      }
+      return '';
+    };
+    const pickAlphaStr = (...keys: string[]): string => {
+      for (const r of roots) {
+        for (const k of keys) {
+          const v = r?.[k];
+          if (typeof v === 'string') {
+            const trimmed = v.trim();
+            if (
+              trimmed &&
+              trimmed.toLowerCase() !== 'null' &&
+              trimmed.toLowerCase() !== 'undefined' &&
+              !/^\d+$/.test(trimmed)
+            ) {
+              return trimmed;
+            }
+          }
         }
       }
       return '';
@@ -12044,32 +12860,57 @@ async function startServer(): Promise<void> {
       roots.find((r) => r && (Array.isArray(r.innings) || Array.isArray(r.recentOvers) || r.overCompleted !== undefined)) ||
       null;
 
+    const isJunkTeamName = (name: string): boolean => {
+      const s = name.trim();
+      if (!s || /^\d+$/.test(s) || s.length > 48) return true;
+      return /\b(\d+\s*over|over\s*run|runs?\s+in\s+\d+|session|fancy|wicket\s+lost|boundary|odd\/even|odd\s*even|khado|khadda|meter|only\s+over)\b/i.test(
+        s
+      );
+    };
+
     let team1 = String(p3Detail?.homeTeam?.name || p3MatchMeta?.home?.name || '').trim() ||
-      pickStr('spnnation1', 'team1', 'team1_name', 'team_a', 't1name', 'homeTeam', 'home_name', 'nation1', 'name1');
+      pickAlphaStr('spnnation1', 'team1', 'team1_name', 'team_a', 't1name', 'homeTeam', 'home_name', 'nation1');
     let team2 = String(p3Detail?.awayTeam?.name || p3MatchMeta?.away?.name || '').trim() ||
-      pickStr('spnnation2', 'team2', 'team2_name', 'team_b', 't2name', 'awayTeam', 'away_name', 'nation2', 'name2');
+      pickAlphaStr('spnnation2', 'team2', 'team2_name', 'team_b', 't2name', 'awayTeam', 'away_name', 'nation2');
+    if (isJunkTeamName(team1)) team1 = '';
+    if (isJunkTeamName(team2)) team2 = '';
     let score1 = pickStr('score1', 'team1_score', 'score_a', 'a_score', 't1score', 'homeScore', 'home_score', 's1', 'sc1');
     let score2 = pickStr('score2', 'team2_score', 'score_b', 'b_score', 't2score', 'awayScore', 'away_score', 's2', 'sc2');
 
     // Handle nested team objects like { team1: { name, runs, wickets, overs } } or { home: {...}, away: {...} }
     for (const r of roots) {
       if ((!team1 || !score1) && r?.team1 && typeof r.team1 === 'object') {
-        if (!team1 && typeof r.team1.name === 'string') team1 = r.team1.name.trim();
+        const n1 = typeof r.team1.name === 'string' ? r.team1.name.trim() : '';
+        if (!team1 && n1 && !isJunkTeamName(n1)) team1 = n1;
         if (!score1) score1 = formatTeamScoreObj(r.team1);
       }
       if ((!team2 || !score2) && r?.team2 && typeof r.team2 === 'object') {
-        if (!team2 && typeof r.team2.name === 'string') team2 = r.team2.name.trim();
+        const n2 = typeof r.team2.name === 'string' ? r.team2.name.trim() : '';
+        if (!team2 && n2 && !isJunkTeamName(n2)) team2 = n2;
         if (!score2) score2 = formatTeamScoreObj(r.team2);
       }
       if ((!team1 || !score1) && r?.home && typeof r.home === 'object') {
-        if (!team1 && typeof r.home.name === 'string') team1 = r.home.name.trim();
+        const h1 = typeof r.home.name === 'string' ? r.home.name.trim() : '';
+        if (!team1 && h1 && !isJunkTeamName(h1)) team1 = h1;
         if (!score1) score1 = formatTeamScoreObj(r.home);
       }
       if ((!team2 || !score2) && r?.away && typeof r.away === 'object') {
-        if (!team2 && typeof r.away.name === 'string') team2 = r.away.name.trim();
+        const a2 = typeof r.away.name === 'string' ? r.away.name.trim() : '';
+        if (!team2 && a2 && !isJunkTeamName(a2)) team2 = a2;
         if (!score2) score2 = formatTeamScoreObj(r.away);
       }
-      if (!score1) {
+      if (
+        !score1 &&
+        (typeof r?.score === 'string' ||
+          r?.wickets !== undefined ||
+          r?.wkt !== undefined ||
+          r?.wicket !== undefined ||
+          r?.w !== undefined ||
+          r?.overs !== undefined ||
+          r?.ov !== undefined ||
+          r?.over !== undefined ||
+          r?.o !== undefined)
+      ) {
         const directScore = formatTeamScoreObj(r);
         if (directScore) score1 = directScore;
       }
@@ -12077,7 +12918,7 @@ async function startServer(): Promise<void> {
         const r1 = r?.runs1 ?? r?.run1;
         const w1 = r?.wickets1 ?? r?.wkt1 ?? r?.wickets;
         const o1 = r?.overs1 ?? r?.over1 ?? r?.overs;
-        if (r1 !== undefined && String(r1).trim() !== '') {
+        if (r1 !== undefined && String(r1).trim() !== '' && (w1 !== undefined || o1 !== undefined)) {
           score1 = `${r1}${w1 !== undefined && String(w1).trim() !== '' ? `/${w1}` : ''}${o1 !== undefined && String(o1).trim() !== '' ? ` (${o1})` : ''}`;
         }
       }
@@ -12085,7 +12926,7 @@ async function startServer(): Promise<void> {
         const r2 = r?.runs2 ?? r?.run2;
         const w2 = r?.wickets2 ?? r?.wkt2;
         const o2 = r?.overs2 ?? r?.over2;
-        if (r2 !== undefined && String(r2).trim() !== '') {
+        if (r2 !== undefined && String(r2).trim() !== '' && (w2 !== undefined || o2 !== undefined)) {
           score2 = `${r2}${w2 !== undefined && String(w2).trim() !== '' ? `/${w2}` : ''}${o2 !== undefined && String(o2).trim() !== '' ? ` (${o2})` : ''}`;
         }
       }
@@ -12321,15 +13162,16 @@ async function startServer(): Promise<void> {
     const isPlaceholderStatus = (txt: string) => {
       const s = txt.trim().toUpperCase();
       if (!s) return true;
+      if (/^\d+$/.test(s)) return true;
       return (
-        ['OPEN', 'ACTIVE', 'SUSPENDED', 'TRUE', 'FALSE', 'SUCCESS', 'OK', 'LIVE', 'SCHEDULED', 'INPLAY', 'IN_PLAY', 'UPCOMING', 'PREMATCH', 'PRE_MATCH', 'CLOSED', 'NOT_STARTED'].includes(s) ||
+        ['OPEN', 'ACTIVE', 'SUSPENDED', 'TRUE', 'FALSE', 'SUCCESS', 'OK', 'LIVE', 'SCHEDULED', 'INPLAY', 'IN_PLAY', 'UPCOMING', 'PREMATCH', 'PRE_MATCH', 'CLOSED', 'NOT_STARTED', 'FANCY', 'BOOKMAKER'].includes(s) ||
         /^(LIVE\s*)?MATCH\s*DATA\s*FEED$/i.test(txt.trim()) ||
         /^DATA\s*FEED$/i.test(txt.trim()) ||
         /^LIVE\s*SCORE(BOARD|CARD)?$/i.test(txt.trim()) ||
         /^SCORE(BOARD|CARD)?\s*FEED$/i.test(txt.trim())
       );
     };
-    let ballStatusRaw = pickStr(
+    let ballStatusRaw = pickAlphaStr(
       'spnballrunningstatus',
       'ballRunningStatus',
       'ball_running_status',
@@ -12344,7 +13186,7 @@ async function startServer(): Promise<void> {
     if (isPlaceholderStatus(ballStatusRaw)) ballStatusRaw = '';
     let statusText =
       String(p3SportDetails?.resultText || p3SportDetails?.need || '').trim() ||
-      pickStr(
+      pickAlphaStr(
         'resultText',
         'need',
         'spnmessage',
@@ -12354,17 +13196,20 @@ async function startServer(): Promise<void> {
         'message',
         'matchStatus',
         'match_status',
-        'score',
         'status'
       );
     if (isPlaceholderStatus(statusText)) {
       statusText = p3InningsBreak ? 'Innings Break' : '';
     }
-    const toss = pickStr('toss', 'spntoss', 'toss_info', 'toss_result');
+    const toss = pickAlphaStr('toss', 'spntoss', 'toss_info', 'toss_result');
     const venueParts = [String(p3Detail?.venue || '').trim(), String(p3Detail?.venueCity || '').trim()].filter(Boolean);
-    const venue = venueParts.length > 0 ? venueParts.join(', ') : pickStr('venue', 'stadium', 'ground');
-    let matchFormat = pickStr('matchFormat', 'match_format', 'format', 'matchType', 'match_type', 'gtype');
-    if (/^(match|game|live|sports|sport)$/i.test(matchFormat.trim())) {
+    const venue = venueParts.length > 0 ? venueParts.join(', ') : pickAlphaStr('venue', 'stadium', 'ground');
+    let matchFormat = pickAlphaStr('matchFormat', 'match_format', 'format', 'matchType', 'match_type', 'gtype');
+    if (
+      /^(match|game|live|sports|sport|fancy|fancy1|fancy2|bookmaker|match_odds|session|normal|oddeven|odd_even|meter|khado|khadda|toss|mini_bookmaker|open|active|suspended)$/i.test(
+        matchFormat.trim()
+      )
+    ) {
       matchFormat = '';
     }
     const p3Gender = String(p3Detail?.gender || '').trim();
@@ -13068,7 +13913,15 @@ async function startServer(): Promise<void> {
     }
 
     const hasData = Boolean(
-      team1 || team2 || score1 || score2 || statusText || lastBalls.length > 0 || batsmen.length > 0 || bowlers.length > 0 || playingXI.length > 0
+      isScorePopulated(score1) ||
+        isScorePopulated(score2) ||
+        statusText ||
+        toss ||
+        venue ||
+        lastBalls.length > 0 ||
+        batsmen.length > 0 ||
+        bowlers.length > 0 ||
+        playingXI.length > 0
     );
     if (!hasData) return null;
     return {
@@ -13157,8 +14010,6 @@ async function startServer(): Promise<void> {
 
     if (needsEnrich) {
       const siblingQueries: Array<{ ep: string; q: Record<string, string | undefined> }> = [
-        { ep: '/api/v/gamedataPrivate', q: { etId, gmid } },
-        { ep: '/api/v/gamedataPrivate', q: { sid: etId, gmid } },
         { ep: '/api/v/scorecard', q: { gmid, etId } },
         { ep: '/api/v/scorecard', q: { gmid, sid: etId } },
         { ep: '/vazirexch/scorecard', q: { gmid } },
@@ -14439,6 +15290,7 @@ async function startServer(): Promise<void> {
         if (!decision.decided) continue;
 
         const now = new Date().toISOString();
+        const autoMoBmGroups = new Map<string, { userId: string; marketType: 'MO' | 'BM'; bets: BetRecord[] }>();
         for (const bet of openBets) {
           const user = db.accounts.find((a) => a.id === bet.userId);
           if (!user) continue;
@@ -14447,6 +15299,17 @@ async function startServer(): Promise<void> {
             creditLockedCashoutBet(bet, user, 'AUTO_RESULT_CALLBACK', `Match Result: ${decision.winnerRunner}`, now);
             settledBets += 1;
             dbDirty = true;
+            continue;
+          }
+
+          if (!bet.cashoutLocked && (bet.marketType === 'MO' || bet.marketType === 'BM')) {
+            const k = `${bet.userId}::${bet.marketType}`;
+            let grp = autoMoBmGroups.get(k);
+            if (!grp) {
+              grp = { userId: bet.userId, marketType: bet.marketType, bets: [] };
+              autoMoBmGroups.set(k, grp);
+            }
+            grp.bets.push(bet);
             continue;
           }
 
@@ -14471,14 +15334,14 @@ async function startServer(): Promise<void> {
               payout = bet.liability + bet.potentialProfit;
               user.myPL = Math.round((user.myPL + bet.potentialProfit) * 100) / 100;
               user.settlementBalance = Math.round((user.settlementBalance + bet.potentialProfit) * 100) / 100;
-              applyUplinePLFlow(user, bet.potentialProfit);
+              applyUplinePLFlow(user, bet.potentialProfit, { marketType: bet.marketType });
             } else {
               bet.status = 'SETTLED_LOST';
               bet.pnl = -bet.liability;
               payout = 0;
               user.myPL = Math.round((user.myPL - bet.liability) * 100) / 100;
               user.settlementBalance = Math.round((user.settlementBalance - bet.liability) * 100) / 100;
-              applyUplinePLFlow(user, -bet.liability);
+              applyUplinePLFlow(user, -bet.liability, { marketType: bet.marketType });
             }
           }
 
@@ -14497,6 +15360,23 @@ async function startServer(): Promise<void> {
             createdAt: now,
           });
           settledBets += 1;
+          dbDirty = true;
+        }
+        for (const grp of autoMoBmGroups.values()) {
+          const user = db.accounts.find((a) => a.id === grp.userId);
+          if (!user) continue;
+          settledBets += settleUserMatchMarketGroup(
+            user,
+            grp.bets,
+            matchId,
+            grp.marketType,
+            String(decision.winnerRunner || ''),
+            decision.isVoid,
+            'AUTO_RESULT_CALLBACK',
+            'Auto-Settled',
+            now
+          );
+          reconcileAccountExposure(user);
           dbDirty = true;
         }
 

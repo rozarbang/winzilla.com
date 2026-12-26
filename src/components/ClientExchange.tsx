@@ -1309,6 +1309,15 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
   const [matchTvStalled, setMatchTvStalled] = useState(false);
   const [scorecardExpanded, setScorecardExpanded] = useState(false);
   const scorecardUserToggledRef = useRef(false);
+  const inlineMatchPanelRef = useRef<HTMLElement | null>(null);
+  const openMatchInline = (matchIdToOpen: string) => {
+    setSelectedMatchId(matchIdToOpen);
+    if (typeof window !== 'undefined') {
+      window.requestAnimationFrame(() => {
+        inlineMatchPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      });
+    }
+  };
   const [scorecardMiniTab, setScorecardMiniTab] = useState<'summary' | 'ball' | 'card' | 'rates' | 'players' | 'info'>('summary');
   const [liveBallLog, setLiveBallLog] = useState<
     Array<{ score?: string; over?: string; text: string; isWicket?: boolean; isBoundary?: boolean; isDivider?: boolean }>
@@ -1614,7 +1623,13 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
         const combined = [s1, s2, root.spnmessage].filter(Boolean).join(' · ');
         if (combined.trim()) return combined.trim();
       }
-      if (typeof root.status === 'string' && root.status.trim() && root.status.length < 80) {
+      if (
+        typeof root.status === 'string' &&
+        root.status.trim() &&
+        root.status.length < 80 &&
+        !/^\d+$/.test(root.status.trim()) &&
+        !/^(open|active|suspended|true|false|ok|success|live|fancy|bookmaker)$/i.test(root.status.trim())
+      ) {
         return root.status.trim();
       }
       return undefined;
@@ -2066,7 +2081,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
   }, [baseSelectedMatch, diamondMatchOverlay]);
 
   const openMatchedBets = useMemo(
-    () => clientBets.filter((b) => b.status === 'MATCHED'),
+    () => clientBets.filter((b) => b.status === 'MATCHED' || b.status === 'OPEN'),
     [clientBets]
   );
 
@@ -2087,17 +2102,25 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
 
   const computeMatchRunnerBook = (
     match: MatchMarket,
-    includePreviewSlip: boolean
+    marketType: 'MO' | 'BM',
+    includePreviewSlip: boolean,
+    customRunners?: OddsRunner[]
   ): Record<string, { current: number; projected: number }> => {
+    const targetRunners =
+      customRunners && customRunners.length > 0
+        ? customRunners
+        : marketType === 'BM'
+        ? getBookmakerRunners(match)
+        : match.runners;
     const map: Record<string, { current: number; projected: number }> = {};
-    for (const r of match.runners) {
+    for (const r of targetRunners) {
       map[r.name] = { current: 0, projected: 0 };
     }
     const matchOpenBets = openMatchedBets.filter(
-      (b) => b.matchId === match.id && (b.marketType === 'MO' || b.marketType === 'BM')
+      (b) => b.matchId === match.id && b.marketType === marketType && !b.cashoutLocked
     );
     for (const b of matchOpenBets) {
-      for (const r of match.runners) {
+      for (const r of targetRunners) {
         const isRunner = r.name === b.runnerName;
         const delta =
           b.side === 'BACK'
@@ -2115,7 +2138,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
       includePreviewSlip &&
       betSlip &&
       betSlip.match.id === match.id &&
-      (betSlip.marketType === 'MO' || betSlip.marketType === 'BM') &&
+      betSlip.marketType === marketType &&
       Number.isFinite(stake) &&
       stake > 0
     ) {
@@ -2127,7 +2150,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
         betSlip.side === 'BACK'
           ? stake
           : Math.round((betSlip.odds - 1) * stake * 100) / 100;
-      for (const r of match.runners) {
+      for (const r of targetRunners) {
         const isRunner = r.name === betSlip.runner.name;
         const delta =
           betSlip.side === 'BACK'
@@ -2143,38 +2166,182 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
     return map;
   };
 
-  const estimateCashoutPnl = (bet: BetRecord): number => {
-    const match =
-      selectedMatch && selectedMatch.id === bet.matchId
-        ? selectedMatch
-        : bootstrap.matches.find((m) => m.id === bet.matchId);
-    const sourceRunners =
-      bet.marketType === 'BM' && match ? getBookmakerRunners(match) : match?.runners;
-    const runner = sourceRunners?.find((r) => r.name === bet.runnerName);
-    const liveLay = runner ? Math.max(1.02, runner.layPrice) : bet.odds;
-    const liveBack = runner ? Math.max(1.02, runner.backPrice) : bet.odds;
-    const rawPnl =
-      bet.side === 'BACK'
-        ? (bet.odds / liveLay - 1) * bet.stake
-        : (1 - bet.odds / liveBack) * bet.stake;
-    return Math.max(
-      -bet.liability,
-      Math.min(bet.potentialProfit, Math.round(rawPnl * 100) / 100)
-    );
+  /**
+   * Diamond Exchange Style Multi-Bet Cashout Calculator
+   */
+  const calculateDiamondCashout = (
+    profitIfTeamAWins: number,
+    profitIfTeamBWins: number,
+    liveBackOdds: number,
+    liveLayOdds: number,
+    minBetLimit = 100
+  ): {
+    available: boolean;
+    reason?: string;
+    belowMinLimit?: boolean;
+    noOdds?: boolean;
+    action?: 'LAY_TEAM_A' | 'BACK_TEAM_A';
+    odds?: number;
+    stake?: number;
+    cashoutValue?: number;
+  } => {
+    const diff = profitIfTeamAWins - profitIfTeamBWins;
+    if (Math.abs(diff) < 1) {
+      return { available: false, reason: 'Book is already balanced' };
+    }
+
+    let action: 'LAY_TEAM_A' | 'BACK_TEAM_A';
+    let hedgeStake = 0;
+    let oddsUsed = 0;
+    let finalEqualProfitLoss = 0;
+
+    if (diff > 0) {
+      if (!liveLayOdds || liveLayOdds <= 1) {
+        return { available: false, noOdds: true, reason: 'No Lay odds' };
+      }
+      action = 'LAY_TEAM_A';
+      oddsUsed = liveLayOdds;
+      hedgeStake = diff / liveLayOdds;
+      finalEqualProfitLoss = profitIfTeamAWins - hedgeStake * (liveLayOdds - 1);
+    } else {
+      if (!liveBackOdds || liveBackOdds <= 1) {
+        return { available: false, noOdds: true, reason: 'No Back odds' };
+      }
+      action = 'BACK_TEAM_A';
+      oddsUsed = liveBackOdds;
+      hedgeStake = Math.abs(diff) / liveBackOdds;
+      finalEqualProfitLoss = profitIfTeamAWins + hedgeStake * (liveBackOdds - 1);
+    }
+
+    const roundedStake = Math.round(hedgeStake * 100) / 100;
+    const roundedCashout = Math.round(finalEqualProfitLoss * 100) / 100;
+
+    if (roundedStake < minBetLimit) {
+      return {
+        available: false,
+        belowMinLimit: true,
+        action,
+        odds: oddsUsed,
+        stake: roundedStake,
+        cashoutValue: roundedCashout,
+        reason: `Invalid Stake Error: Hedge stake (${roundedStake.toFixed(2)}) is below minimum limit (${minBetLimit})`,
+      };
+    }
+
+    return {
+      available: true,
+      action,
+      odds: oddsUsed,
+      stake: roundedStake,
+      cashoutValue: roundedCashout,
+    };
   };
 
-  const estimateEqualizedMarketCashout = (
+  const createClientRequestId = (): string => {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return crypto.randomUUID();
+    }
+    return `req-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  };
+
+  /**
+   * 3-Way Market Cashout Calculator (Team A, Team B, Draw)
+   */
+  const calculateThreeWayCashout = (
+    outcomes: Array<{ id: string; currentPL: number; liveLayOdds: number }>,
+    minBetLimit = 100
+  ): {
+    available: boolean;
+    reason?: string;
+    belowMinLimit?: boolean;
+    noOdds?: boolean;
+    balanced?: boolean;
+    cashoutValue?: number;
+    betsToPlace?: Array<{ selectionId: string; type: 'LAY'; odds: number; stake: number }>;
+  } => {
+    if (!Array.isArray(outcomes) || outcomes.length === 0) {
+      return { available: false, reason: 'No market outcomes available' };
+    }
+    const minPL = Math.min(...outcomes.map((o) => o.currentPL));
+    let totalHedgeStakes = 0;
+    const requiredBets: Array<{ selectionId: string; type: 'LAY'; odds: number; stake: number }> = [];
+
+    for (const item of outcomes) {
+      const diff = item.currentPL - minPL;
+      if (diff <= 0.5) continue;
+      if (!item.liveLayOdds || item.liveLayOdds <= 1) {
+        return { available: false, noOdds: true, reason: `Missing Lay odds for ${item.id}` };
+      }
+      const layStake = diff / item.liveLayOdds;
+      const roundedLayStake = Number(layStake.toFixed(2));
+      if (roundedLayStake < minBetLimit) {
+        return {
+          available: false,
+          belowMinLimit: true,
+          reason: `Invalid Stake Error: Hedge stake (${roundedLayStake.toFixed(2)}) for ${item.id} is below min limit (${minBetLimit})`,
+        };
+      }
+      totalHedgeStakes += roundedLayStake;
+      requiredBets.push({
+        selectionId: item.id,
+        type: 'LAY',
+        odds: item.liveLayOdds,
+        stake: roundedLayStake,
+      });
+    }
+
+    if (requiredBets.length === 0) {
+      return { available: false, balanced: true, reason: 'Book is already balanced across all 3 outcomes' };
+    }
+
+    const finalCashoutValue = minPL + totalHedgeStakes;
+    return {
+      available: true,
+      cashoutValue: Number(finalCashoutValue.toFixed(2)),
+      betsToPlace: requiredBets,
+    };
+  };
+
+  const getMarketDiamondCashoutState = (
     marketBets: BetRecord[],
-    marketType: 'MO' | 'BM'
-  ): number => {
-    if (marketBets.length === 0) return 0;
-    const matchId = marketBets[0].matchId;
+    marketType: 'MO' | 'BM',
+    customRunners?: OddsRunner[],
+    minBetLimit = 100
+  ): {
+    showButton: boolean;
+    isBalanced: boolean;
+    balancedValue: number;
+    available: boolean;
+    belowMinLimit: boolean;
+    noOdds: boolean;
+    reason?: string;
+    cashoutValue: number;
+    stake: number;
+    action?: string;
+    betsToPlace?: Array<{ selectionId: string; type: 'BACK' | 'LAY'; odds: number; stake: number }>;
+  } => {
+    const emptyState = {
+      showButton: false,
+      isBalanced: false,
+      balancedValue: 0,
+      available: false,
+      belowMinLimit: false,
+      noOdds: false,
+      cashoutValue: 0,
+      stake: 0,
+    };
+    const activeBets = marketBets.filter((b) => !b.cashoutLocked);
+    if (activeBets.length === 0) return emptyState;
+
+    const matchId = activeBets[0].matchId;
     const match =
       selectedMatch && selectedMatch.id === matchId
         ? selectedMatch
         : bootstrap.matches.find((m) => m.id === matchId);
     const sourceRunners =
-      marketType === 'BM' && match
+      customRunners && customRunners.length > 0
+        ? customRunners
+        : marketType === 'BM' && match
         ? getBookmakerRunners(match)
         : match?.runners || [];
 
@@ -2186,17 +2353,17 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
         runnerNames.push(r.name);
       }
     }
-    for (const b of marketBets) {
+    for (const b of activeBets) {
       if (b.runnerName && !seen.has(b.runnerName)) {
         seen.add(b.runnerName);
         runnerNames.push(b.runnerName);
       }
     }
-    if (runnerNames.length === 0) return 0;
+    if (runnerNames.length < 2) return emptyState;
 
     const pnlByRunner = runnerNames.map((rName) => {
       let pnl = 0;
-      for (const b of marketBets) {
+      for (const b of activeBets) {
         const won =
           (b.side === 'BACK' && b.runnerName === rName) ||
           (b.side === 'LAY' && b.runnerName !== rName);
@@ -2208,40 +2375,140 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
     const vals = pnlByRunner.map((x) => x.pnl);
     const minP = Math.min(...vals);
     const maxP = Math.max(...vals);
-    const totalLiability = marketBets.reduce((s, b) => s + Math.max(0, Number(b.liability) || 0), 0);
-    let raw = minP;
-    if (Math.abs(maxP - minP) < 0.01) {
-      raw = minP;
-    } else if (pnlByRunner.length === 2) {
-      const [a, b] = pnlByRunner;
-      const leader = a.pnl >= b.pnl ? a : b;
-      const trailer = a.pnl >= b.pnl ? b : a;
-      const lRunner = sourceRunners.find((r) => r.name === leader.name);
-      const tRunner = sourceRunners.find((r) => r.name === trailer.name);
-      const liveLayLeader = lRunner && lRunner.layPrice > 1.01 ? lRunner.layPrice : 0;
-      const liveBackTrailer = tRunner && tRunner.backPrice > 1.01 ? tRunner.backPrice : 0;
-      if (liveLayLeader > 1.01) {
-        raw = trailer.pnl + (leader.pnl - trailer.pnl) / liveLayLeader;
-      } else if (liveBackTrailer > 1.01) {
-        raw = leader.pnl - (leader.pnl - trailer.pnl) / liveBackTrailer;
-      } else {
-        raw = (leader.pnl + trailer.pnl) / 2;
-      }
-    } else {
-      let wSum = 0;
-      let wpSum = 0;
-      for (const item of pnlByRunner) {
-        const rObj = sourceRunners.find((r) => r.name === item.name);
-        const refOdds = rObj && rObj.backPrice > 1.01 ? rObj.backPrice : rObj && rObj.layPrice > 1.01 ? rObj.layPrice : 0;
-        if (refOdds > 1.01) {
-          const w = 1 / refOdds;
-          wSum += w;
-          wpSum += w * item.pnl;
-        }
-      }
-      raw = wSum > 0 ? wpSum / wSum : minP;
+
+    // Visibility Rule: Hide Cashout button when all outcomes are balanced
+    if (Math.abs(maxP - minP) < 1) {
+      return {
+        showButton: false,
+        isBalanced: true,
+        balancedValue: Math.round(minP * 100) / 100,
+        available: false,
+        belowMinLimit: false,
+        noOdds: false,
+        reason: 'Book is already balanced',
+        cashoutValue: Math.round(minP * 100) / 100,
+        stake: 0,
+      };
     }
-    return Math.max(-totalLiability, Math.max(minP, Math.min(maxP, Math.round(raw * 100) / 100)));
+
+    if (runnerNames.length === 2) {
+      const teamAName = runnerNames[0];
+      const profitA = pnlByRunner[0].pnl;
+      const profitB = pnlByRunner[1].pnl;
+      const runnerA = sourceRunners.find((r) => r.name === teamAName);
+      const liveBackA = runnerA && runnerA.backPrice > 1 ? runnerA.backPrice : 0;
+      const liveLayA = runnerA && runnerA.layPrice > 1 ? runnerA.layPrice : 0;
+      const calc = calculateDiamondCashout(profitA, profitB, liveBackA, liveLayA, minBetLimit);
+      if (calc.available) {
+        return {
+          showButton: true,
+          isBalanced: false,
+          balancedValue: calc.cashoutValue ?? 0,
+          available: true,
+          belowMinLimit: false,
+          noOdds: false,
+          cashoutValue: calc.cashoutValue ?? 0,
+          stake: calc.stake ?? 0,
+          action: calc.action,
+          betsToPlace: [
+            {
+              selectionId: teamAName,
+              type: calc.action === 'LAY_TEAM_A' ? 'LAY' : 'BACK',
+              odds: calc.odds!,
+              stake: calc.stake!,
+            },
+          ],
+        };
+      }
+      if (calc.belowMinLimit) {
+        return {
+          showButton: true,
+          isBalanced: false,
+          balancedValue: calc.cashoutValue ?? 0,
+          available: false,
+          belowMinLimit: true,
+          noOdds: false,
+          reason: calc.reason,
+          cashoutValue: calc.cashoutValue ?? 0,
+          stake: calc.stake ?? 0,
+          action: calc.action,
+        };
+      }
+      return {
+        showButton: true,
+        isBalanced: false,
+        balancedValue: Math.round(minP * 100) / 100,
+        available: false,
+        belowMinLimit: false,
+        noOdds: true,
+        reason: calc.reason || 'Live odds unavailable',
+        cashoutValue: Math.round(minP * 100) / 100,
+        stake: 0,
+      };
+    }
+
+    // 3-Way (or N-Way) Market Cashout (Team A, Team B, Draw)
+    const outcomes = pnlByRunner.map((item) => {
+      const rObj = sourceRunners.find((r) => r.name === item.name);
+      return {
+        id: item.name,
+        currentPL: item.pnl,
+        liveLayOdds: rObj && rObj.layPrice > 1 ? rObj.layPrice : 0,
+      };
+    });
+    const calc3 = calculateThreeWayCashout(outcomes, minBetLimit);
+    if (calc3.available && calc3.betsToPlace) {
+      const totalStake = calc3.betsToPlace.reduce((s, b) => s + b.stake, 0);
+      return {
+        showButton: true,
+        isBalanced: false,
+        balancedValue: calc3.cashoutValue ?? 0,
+        available: true,
+        belowMinLimit: false,
+        noOdds: false,
+        cashoutValue: calc3.cashoutValue ?? 0,
+        stake: Math.round(totalStake * 100) / 100,
+        action: calc3.betsToPlace.length > 1 ? 'THREE_WAY_LAY' : 'LAY_HEDGE',
+        betsToPlace: calc3.betsToPlace,
+      };
+    }
+    if (calc3.belowMinLimit) {
+      return {
+        showButton: true,
+        isBalanced: false,
+        balancedValue: Math.round(minP * 100) / 100,
+        available: false,
+        belowMinLimit: true,
+        noOdds: false,
+        reason: calc3.reason,
+        cashoutValue: Math.round(minP * 100) / 100,
+        stake: 0,
+      };
+    }
+    if (calc3.balanced) {
+      return {
+        showButton: false,
+        isBalanced: true,
+        balancedValue: Math.round(minP * 100) / 100,
+        available: false,
+        belowMinLimit: false,
+        noOdds: false,
+        reason: calc3.reason,
+        cashoutValue: Math.round(minP * 100) / 100,
+        stake: 0,
+      };
+    }
+    return {
+      showButton: true,
+      isBalanced: false,
+      balancedValue: Math.round(minP * 100) / 100,
+      available: false,
+      belowMinLimit: false,
+      noOdds: true,
+      reason: calc3.reason || 'Live Lay odds unavailable',
+      cashoutValue: Math.round(minP * 100) / 100,
+      stake: 0,
+    };
   };
 
   const submitDirectBet = async (
@@ -2252,8 +2519,10 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
       setAuthModalMode('login');
       return;
     }
+    if (betSubmitting) return;
     setBetSubmitting(true);
     setBetFeedback(null);
+    const requestId = createClientRequestId();
     try {
       const res = await fetch('/api/client/bets', {
         method: 'POST',
@@ -2262,6 +2531,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
           Authorization: `Bearer ${authToken}`,
         },
         body: JSON.stringify({
+          requestId,
           matchId: selection.match.id,
           runnerName: selection.runner.name,
           side: selection.side,
@@ -2325,42 +2595,45 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
     await submitDirectBet(betSlip, stake);
   };
 
-  const handleCashOutBet = async (betId: string) => {
-    if (!authToken) return;
-    setCashoutBusyId(betId);
-    setBetFeedback(null);
-    try {
-      const res = await fetch(`/api/client/bets/${betId}/cashout`, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${authToken}`,
-        },
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setBetFeedback({ type: 'err', text: data.error || 'Cash Out failed.' });
-      } else {
-        const pnlVal = Number(data.cashoutPnl || 0);
-        const heldExp = Number(data.heldExposure || 0);
-        const released = Number(data.releasedNow || 0);
-        const pendingProfit = Number(data.pendingCreditAtMatchOff || 0);
-        const msg =
-          pnlVal < 0
-            ? `Cash Out locked (${pnlVal.toLocaleString()} P/L): ${released.toLocaleString()} credited to main ID now · ${heldExp.toLocaleString()} held in exposure until match off.`
-            : `Cash Out locked (+${pnlVal.toLocaleString()} P/L): ${released.toLocaleString()} stake credited to main ID now · +${pendingProfit.toLocaleString()} profit credits after match off.`;
-        setBetFeedback({ type: 'ok', text: msg });
-        await onRefreshClientData();
-      }
-    } catch {
-      setBetFeedback({ type: 'err', text: 'Network error during Cash Out.' });
-    } finally {
-      setCashoutBusyId(null);
+  const formatCashoutSuccessFeedback = (
+    data: Record<string, unknown>,
+    marketType: 'MO' | 'BM'
+  ): string => {
+    const pnlVal = Number(data.cashoutValue ?? data.cashoutPnl ?? 0);
+    const heldExp = Number(data.heldExposure || 0);
+    const released = Number(data.releasedNow || 0);
+    const action = String(data.action || 'HEDGE');
+    const hedgeStake = Number(data.stake || 0);
+    const hedgeOdds = Number(data.odds || 0);
+    const commPct = Number(data.commissionPct || 0);
+    const estComm = Number(data.estimatedCommission || 0);
+    const hedgeTag = hedgeStake > 0 && hedgeOdds > 0 ? `${action} ${hedgeStake} @ ${hedgeOdds}` : action;
+    if (pnlVal < 0) {
+      return `Cashout Done (${hedgeTag}): Book balanced at ${pnlVal.toLocaleString()} on both teams · ${released.toLocaleString()} exp released · ${heldExp.toLocaleString()} held in exposure (0% comm on Loss).`;
     }
+    const commNote =
+      marketType === 'MO' && commPct > 0
+        ? ` · ${commPct}% MO Net Profit comm (${estComm.toLocaleString()}) at settle`
+        : ' · 0% Bookmaker comm';
+    return `Cashout Done (${hedgeTag}): Book balanced at +${pnlVal.toLocaleString()} on both teams · ${released.toLocaleString()} exp released${commNote}.`;
   };
 
-  const handleCashOutMarket = async (marketBets: BetRecord[], marketType: 'MO' | 'BM' = 'MO') => {
-    if (!authToken || marketBets.length === 0) return;
+  const handleCashOutMarket = async (
+    marketBets: BetRecord[],
+    marketType: 'MO' | 'BM' = 'MO',
+    marketRunners?: OddsRunner[]
+  ) => {
+    if (!authToken || marketBets.length === 0 || cashoutBusyId !== null) return;
+    const preCheck = getMarketDiamondCashoutState(marketBets, marketType, marketRunners, 100);
+    if (preCheck.belowMinLimit) {
+      setBetFeedback({
+        type: 'err',
+        text: preCheck.reason || 'Invalid Stake Error: Hedge stake is below minimum limit (100).',
+      });
+      return;
+    }
     const matchId = marketBets[0].matchId;
+    const requestId = createClientRequestId();
     setCashoutBusyId('market');
     setBetFeedback(null);
     try {
@@ -2370,22 +2643,19 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
           'Content-Type': 'application/json',
           Authorization: `Bearer ${authToken}`,
         },
-        body: JSON.stringify({ marketType }),
+        body: JSON.stringify({
+          marketType,
+          requestId,
+          expectedBets: preCheck.betsToPlace,
+        }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         setBetFeedback({ type: 'err', text: data?.error || 'Cash Out failed.' });
       } else {
-        const roundedPnl = Number(data.cashoutPnl || 0);
-        const roundedRel = Number(data.releasedNow || 0);
-        const roundedHeld = Number(data.heldExposure || 0);
-        const pendProfit = Number(data.pendingCreditAtMatchOff || 0);
         setBetFeedback({
           type: 'ok',
-          text:
-            roundedPnl < 0
-              ? `Equalized Cash Out locked (${roundedPnl.toLocaleString()} P/L both sides): ${roundedRel.toLocaleString()} credited to main ID now · ${roundedHeld.toLocaleString()} held in exposure until match complete.`
-              : `Equalized Cash Out locked (+${roundedPnl.toLocaleString()} P/L both sides): ${roundedRel.toLocaleString()} stake released to main ID now · +${pendProfit.toLocaleString()} profit credits on match complete.`,
+          text: formatCashoutSuccessFeedback(data, marketType),
         });
         await onRefreshClientData();
       }
@@ -3100,7 +3370,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
       ) : (
         <>
           {/* Gold News Ticker (hidden on Home where cricbet99 brown-gold ticker + search bar renders) */}
-          {!(activeBottomTab === 'home' && selectedSport === 'all' && !selectedMatch) && (
+          {!(activeBottomTab === 'home' && selectedSport === 'all') && (
             <div className="bg-[#f5cc2e] text-[#14120a] text-xs font-semibold py-1.5 overflow-hidden border-b border-black/15">
               <div className="max-w-[1440px] mx-auto px-4 flex items-center gap-3">
                 <span className="inline-flex items-center gap-1 font-bold uppercase tracking-wide shrink-0 bg-[#14120a] text-[#f5cc2e] px-2 py-0.5 rounded">
@@ -3117,7 +3387,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
           )}
 
           {/* Prominent Full-Width DEPOSIT (Green) & WITHDRAWAL (Red) Bar */}
-          {(clientAccount || (activeBottomTab === 'home' && selectedSport === 'all' && !selectedMatch)) && (
+          {(clientAccount || (activeBottomTab === 'home' && selectedSport === 'all')) && (
             <div className="max-w-[1440px] mx-auto px-2 sm:px-4 pt-2">
               <div className="grid grid-cols-2 gap-2">
                 <button
@@ -3810,8 +4080,8 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
             </section>
           ) : (
             <>
-              {/* Main Page Single-Line Bonus Bar + Cricbet99 Header Strip */}
-              {activeBottomTab === 'home' && selectedSport === 'all' && !selectedMatch && (
+              {/* Main Page Single-Line Bonus Bar + Cricbet99 Header Strip (stays visible on same page when match opens) */}
+              {activeBottomTab === 'home' && selectedSport === 'all' && (
                 <>
                   {/* Single-Line Compact Bonus Strip */}
                   {(liveBonusConfig.enabled || (clientAccount?.bonusLocked ?? 0) > 0) && (
@@ -3880,8 +4150,12 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                           <button
                             key={`pill-${m.id}`}
                             type="button"
-                            onClick={() => setSelectedMatchId(m.id)}
-                            className="flex items-center gap-1.5 bg-[#084f43] hover:bg-[#063f35] border border-white/15 rounded px-2 py-1 shrink-0 text-left transition-colors"
+                            onClick={() => openMatchInline(m.id)}
+                            className={`flex items-center gap-1.5 border rounded px-2 py-1 shrink-0 text-left transition-colors ${
+                              selectedMatchId === m.id
+                                ? 'bg-[#9a5e00] border-[#f5cc2e]'
+                                : 'bg-[#084f43] hover:bg-[#063f35] border-white/15'
+                            }`}
                           >
                             <span className="w-5 h-5 rounded-full bg-white/90 text-[#0b6959] flex items-center justify-center shrink-0">
                               <CircleDot className="w-3.5 h-3.5" />
@@ -4015,13 +4289,161 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                 </>
               )}
 
-              {/* TOP MATCHES / FULL EXCHANGE MARKET ARENA (Classic Purple/White Exchange Layout) */}
-              {activeBottomTab !== 'casino' && selectedMatch ? (
+              {/* Sports / In-Play Navigation Strips (kept on same page whether match is open or closed) */}
+              {activeBottomTab !== 'casino' && !(activeBottomTab === 'home' && selectedSport === 'all') && (() => {
+                const sportsNavTabs = enabledSports.filter((s) => s.sport !== 'casino' && s.sport !== 'fantasy');
+                return (
+                  <div className="rounded-t-md overflow-hidden border border-gray-300 shadow-sm">
+                    <div className="bg-[#9a5e00] text-white flex items-center overflow-x-auto [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden text-[11px] sm:text-xs font-extrabold uppercase tracking-wide">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setHomeFilterMode('ALL');
+                          setSportsbookFavOnly(false);
+                          setSelectedSport('inplay');
+                          setActiveBottomTab('inplay');
+                          setSelectedMatchId(null);
+                        }}
+                        className={`px-3.5 py-2 whitespace-nowrap shrink-0 border-r border-white/40 transition-colors ${
+                          activeBottomTab === 'inplay' || selectedSport === 'inplay'
+                            ? 'bg-black/20 border-t-2 border-t-white'
+                            : 'hover:bg-black/15'
+                        }`}
+                      >
+                        INPLAY
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setHomeFilterMode('ALL');
+                          setSportsbookFavOnly(false);
+                          setSelectedSport('all');
+                          setActiveBottomTab('sportsbook');
+                          setSelectedMatchId(null);
+                        }}
+                        className={`px-3.5 py-2 whitespace-nowrap shrink-0 border-r border-white/40 transition-colors ${
+                          activeBottomTab === 'sportsbook' && selectedSport === 'all' && homeFilterMode !== 'VIRTUAL'
+                            ? 'bg-black/20 border-t-2 border-t-white'
+                            : 'hover:bg-black/15'
+                        }`}
+                      >
+                        SPORTS
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveBottomTab('casino');
+                          setSelectedMatchId(null);
+                        }}
+                        className="px-3.5 py-2 whitespace-nowrap shrink-0 border-r border-white/40 hover:bg-black/15 transition-colors"
+                      >
+                        CASINO
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setHomeFilterMode('VIRTUAL');
+                          setSportsbookFavOnly(false);
+                          setSelectedSport('all');
+                          setActiveBottomTab('sportsbook');
+                          setSelectedMatchId(null);
+                        }}
+                        className={`px-3.5 py-2 whitespace-nowrap shrink-0 transition-colors ${
+                          homeFilterMode === 'VIRTUAL'
+                            ? 'bg-black/20 border-t-2 border-t-white'
+                            : 'hover:bg-black/15'
+                        }`}
+                      >
+                        VIRTUAL
+                      </button>
+                    </div>
+
+                    <div className="bg-[#00685b] text-white flex items-center overflow-x-auto [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setHomeFilterMode('ALL');
+                          setSportsbookFavOnly(false);
+                          setSelectedSport('all');
+                          setActiveBottomTab('sportsbook');
+                          setSelectedMatchId(null);
+                        }}
+                        className={`min-w-[68px] px-2.5 py-2 flex flex-col items-center justify-center gap-1 shrink-0 transition-colors border-r border-white/10 ${
+                          !sportsbookFavOnly && selectedSport === 'all' && activeBottomTab === 'sportsbook' && homeFilterMode !== 'VIRTUAL'
+                            ? 'bg-[#9a5e00]'
+                            : 'hover:bg-[#058272]'
+                        }`}
+                      >
+                        <LayoutGrid className="w-5 h-5" />
+                        <span className="text-[10px] font-extrabold uppercase whitespace-nowrap leading-none">
+                          ALL
+                        </span>
+                      </button>
+                      {sportsNavTabs.map((s) => {
+                        const isActive =
+                          !sportsbookFavOnly &&
+                          homeFilterMode !== 'VIRTUAL' &&
+                          activeBottomTab !== 'inplay' &&
+                          selectedSport === s.sport;
+                        return (
+                          <button
+                            key={`sb-icon-${s.sport}`}
+                            type="button"
+                            onClick={() => {
+                              setHomeFilterMode('ALL');
+                              setSportsbookFavOnly(false);
+                              setSelectedSport(s.sport);
+                              setActiveBottomTab('sportsbook');
+                              setSelectedMatchId(null);
+                            }}
+                            className={`min-w-[74px] px-2.5 py-2 flex flex-col items-center justify-center gap-1 shrink-0 transition-colors border-r border-white/10 ${
+                              isActive ? 'bg-[#9a5e00]' : 'hover:bg-[#058272]'
+                            }`}
+                          >
+                            {s.sport === 'cricket' ? (
+                              <CircleDot className="w-5 h-5" />
+                            ) : s.sport === 'football' ? (
+                              <Trophy className="w-5 h-5" />
+                            ) : s.sport === 'tennis' ? (
+                              <Sparkles className="w-5 h-5" />
+                            ) : (
+                              <Zap className="w-5 h-5" />
+                            )}
+                            <span className="text-[10px] font-extrabold uppercase whitespace-nowrap leading-none">
+                              {s.label}
+                            </span>
+                          </button>
+                        );
+                      })}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setHomeFilterMode('VIRTUAL');
+                          setSportsbookFavOnly(false);
+                          setSelectedSport('all');
+                          setActiveBottomTab('sportsbook');
+                          setSelectedMatchId(null);
+                        }}
+                        className={`min-w-[74px] px-2.5 py-2 flex flex-col items-center justify-center gap-1 shrink-0 transition-colors border-r border-white/10 ${
+                          homeFilterMode === 'VIRTUAL' ? 'bg-[#9a5e00]' : 'hover:bg-[#058272]'
+                        }`}
+                      >
+                        <Gamepad2 className="w-5 h-5" />
+                        <span className="text-[10px] font-extrabold uppercase whitespace-nowrap leading-none">
+                          VIRTUAL
+                        </span>
+                      </button>
+                    </div>
+                  </div>
+                );
+              })()}
+
+              {/* TOP MATCHES / INLINE EXCHANGE MARKET ARENA (opens directly on same page above match list) */}
+              {activeBottomTab !== 'casino' && selectedMatch && (
                 (() => {
                   const matchOpenBets = clientAccount
                     ? openMatchedBets.filter((b) => b.matchId === selectedMatch.id)
                     : [];
-                  const book = computeMatchRunnerBook(selectedMatch, true);
                   const allFancyLines = selectedMatch.fancyLines || [];
                   const fancyTabs: Array<{ key: string; label: string }> = [
                     { key: 'ALL', label: 'ALL' },
@@ -4083,17 +4505,16 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                     const eligibleCashoutBets = showCornerCashout
                       ? matchOpenBets.filter((b) => b.marketType === marketType && !b.cashoutLocked)
                       : [];
-                    const hasLockedCashout = showCornerCashout
-                      ? matchOpenBets.some((b) => b.marketType === marketType && b.cashoutLocked)
-                      : false;
-                    const estMarketPnl =
-                      eligibleCashoutBets.length > 0
-                        ? estimateEqualizedMarketCashout(eligibleCashoutBets, marketType)
-                        : 0;
+                    const marketBook = showBookPos
+                      ? computeMatchRunnerBook(selectedMatch, marketType, true, runnersList)
+                      : null;
+                    const cashoutState = showCornerCashout
+                      ? getMarketDiamondCashoutState(eligibleCashoutBets, marketType, runnersList, 100)
+                      : null;
 
                     return (
                     <div key={cardKey} className="bg-white border-b-2 border-[#e5e7eb] overflow-hidden">
-                      {/* Purple Section Header with Corner Cashout Button */}
+                      {/* Purple Section Header with Diamond Exchange Corner Cashout Button (visible only while Profit_A != Profit_B) */}
                       <div className="bg-[#9333ea] text-white px-2.5 py-1.5 flex items-center justify-between gap-2">
                         <div className="flex items-center gap-1.5 min-w-0">
                           <span className="text-[13px] font-bold tracking-wide leading-none truncate">
@@ -4106,31 +4527,31 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                             i
                           </span>
                         </div>
-                        {showCornerCashout && (
+                        {showCornerCashout && cashoutState?.showButton && (
                           <button
                             type="button"
-                            disabled={eligibleCashoutBets.length === 0 || cashoutBusyId !== null}
-                            onClick={() => handleCashOutMarket(eligibleCashoutBets, marketType)}
+                            disabled={cashoutBusyId !== null || cashoutState.noOdds}
+                            onClick={() => handleCashOutMarket(eligibleCashoutBets, marketType, runnersList)}
                             title={
-                              eligibleCashoutBets.length > 0
-                                ? `Equalized Cash Out (${estMarketPnl >= 0 ? `+${estMarketPnl}` : estMarketPnl} on both sides)`
-                                : hasLockedCashout
-                                ? 'Already cashed out (settles on match complete)'
-                                : 'Place a matched bet to enable Cashout'
+                              cashoutState.available
+                                ? `Cashout (${cashoutState.action} ${cashoutState.stake}) → ${cashoutState.cashoutValue >= 0 ? `+${cashoutState.cashoutValue}` : cashoutState.cashoutValue} equal on all runners`
+                                : cashoutState.reason || 'Cashout unavailable'
                             }
                             className={`px-3 py-1 rounded text-[11px] font-extrabold tracking-wide leading-none shrink-0 transition-colors tabular-nums ${
-                              eligibleCashoutBets.length > 0
+                              cashoutState.available
                                 ? 'bg-[#4f9a38] hover:bg-[#3f822b] text-white shadow-sm'
-                                : 'bg-[#5c7c4f] text-white/80 cursor-not-allowed'
+                                : cashoutState.belowMinLimit
+                                ? 'bg-amber-600 hover:bg-amber-500 text-white shadow-sm'
+                                : 'bg-slate-600 text-white/80 cursor-not-allowed'
                             }`}
                           >
-                            {cashoutBusyId === 'market' && eligibleCashoutBets.length > 0
+                            {cashoutBusyId === 'market'
                               ? 'Locking...'
-                              : eligibleCashoutBets.length > 0
-                              ? `Cashout (${estMarketPnl >= 0 ? `+${estMarketPnl}` : estMarketPnl})`
-                              : hasLockedCashout
-                              ? 'Cashed Out'
-                              : 'Cashout'}
+                              : cashoutState.belowMinLimit
+                              ? 'Cashout (<100)'
+                              : cashoutState.noOdds
+                              ? 'Cashout'
+                              : `Cashout (${cashoutState.cashoutValue >= 0 ? `+${cashoutState.cashoutValue}` : cashoutState.cashoutValue})`}
                           </button>
                         )}
                       </div>
@@ -4145,7 +4566,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                       {/* Runner Rows */}
                       <div className="divide-y divide-slate-300">
                         {runnersList.map((runner) => {
-                          const pos = showBookPos ? book[runner.name] : undefined;
+                          const pos = marketBook ? marketBook[runner.name] : undefined;
                           const isSuspended =
                             selectedMatch.betLocked ||
                             Boolean(runner.suspended) ||
@@ -4391,20 +4812,35 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                       ? `(${s2.ov}/${sc.totalOvers})`
                       : `(${s2.ov})`
                     : '';
-                  const team1Display = sc?.team1 || selectedMatch.runners[0]?.name || teamACode;
-                  const team2Display = sc?.team2 || selectedMatch.runners[1]?.name || teamBCode;
+                  const isJunkTeamStr = (t?: string) => {
+                    const s = String(t || '').trim();
+                    if (!s || /^\d+$/.test(s) || s.length > 48) return true;
+                    return /\b(\d+\s*over|over\s*run|runs?\s+in\s+\d+|session|fancy|wicket\s+lost|boundary|odd\/even|odd\s*even|khado|khadda|meter|only\s+over)\b/i.test(
+                      s
+                    );
+                  };
+                  const cleanTeam1 = !isJunkTeamStr(sc?.team1) ? String(sc?.team1 || '').trim() : '';
+                  const cleanTeam2 = !isJunkTeamStr(sc?.team2) ? String(sc?.team2 || '').trim() : '';
+                  const team1Display = cleanTeam1 || selectedMatch.runners[0]?.name || teamACode;
+                  const team2Display = cleanTeam2 || selectedMatch.runners[1]?.name || teamBCode;
                   const isTeam2Batting =
                     sc?.battingSide === 2 ||
                     (sc?.battingSide === undefined &&
                       Boolean(s2.main && !/^ytb$/i.test(s2.main) && s2.main !== '0/0' && s2.main !== '0'));
-                  const activeTeamLabel = isTeam2Batting ? (sc?.team2 || teamBCode) : (sc?.team1 || teamACode);
+                  const activeTeamLabel = isTeam2Batting ? (cleanTeam2 || teamBCode) : (cleanTeam1 || teamACode);
                   const activeScoreObj = isTeam2Batting ? s2 : s1;
                   const activeScoreOvDisplay = isTeam2Batting ? displayScore2Ov : displayScore1Ov;
                   const activeInnsLabel = isTeam2Batting ? '2nd inns' : '1st inns';
                   const rawFmt = String(sc?.matchFormat || '').trim();
                   const formatLabel =
-                    rawFmt && !/^(match|game|live|sports|sport)$/i.test(rawFmt)
+                    rawFmt &&
+                    !/^\d+$/.test(rawFmt) &&
+                    !/^(match|game|live|sports|sport|fancy|fancy1|fancy2|bookmaker|match_odds|session|normal|oddeven|odd_even|meter|khado|khadda|toss|mini_bookmaker|open|active|suspended)$/i.test(
+                      rawFmt
+                    )
                       ? rawFmt
+                      : /t10/i.test(selectedMatch.league || '')
+                      ? 'T10'
                       : /twenty20|t20/i.test(selectedMatch.league || '')
                       ? 'T20'
                       : selectedMatch.sport === 'cricket'
@@ -4454,8 +4890,14 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
 
                   const isJunkStatusText = (t?: string) => {
                     const s = String(t || '').trim();
-                    if (!s) return true;
-                    return /^(live\s*)?match\s*data\s*feed$/i.test(s) || /^data\s*feed$/i.test(s) || /^(live|open|active|ok|success)$/i.test(s);
+                    if (!s || /^\d+$/.test(s)) return true;
+                    return (
+                      /^(live\s*)?match\s*data\s*feed$/i.test(s) ||
+                      /^data\s*feed$/i.test(s) ||
+                      /^(live|open|active|ok|success|suspended|true|false|fancy|fancy1|fancy2|bookmaker|match_odds|session|normal|oddeven|meter|khado|khadda)$/i.test(
+                        s
+                      )
+                    );
                   };
                   const cleanStatusText = !isJunkStatusText(sc?.statusText) ? String(sc?.statusText || '').trim() : '';
 
@@ -4523,16 +4965,16 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                   };
 
                   return (
-                    <section className="rounded-lg overflow-hidden bg-white text-slate-900 shadow-lg border border-slate-300">
+                    <section ref={inlineMatchPanelRef} className="rounded-lg overflow-hidden bg-white text-slate-900 shadow-lg border border-[#f5cc2e]/60">
                       {/* Dark Slate Top Match Title Bar with exact IST Date & Time */}
                       <div className="bg-[#233742] text-white px-2.5 py-2 flex items-center justify-between gap-2 border-b border-black/40">
                         <div className="flex items-center gap-2 min-w-0">
                           <button
                             type="button"
                             onClick={() => setSelectedMatchId(null)}
-                            className="text-[11px] font-bold text-[#38bdf8] hover:text-white whitespace-nowrap shrink-0"
+                            className="px-2 py-0.5 rounded bg-white/10 hover:bg-white/20 text-[11px] font-bold text-[#38bdf8] hover:text-white whitespace-nowrap shrink-0 transition-colors"
                           >
-                            ← Back
+                            ✕ Close
                           </button>
                           <span className="font-extrabold text-[12.5px] sm:text-[13px] uppercase tracking-wide truncate">
                             {selectedMatch.title}
@@ -4607,7 +5049,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                       : 'text-[18px] sm:text-[22px] text-slate-100'
                                   }`}
                                 >
-                                  {s1.main || (isTeam2Batting ? (sc?.target ? `${Math.max(0, Number(sc.target) - 1)} runs` : '1st inns') : (sc ? '0/0' : 'LIVE'))}
+                                  {s1.main || (isTeam2Batting ? (sc?.target ? `${Math.max(0, Number(sc.target) - 1)} runs` : '1st inns') : 'LIVE')}
                                 </div>
                                 {(displayScore1Ov || (!isTeam2Batting && (sc?.crr1 || sc?.crr)) || (isTeam2Batting && sc?.rrr)) && (
                                   <div className="mt-0.5 flex flex-col text-[11px] sm:text-[12px] font-bold text-slate-200 leading-tight tabular-nums">
@@ -4675,12 +5117,12 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                               <span className="w-3.5 h-3.5 rounded-full bg-gradient-to-br from-rose-400 via-red-600 to-red-900 border border-white/40 shrink-0 inline-block shadow-sm" />
                             )}
                             <span className={`truncate uppercase ${!isTeam2Batting ? 'text-white' : 'text-slate-300'}`}>
-                              {sc?.team1 || teamACode}
+                              {cleanTeam1 || teamACode}
                             </span>
                           </div>
                           <div className="flex items-center gap-1.5 min-w-0">
                             <span className={`truncate uppercase ${isTeam2Batting ? 'text-white' : 'text-slate-300'}`}>
-                              {sc?.team2 || teamBCode}
+                              {cleanTeam2 || teamBCode}
                             </span>
                             {isTeam2Batting ? (
                               <span className="text-[12px]" aria-hidden="true">🏏</span>
@@ -5630,6 +6072,25 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                         </div>
                       )}
 
+                      {betFeedback && (
+                        <div
+                          className={`px-3 py-2 text-xs font-bold flex items-center justify-between gap-2 border-b ${
+                            betFeedback.type === 'ok'
+                              ? 'bg-emerald-50 text-emerald-900 border-emerald-200'
+                              : 'bg-rose-50 text-rose-900 border-rose-200'
+                          }`}
+                        >
+                          <span>{betFeedback.text}</span>
+                          <button
+                            type="button"
+                            onClick={() => setBetFeedback(null)}
+                            className="px-1.5 py-0.5 rounded bg-black/10 hover:bg-black/20 text-[10px] font-extrabold shrink-0"
+                          >
+                            ✕
+                          </button>
+                        </div>
+                      )}
+
                       {matchDetailTab === 'BETS' ? (
                         <div className="bg-white min-h-[160px]">
                           {matchOpenBets.length === 0 ? (
@@ -5640,18 +6101,37 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                             <div className="divide-y divide-slate-200 text-xs">
                               {matchOpenBets.map((b) => {
                                 const canCashout = b.marketType === 'MO' || b.marketType === 'BM';
-                                const estPnl = canCashout ? estimateCashoutPnl(b) : 0;
+                                const mType: 'MO' | 'BM' = b.marketType === 'BM' ? 'BM' : 'MO';
+                                const mRunners =
+                                  mType === 'BM'
+                                    ? bmList.length > 0
+                                      ? bmList
+                                      : miniBmList
+                                    : selectedMatch.runners;
+                                const mState = canCashout
+                                  ? getMarketDiamondCashoutState(
+                                      matchOpenBets.filter((x) => x.marketType === mType && !x.cashoutLocked),
+                                      mType,
+                                      mRunners,
+                                      100
+                                    )
+                                  : null;
                                 return (
                                   <div
                                     key={b.id}
                                     className="px-3 py-2.5 flex flex-wrap items-center justify-between gap-2"
                                   >
                                     <div>
-                                      <div className="font-bold text-slate-900">
+                                      <div className="font-bold text-slate-900 flex items-center gap-1.5">
                                         <span className={b.side === 'BACK' ? 'text-sky-600' : 'text-rose-600'}>
                                           {b.side}
                                         </span>{' '}
-                                        {b.runnerName}
+                                        <span>{b.runnerName}</span>
+                                        {b.isCashoutHedge && (
+                                          <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[9.5px] font-extrabold uppercase">
+                                            Cashout Hedge
+                                          </span>
+                                        )}
                                       </div>
                                       <div className="text-[11px] text-slate-600 font-mono tabular-nums">
                                         {b.marketType} · Odds {b.odds} · Stake {b.stake.toLocaleString()} · Liab {b.liability.toLocaleString()}
@@ -5664,18 +6144,30 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                             ? `Cashed Out (${Number(b.cashoutPnl ?? 0)}) · ${Number(b.cashoutReleasedNow ?? 0)} Credited · ${Number(b.cashoutHeldExposure ?? 0)} in Exp`
                                             : `Cashed Out (+${Number(b.cashoutPnl ?? 0)}) · ${Number(b.cashoutReleasedNow ?? 0)} Released · +${Number(b.cashoutPendingCredit ?? Number(b.cashoutPnl ?? 0))} After Match`}
                                         </span>
-                                      ) : (
+                                      ) : mState?.showButton ? (
                                         <button
                                           type="button"
-                                          disabled={cashoutBusyId === b.id}
-                                          onClick={() => handleCashOutBet(b.id)}
-                                          className="px-3 py-1.5 rounded bg-[#9333ea] hover:bg-[#7e22ce] text-white font-bold text-[11px] tabular-nums"
+                                          disabled={cashoutBusyId !== null || mState.noOdds}
+                                          onClick={() => handleCashOutMarket(
+                                            matchOpenBets.filter((x) => x.marketType === mType && !x.cashoutLocked),
+                                            mType,
+                                            mRunners
+                                          )}
+                                          className={`px-3 py-1.5 rounded font-bold text-[11px] tabular-nums text-white ${
+                                            mState.available
+                                              ? 'bg-[#4f9a38] hover:bg-[#3f822b]'
+                                              : mState.belowMinLimit
+                                              ? 'bg-amber-600 hover:bg-amber-500'
+                                              : 'bg-slate-500 cursor-not-allowed'
+                                          }`}
                                         >
-                                          {cashoutBusyId === b.id
+                                          {cashoutBusyId === 'market'
                                             ? 'Locking...'
-                                            : `Cash Out (${estPnl >= 0 ? `+${estPnl}` : estPnl})`}
+                                            : mState.belowMinLimit
+                                            ? 'Cashout (<100)'
+                                            : `Cashout (${mState.cashoutValue >= 0 ? `+${mState.cashoutValue}` : mState.cashoutValue})`}
                                         </button>
-                                      )
+                                      ) : null
                                     )}
                                   </div>
                                 );
@@ -5703,7 +6195,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                               'Min:100 Max:25k',
                               bmList,
                               'BM',
-                              false
+                              true
                             )}
 
                           {/* 3. MINI BOOKMAKER */}
@@ -5714,7 +6206,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                               'Min:100 Max:100k',
                               miniBmList,
                               'BM',
-                              false
+                              true
                             )}
 
                           {/* 4. TOSS */}
@@ -5913,7 +6405,9 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                     </section>
                   );
                 })()
-              ) : activeBottomTab !== 'casino' && (
+              )}
+
+              {activeBottomTab !== 'casino' && (
                 (() => {
                   const isHomeThreeRowView =
                     activeBottomTab === 'home' && selectedSport === 'all';
@@ -5940,155 +6434,8 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                   if (homeSortBy === 'COMPETITION') {
                     list.sort((a, b) => a.league.localeCompare(b.league));
                   }
-                  const sportsTabs = enabledSports.filter((s) => s.sport !== 'casino' && s.sport !== 'fantasy');
                   return (
                     <section className="rounded-b-md overflow-hidden bg-white border border-gray-300 shadow-sm">
-                      {/* Sports / In-Play / Sport Tab Header Strips matching classic white list view */}
-                      {!isHomeThreeRowView && (
-                        <>
-                          <div className="bg-[#9a5e00] text-white flex items-center overflow-x-auto [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden text-[11px] sm:text-xs font-extrabold uppercase tracking-wide">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setHomeFilterMode('ALL');
-                                setSportsbookFavOnly(false);
-                                setSelectedSport('inplay');
-                                setActiveBottomTab('inplay');
-                                setSelectedMatchId(null);
-                              }}
-                              className={`px-3.5 py-2 whitespace-nowrap shrink-0 border-r border-white/40 transition-colors ${
-                                activeBottomTab === 'inplay' || selectedSport === 'inplay'
-                                  ? 'bg-black/20 border-t-2 border-t-white'
-                                  : 'hover:bg-black/15'
-                              }`}
-                            >
-                              INPLAY
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setHomeFilterMode('ALL');
-                                setSportsbookFavOnly(false);
-                                setSelectedSport('all');
-                                setActiveBottomTab('sportsbook');
-                                setSelectedMatchId(null);
-                              }}
-                              className={`px-3.5 py-2 whitespace-nowrap shrink-0 border-r border-white/40 transition-colors ${
-                                activeBottomTab === 'sportsbook' && selectedSport === 'all' && homeFilterMode !== 'VIRTUAL'
-                                  ? 'bg-black/20 border-t-2 border-t-white'
-                                  : 'hover:bg-black/15'
-                              }`}
-                            >
-                              SPORTS
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setActiveBottomTab('casino');
-                                setSelectedMatchId(null);
-                              }}
-                              className="px-3.5 py-2 whitespace-nowrap shrink-0 border-r border-white/40 hover:bg-black/15 transition-colors"
-                            >
-                              CASINO
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setHomeFilterMode('VIRTUAL');
-                                setSportsbookFavOnly(false);
-                                setSelectedSport('all');
-                                setActiveBottomTab('sportsbook');
-                                setSelectedMatchId(null);
-                              }}
-                              className={`px-3.5 py-2 whitespace-nowrap shrink-0 transition-colors ${
-                                homeFilterMode === 'VIRTUAL'
-                                  ? 'bg-black/20 border-t-2 border-t-white'
-                                  : 'hover:bg-black/15'
-                              }`}
-                            >
-                              VIRTUAL
-                            </button>
-                          </div>
-
-                          <div className="bg-[#00685b] text-white flex items-center overflow-x-auto [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setHomeFilterMode('ALL');
-                                setSportsbookFavOnly(false);
-                                setSelectedSport('all');
-                                setActiveBottomTab('sportsbook');
-                                setSelectedMatchId(null);
-                              }}
-                              className={`min-w-[68px] px-2.5 py-2 flex flex-col items-center justify-center gap-1 shrink-0 transition-colors border-r border-white/10 ${
-                                !sportsbookFavOnly && selectedSport === 'all' && activeBottomTab === 'sportsbook' && homeFilterMode !== 'VIRTUAL'
-                                  ? 'bg-[#9a5e00]'
-                                  : 'hover:bg-[#058272]'
-                              }`}
-                            >
-                              <LayoutGrid className="w-5 h-5" />
-                              <span className="text-[10px] font-extrabold uppercase whitespace-nowrap leading-none">
-                                ALL
-                              </span>
-                            </button>
-                            {sportsTabs.map((s) => {
-                              const isActive =
-                                !sportsbookFavOnly &&
-                                homeFilterMode !== 'VIRTUAL' &&
-                                activeBottomTab !== 'inplay' &&
-                                selectedSport === s.sport;
-                              return (
-                                <button
-                                  key={`sb-icon-${s.sport}`}
-                                  type="button"
-                                  onClick={() => {
-                                    setHomeFilterMode('ALL');
-                                    setSportsbookFavOnly(false);
-                                    setSelectedSport(s.sport);
-                                    setActiveBottomTab('sportsbook');
-                                    setSelectedMatchId(null);
-                                  }}
-                                  className={`min-w-[74px] px-2.5 py-2 flex flex-col items-center justify-center gap-1 shrink-0 transition-colors border-r border-white/10 ${
-                                    isActive ? 'bg-[#9a5e00]' : 'hover:bg-[#058272]'
-                                  }`}
-                                >
-                                  {s.sport === 'cricket' ? (
-                                    <CircleDot className="w-5 h-5" />
-                                  ) : s.sport === 'football' ? (
-                                    <Trophy className="w-5 h-5" />
-                                  ) : s.sport === 'tennis' ? (
-                                    <Sparkles className="w-5 h-5" />
-                                  ) : (
-                                    <Zap className="w-5 h-5" />
-                                  )}
-                                  <span className="text-[10px] font-extrabold uppercase whitespace-nowrap leading-none">
-                                    {s.label}
-                                  </span>
-                                </button>
-                              );
-                            })}
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setHomeFilterMode('VIRTUAL');
-                                setSportsbookFavOnly(false);
-                                setSelectedSport('all');
-                                setActiveBottomTab('sportsbook');
-                                setSelectedMatchId(null);
-                              }}
-                              className={`min-w-[74px] px-2.5 py-2 flex flex-col items-center justify-center gap-1 shrink-0 transition-colors border-r border-white/10 ${
-                                homeFilterMode === 'VIRTUAL' ? 'bg-[#9a5e00]' : 'hover:bg-[#058272]'
-                              }`}
-                            >
-                              <Gamepad2 className="w-5 h-5" />
-                              <span className="text-[10px] font-extrabold uppercase whitespace-nowrap leading-none">
-                                VIRTUAL
-                              </span>
-                            </button>
-                          </div>
-                        </>
-                      )}
-
                       {/* Filter Pills + View by: Sort Row */}
                       <div className="bg-[#f7f7f7] border-b border-gray-300 px-2 py-2 flex flex-wrap items-center justify-between gap-2">
                         <div className="flex items-center gap-1.5 overflow-x-auto [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden">
@@ -6176,17 +6523,23 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                           {list.map((match) => {
                             const isPinned = favoriteMatchIds.includes(match.id);
                             const isVirt = isVirtualMatch(match);
+                            const isActiveInlineMatch = selectedMatchId === match.id;
                             const slotRunners: (OddsRunner | null)[] = [
                               match.runners[0] || null,
                               match.runners.length >= 3 ? match.runners[1] : null,
                               match.runners.length >= 3 ? match.runners[2] : match.runners[1] || null,
                             ];
                             return (
-                              <div key={match.id} className="bg-white px-2 pt-2 pb-1.5 space-y-1">
+                              <div
+                                key={match.id}
+                                className={`px-2 pt-2 pb-1.5 space-y-1 transition-colors ${
+                                  isActiveInlineMatch ? 'bg-amber-50/90 border-l-4 border-l-[#9a5e00]' : 'bg-white'
+                                }`}
+                              >
                                 <div className="flex items-start justify-between gap-2">
                                   <button
                                     type="button"
-                                    onClick={() => setSelectedMatchId(match.id)}
+                                    onClick={() => openMatchInline(match.id)}
                                     className="text-left min-w-0 flex-1"
                                   >
                                     <div className="flex items-center gap-1 text-[13px] sm:text-sm font-extrabold text-gray-900 leading-tight truncate hover:text-[#9a5e00]">
@@ -6194,6 +6547,11 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                         <Gamepad2 className="w-3.5 h-3.5 text-gray-700 shrink-0" />
                                       )}
                                       <span className="truncate">{match.title}</span>
+                                      {isActiveInlineMatch && (
+                                        <span className="px-1.5 py-[1px] rounded bg-[#9a5e00] text-white text-[9px] font-extrabold uppercase shrink-0">
+                                          OPEN
+                                        </span>
+                                      )}
                                     </div>
                                     <div className="text-[11px] font-bold text-[#d93025] leading-tight mt-0.5 tabular-nums">
                                       {match.startTime}
@@ -6662,7 +7020,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                     );
                   })()}
                 </section>
-              ) : activeBottomTab === 'home' && selectedSport === 'all' && !selectedMatch ? (
+              ) : activeBottomTab === 'home' && selectedSport === 'all' ? (
                 <>
                   {/* BETNEX Live Casino Category Preview Sections on Home */}
                   {betnexLaunchError && (
@@ -8902,6 +9260,24 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
 
               {clientToolModal === 'unsettled' && (
                 <div className="space-y-3">
+                  {betFeedback && (
+                    <div
+                      className={`px-3 py-2 rounded-lg text-xs font-bold flex items-center justify-between gap-2 border ${
+                        betFeedback.type === 'ok'
+                          ? 'bg-emerald-500/15 text-emerald-200 border-emerald-400/30'
+                          : 'bg-rose-500/15 text-rose-200 border-rose-400/30'
+                      }`}
+                    >
+                      <span>{betFeedback.text}</span>
+                      <button
+                        type="button"
+                        onClick={() => setBetFeedback(null)}
+                        className="px-1.5 py-0.5 rounded bg-white/10 text-[10px]"
+                      >
+                        ✕
+                      </button>
+                    </div>
+                  )}
                   <div className="flex items-center justify-between p-3 rounded-lg bg-[#14120a] border border-white/10">
                     <span className="text-[#d6cfb4]">Current Open Exposure</span>
                     <strong className="font-mono text-rose-400">
@@ -8914,11 +9290,24 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                     <div className="space-y-2">
                       {openMatchedBets.map((b) => {
                         const canCashout = b.marketType === 'MO' || b.marketType === 'BM';
-                        const estPnl = canCashout ? estimateCashoutPnl(b) : 0;
+                        const mType: 'MO' | 'BM' = b.marketType === 'BM' ? 'BM' : 'MO';
+                        const mBets = canCashout
+                          ? openMatchedBets.filter((x) => x.matchId === b.matchId && x.marketType === mType && !x.cashoutLocked)
+                          : [];
+                        const mState = canCashout
+                          ? getMarketDiamondCashoutState(mBets, mType, undefined, 100)
+                          : null;
                         return (
                           <div key={b.id} className="p-3 rounded-lg bg-[#14120a] border border-white/10 flex flex-wrap items-center justify-between gap-3">
                             <div>
-                              <div className="font-bold text-white">{b.runnerName} ({b.marketType})</div>
+                              <div className="font-bold text-white flex items-center gap-2">
+                                <span>{b.runnerName} ({b.marketType})</span>
+                                {b.isCashoutHedge && (
+                                  <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[10px] font-extrabold uppercase">
+                                    Cashout Hedge
+                                  </span>
+                                )}
+                              </div>
                               <div className="text-[11px] text-[#b9b092]">{b.matchTitle}</div>
                               <div className="text-[11px] text-[#e5dec2] mt-0.5">
                                 <span className={b.side === 'BACK' ? 'text-sky-300 font-bold' : 'text-rose-300 font-bold'}>
@@ -8934,16 +9323,26 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                     ? `Cashed Out (${Number(b.cashoutPnl ?? 0)}) · ${Number(b.cashoutReleasedNow ?? 0)} Credited · ${Number(b.cashoutHeldExposure ?? 0)} in Exp`
                                     : `Cashed Out (+${Number(b.cashoutPnl ?? 0)}) · ${Number(b.cashoutReleasedNow ?? 0)} Released · +${Number(b.cashoutPendingCredit ?? Number(b.cashoutPnl ?? 0))} After Match`}
                                 </span>
-                              ) : (
+                              ) : mState?.showButton ? (
                                 <button
                                   type="button"
-                                  disabled={cashoutBusyId === b.id}
-                                  onClick={() => handleCashOutBet(b.id)}
-                                  className="px-3 py-1.5 rounded-lg bg-[#f5cc2e] hover:bg-[#ffd94a] text-[#14120a] font-bold text-xs"
+                                  disabled={cashoutBusyId !== null || mState.noOdds}
+                                  onClick={() => handleCashOutMarket(mBets, mType)}
+                                  className={`px-3 py-1.5 rounded-lg font-bold text-xs ${
+                                    mState.available
+                                      ? 'bg-[#f5cc2e] hover:bg-[#ffd94a] text-[#14120a]'
+                                      : mState.belowMinLimit
+                                      ? 'bg-amber-600 hover:bg-amber-500 text-white'
+                                      : 'bg-white/15 text-white/60 cursor-not-allowed'
+                                  }`}
                                 >
-                                  {cashoutBusyId === b.id ? 'Locking...' : `Cash Out (${estPnl >= 0 ? `+${estPnl}` : estPnl})`}
+                                  {cashoutBusyId === 'market'
+                                    ? 'Locking...'
+                                    : mState.belowMinLimit
+                                    ? 'Cashout (<100)'
+                                    : `Cashout (${mState.cashoutValue >= 0 ? `+${mState.cashoutValue}` : mState.cashoutValue})`}
                                 </button>
-                              )
+                              ) : null
                             )}
                           </div>
                         );

@@ -188,9 +188,10 @@ export interface BetRecord {
   stake: number;
   potentialProfit: number;
   liability: number;
-  status: 'MATCHED' | 'SETTLED_WON' | 'SETTLED_LOST' | 'VOID';
+  status: 'MATCHED' | 'OPEN' | 'SETTLED_WON' | 'SETTLED_LOST' | 'VOID';
   pnl: number;
   placedAt: string;
+  requestId?: string;
   cashoutLocked?: boolean;
   cashoutPnl?: number;
   cashoutPayout?: number;
@@ -200,6 +201,7 @@ export interface BetRecord {
   cashoutAt?: string;
   cashoutCredited?: boolean;
   cashoutCreditedAt?: string;
+  isCashoutHedge?: boolean;
 }
 
 export interface LedgerEntry {
