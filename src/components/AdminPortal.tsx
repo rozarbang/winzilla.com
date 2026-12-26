@@ -286,9 +286,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const [betnexSyncMessage, setBetnexSyncMessage] = useState<string>('');
   const [nexxStatus, setNexxStatus] = useState<NexxIntegrationStatus | null>(null);
   const [diamondStatus, setDiamondStatus] = useState<DiamondIntegrationStatus | null>(null);
-  const [diamondBusyAction, setDiamondBusyAction] = useState<'sync' | 'test_score' | 'test_casino' | null>(null);
+  const [diamondBusyAction, setDiamondBusyAction] = useState<'sync' | 'test_score' | 'test_tv' | 'test_casino' | null>(null);
   const [diamondActionMessage, setDiamondActionMessage] = useState('');
   const [diamondTestGmid, setDiamondTestGmid] = useState('845663588');
+  const [diamondDebugJson, setDiamondDebugJson] = useState('');
   const [diamondTestGType, setDiamondTestGType] = useState('teen_poison');
   const [nexxBusyAction, setNexxBusyAction] = useState<'sync' | 'whoami' | 'ggr' | null>(null);
   const [nexxActionMessage, setNexxActionMessage] = useState<string>('');
@@ -8132,6 +8133,86 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               {(diamondActionMessage || diamondStatus?.sportsError || diamondStatus?.lastError) && (
                 <div className="p-3 rounded bg-slate-50 border border-slate-200 text-xs text-slate-800 break-words">
                   {diamondActionMessage || diamondStatus?.sportsError || diamondStatus?.lastError}
+                </div>
+              )}
+
+              {isAdminRoot && (
+                <div className="p-3 rounded border border-slate-200 bg-slate-50 space-y-2.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-[11px] font-bold text-slate-700">Live GMID Feed Inspector:</span>
+                    <input
+                      type="text"
+                      value={diamondTestGmid}
+                      onChange={(e) => setDiamondTestGmid(e.target.value.replace(/[^a-zA-Z0-9_-]/g, ''))}
+                      placeholder="GMID (e.g. 845663588)"
+                      className="px-2.5 py-1 rounded border border-slate-300 bg-white text-xs font-mono text-slate-900 w-40"
+                    />
+                    <button
+                      type="button"
+                      disabled={diamondBusyAction !== null || !diamondTestGmid.trim()}
+                      onClick={async () => {
+                        if (!token || !diamondTestGmid.trim()) return;
+                        setDiamondBusyAction('test_score');
+                        setDiamondDebugJson('');
+                        try {
+                          const r = await fetch(
+                            `/api/admin/diamond/debug-scoreboard/${encodeURIComponent(diamondTestGmid.trim())}`,
+                            { headers: { Authorization: `Bearer ${token}` } }
+                          );
+                          const j = await r.json().catch(() => ({ error: 'Invalid response' }));
+                          setDiamondDebugJson(JSON.stringify(j, null, 2));
+                        } catch {
+                          setDiamondDebugJson('Failed to query scoreboard debug endpoint.');
+                        } finally {
+                          setDiamondBusyAction(null);
+                        }
+                      }}
+                      className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-900 text-white text-[11px] font-bold disabled:opacity-60"
+                    >
+                      {diamondBusyAction === 'test_score' ? 'Checking...' : 'Check Scoreboard JSON'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={diamondBusyAction !== null || !diamondTestGmid.trim()}
+                      onClick={async () => {
+                        if (!token || !diamondTestGmid.trim()) return;
+                        setDiamondBusyAction('test_tv');
+                        setDiamondDebugJson('');
+                        try {
+                          const r = await fetch(
+                            `/api/admin/diamond/debug-tv/${encodeURIComponent(diamondTestGmid.trim())}`,
+                            { headers: { Authorization: `Bearer ${token}` } }
+                          );
+                          const j = await r.json().catch(() => ({ error: 'Invalid response' }));
+                          setDiamondDebugJson(JSON.stringify(j, null, 2));
+                        } catch {
+                          setDiamondDebugJson('Failed to query TV debug endpoint.');
+                        } finally {
+                          setDiamondBusyAction(null);
+                        }
+                      }}
+                      className="px-2.5 py-1 rounded bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-bold disabled:opacity-60"
+                    >
+                      {diamondBusyAction === 'test_tv' ? 'Checking...' : 'Check TV JSON'}
+                    </button>
+                    {diamondDebugJson && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void navigator.clipboard?.writeText(diamondDebugJson);
+                          setDiamondActionMessage('Copied redacted feed JSON to clipboard.');
+                        }}
+                        className="px-2.5 py-1 rounded border border-slate-300 bg-white hover:bg-slate-100 text-slate-800 text-[11px] font-bold"
+                      >
+                        Copy JSON
+                      </button>
+                    )}
+                  </div>
+                  {diamondDebugJson && (
+                    <pre className="max-h-60 overflow-auto rounded bg-slate-900 text-emerald-200 p-3 text-[10.5px] leading-relaxed font-mono whitespace-pre-wrap break-all">
+                      {diamondDebugJson}
+                    </pre>
+                  )}
                 </div>
               )}
             </section>

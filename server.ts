@@ -12062,9 +12062,50 @@ async function startServer(): Promise<void> {
       }
     }
 
-    const crr = pickStr('spnrunrate1', 'spnrunrate2', 'crr', 'runRate', 'run_rate', 'rr', 'current_rr');
-    const rrr = pickStr('spnreqrate1', 'spnreqrate2', 'rrr', 'reqRate', 'req_rate', 'required_rr');
+    const crr1 = pickStr('spnrunrate1');
+    const crr2 = pickStr('spnrunrate2');
+    const rrr1 = pickStr('spnreqrate1');
+    const rrr2 = pickStr('spnreqrate2');
+    const crr = pickStr('spnrunrate2', 'spnrunrate1', 'crr', 'runRate', 'run_rate', 'rr', 'current_rr');
+    const rrr = pickStr('spnreqrate2', 'spnreqrate1', 'rrr', 'reqRate', 'req_rate', 'required_rr');
     const target = pickStr('spntarget', 'target', 'targetScore', 'target_score');
+
+    // Accurately detect which team (1 or 2) is CURRENTLY batting!
+    const normTeamCmp = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
+    const activeNat1 = pickStr('activenation1', 'active_nation1', 'is_batting1');
+    const activeNat2 = pickStr('activenation2', 'active_nation2', 'is_batting2');
+    const explicitBatTeam = pickStr('battingTeam', 'batting_team', 'spnbatting', 'current_batting', 'bat_team', 'batting_side');
+    const curInnRaw = pickStr('currentInning', 'current_inning', 'currentInnings', 'current_innings', 'inning', 'innings_no', 'inn');
+    const isScorePopulated = (sc: string) => {
+      const t = sc.trim().toUpperCase();
+      if (!t || t === 'YTB' || t === '-' || t === '—' || t === '0' || t === '0/0' || t === '0/0 (0.0)' || t === '0/0 (0)') return false;
+      return /\d/.test(t);
+    };
+    let battingSide: 1 | 2 = 1;
+    if (activeNat2 === '1' || activeNat2.toLowerCase() === 'true') {
+      battingSide = 2;
+    } else if (activeNat1 === '1' || activeNat1.toLowerCase() === 'true') {
+      battingSide = 1;
+    } else if (explicitBatTeam) {
+      const eb = normTeamCmp(explicitBatTeam);
+      const t1c = normTeamCmp(team1);
+      const t2c = normTeamCmp(team2);
+      if (t2c && (eb === t2c || eb.includes(t2c) || t2c.includes(eb))) battingSide = 2;
+      else if (t1c && (eb === t1c || eb.includes(t1c) || t1c.includes(eb))) battingSide = 1;
+    } else if (curInnRaw === '2' || /^2(nd)?$/i.test(curInnRaw)) {
+      battingSide = 2;
+    } else if (isScorePopulated(score2) && (isScorePopulated(score1) || !score1)) {
+      // In cricket score feeds, if both scores exist and team2 has started batting, team2 is chasing (2nd innings)
+      battingSide = 2;
+    } else if (crr2 && !crr1) {
+      battingSide = 2;
+    } else if (rrr2 && !rrr1) {
+      battingSide = 2;
+    }
+    const activeTeam = battingSide === 2 ? (team2 || team1) : (team1 || team2);
+    const activeScore = battingSide === 2 ? (score2 || score1) : (score1 || score2);
+    const activeCrr = battingSide === 2 ? (crr2 || crr) : (crr1 || crr);
+    const activeRrr = battingSide === 2 ? (rrr2 || rrr) : (rrr1 || rrr);
     const isPlaceholderStatus = (txt: string) => {
       const s = txt.trim().toUpperCase();
       if (!s) return true;
@@ -12191,25 +12232,55 @@ async function startServer(): Promise<void> {
     };
 
     const normalizeBat = (b: any, idx = 0) => {
-      const rawName = String(b?.name ?? b?.batsman_name ?? b?.player ?? b?.bat_name ?? b?.playerName ?? '').trim();
+      const rawName = String(
+        b?.name ??
+          b?.batsman_name ??
+          b?.batsmanName ??
+          b?.batter_name ??
+          b?.batterName ??
+          b?.player_name ??
+          b?.playerName ??
+          b?.player ??
+          b?.bat_name ??
+          b?.batName ??
+          b?.bname ??
+          b?.pname ??
+          b?.p_name ??
+          b?.fname ??
+          b?.fullName ??
+          b?.full_name ??
+          b?.title ??
+          b?.label ??
+          b?.nat ??
+          ''
+      ).trim();
       const hasStar = rawName.endsWith('*');
       const dismissal = String(
         b?.dismissal ?? b?.out_text ?? b?.outText ?? b?.how_out ?? b?.howOut ?? b?.status ?? ''
       ).trim();
       return {
         name: rawName.replace(/\*+$/, '').trim(),
-        runs: String(b?.runs ?? b?.r ?? b?.score ?? '0').trim(),
-        balls: String(b?.balls ?? b?.b ?? '0').trim(),
-        fours: String(b?.fours ?? b?.['4s'] ?? '0').trim(),
-        sixes: String(b?.sixes ?? b?.['6s'] ?? '0').trim(),
-        sr: String(b?.sr ?? b?.strikeRate ?? b?.strike_rate ?? '0').trim(),
+        runs: String(b?.runs ?? b?.run ?? b?.r ?? b?.score ?? '0').trim(),
+        balls: String(b?.balls ?? b?.ball ?? b?.b ?? '0').trim(),
+        fours: String(b?.fours ?? b?.four ?? b?.f4 ?? b?.['4s'] ?? '0').trim(),
+        sixes: String(b?.sixes ?? b?.six ?? b?.s6 ?? b?.['6s'] ?? '0').trim(),
+        sr: String(b?.sr ?? b?.strikeRate ?? b?.strike_rate ?? b?.strike_r ?? b?.srate ?? '0').trim(),
         dismissal: dismissal && dismissal.toUpperCase() !== 'NULL' ? dismissal : undefined,
         isCaptain: Boolean(b?.isCaptain || b?.is_captain || b?.captain === true),
         isWk: Boolean(b?.isWk || b?.is_wk || b?.isWicketKeeper || b?.wk === true),
         isStriker: Boolean(b?.onStrike || b?.on_strike || b?.isStriker || b?.striker === true || hasStar || idx === 0),
       };
     };
-    let batsmen = findArr(
+    const findArrLast = (...keys: string[]): any[] => {
+      let best: any[] = [];
+      for (const r of roots) {
+        for (const k of keys) {
+          if (Array.isArray(r?.[k]) && r[k].length > 0) best = r[k];
+        }
+      }
+      return best;
+    };
+    let batsmen = (battingSide === 2 ? findArrLast : findArr)(
       'batsmen',
       'batsman',
       'batters',
@@ -12219,16 +12290,18 @@ async function startServer(): Promise<void> {
       'currentBatsmen',
       'on_crease',
       'onCrease',
-      'active_batsmen'
+      'active_batsmen',
+      'batsman_list',
+      'bat_list'
     )
-      .slice(0, 6)
+      .slice(0, 11)
       .map((b, i) => normalizeBat(b, i))
       .filter((b) => b.name);
     if (batsmen.length === 0) {
       for (const r of roots) {
         const pair = [
-          r?.striker || r?.batter1 || r?.batsman1 || r?.bat1 || r?.p1,
-          r?.nonStriker || r?.non_striker || r?.batter2 || r?.batsman2 || r?.bat2 || r?.p2,
+          r?.striker || r?.batter1 || r?.batsman1 || r?.bat1 || r?.p1 || r?.activeBatter1,
+          r?.nonStriker || r?.non_striker || r?.batter2 || r?.batsman2 || r?.bat2 || r?.p2 || r?.activeBatter2,
         ].filter((x) => x && typeof x === 'object');
         if (pair.length > 0) {
           batsmen = pair.map((b, i) => normalizeBat(b, i)).filter((b) => b.name);
@@ -12238,20 +12311,48 @@ async function startServer(): Promise<void> {
     }
 
     const normalizeBowl = (b: any) => ({
-      name: String(b?.name ?? b?.bowler_name ?? b?.player ?? b?.bowl_name ?? '').trim(),
-      overs: String(b?.overs ?? b?.o ?? b?.ov ?? '0.0').trim(),
-      runs: String(b?.runs ?? b?.r ?? '0').trim(),
-      maidens: String(b?.maidens ?? b?.m ?? b?.md ?? '0').trim(),
-      wickets: String(b?.wickets ?? b?.w ?? b?.wkt ?? '0').trim(),
-      econ: String(b?.econ ?? b?.economy ?? b?.er ?? '0').trim(),
+      name: String(
+        b?.name ??
+          b?.bowler_name ??
+          b?.bowlerName ??
+          b?.player_name ??
+          b?.playerName ??
+          b?.player ??
+          b?.bowl_name ??
+          b?.bowlName ??
+          b?.bname ??
+          b?.pname ??
+          b?.p_name ??
+          b?.fname ??
+          b?.fullName ??
+          b?.full_name ??
+          b?.title ??
+          b?.label ??
+          b?.nat ??
+          ''
+      ).trim(),
+      overs: String(b?.overs ?? b?.over ?? b?.o ?? b?.ov ?? '0.0').trim(),
+      runs: String(b?.runs ?? b?.run ?? b?.r ?? '0').trim(),
+      maidens: String(b?.maidens ?? b?.maiden ?? b?.m ?? b?.md ?? '0').trim(),
+      wickets: String(b?.wickets ?? b?.wicket ?? b?.w ?? b?.wkt ?? '0').trim(),
+      econ: String(b?.econ ?? b?.eco ?? b?.economy ?? b?.econ_rate ?? b?.er ?? '0').trim(),
     });
-    let bowlers = findArr('bowlers', 'bowler', 'bowling', 'bowling_players', 'current_bowlers', 'currentBowlers')
-      .slice(0, 4)
+    let bowlers = (battingSide === 2 ? findArrLast : findArr)(
+      'bowlers',
+      'bowler',
+      'bowling',
+      'bowling_players',
+      'current_bowlers',
+      'currentBowlers',
+      'bowler_list',
+      'bowl_list'
+    )
+      .slice(0, 8)
       .map(normalizeBowl)
       .filter((b) => b.name);
     if (bowlers.length === 0) {
       for (const r of roots) {
-        const candidate = r?.bowler || r?.current_bowler || r?.currentBowler || r?.bowler1 || r?.bowl;
+        const candidate = r?.bowler || r?.current_bowler || r?.currentBowler || r?.bowler1 || r?.bowl || r?.activeBowler;
         if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)) {
           const single = normalizeBowl(candidate);
           if (single.name) {
@@ -12340,7 +12441,7 @@ async function startServer(): Promise<void> {
       }
     }
     if (overGroups.length === 0 && lastBalls.length > 0) {
-      const ovNumMatch = (score1 || score2 || '').match(/\((\d+)(?:\.(\d+))?/);
+      const ovNumMatch = (activeScore || score1 || score2 || '').match(/\((\d+)(?:\.(\d+))?/);
       const completedOv = ovNumMatch ? Math.max(0, Number(ovNumMatch[1])) : 0;
       const ballsInCur = ovNumMatch && ovNumMatch[2] ? Math.min(6, Math.max(0, Number(ovNumMatch[2]))) : 0;
       const currentOvNum = ballsInCur > 0 ? completedOv + 1 : Math.max(1, completedOv);
@@ -12409,23 +12510,42 @@ async function startServer(): Promise<void> {
     ].filter(Boolean);
     const summaryText = summaryParts.join(' · ') || undefined;
 
-    // Smart heuristic fallback: scan any array in roots for batter-like or bowler-like objects if still empty
+    // Smart heuristic fallback: scan any array or keyed object in roots for batter-like or bowler-like objects if still empty
     if (batsmen.length === 0) {
       for (const r of roots) {
         for (const val of Object.values(r)) {
-          if (!Array.isArray(val) || val.length === 0) continue;
-          const first = val[0];
-          if (
-            first &&
-            typeof first === 'object' &&
-            (first.name || first.batsman_name || first.bat_name || first.player) &&
-            (first.runs !== undefined || first.r !== undefined) &&
-            (first.balls !== undefined || first.b !== undefined) &&
-            first.overs === undefined &&
-            first.wickets === undefined
-          ) {
-            batsmen = val.slice(0, 11).map((b, i) => normalizeBat(b, i)).filter((b) => b.name);
-            if (batsmen.length > 0) break;
+          if (Array.isArray(val) && val.length > 0) {
+            const first = val[0];
+            if (
+              first &&
+              typeof first === 'object' &&
+              (first.name || first.batsman_name || first.bat_name || first.player || first.player_name || first.pname || first.fname || first.fullName) &&
+              (first.runs !== undefined || first.run !== undefined || first.r !== undefined) &&
+              (first.balls !== undefined || first.ball !== undefined || first.b !== undefined) &&
+              first.overs === undefined &&
+              first.wickets === undefined
+            ) {
+              batsmen = val.slice(0, 11).map((b, i) => normalizeBat(b, i)).filter((b) => b.name);
+              if (batsmen.length > 0) break;
+            }
+          } else if (val && typeof val === 'object' && !Array.isArray(val)) {
+            const entries = Object.entries(val as Record<string, any>);
+            if (entries.length >= 1 && entries.length <= 15) {
+              const firstVal = entries[0][1];
+              if (
+                firstVal &&
+                typeof firstVal === 'object' &&
+                !Array.isArray(firstVal) &&
+                (firstVal.runs !== undefined || firstVal.run !== undefined || firstVal.r !== undefined) &&
+                (firstVal.balls !== undefined || firstVal.ball !== undefined || firstVal.b !== undefined) &&
+                firstVal.overs === undefined
+              ) {
+                batsmen = entries
+                  .map(([k, v], i) => normalizeBat({ name: v?.name || k, ...v }, i))
+                  .filter((b) => b.name);
+                if (batsmen.length > 0) break;
+              }
+            }
           }
         }
         if (batsmen.length > 0) break;
@@ -12434,17 +12554,18 @@ async function startServer(): Promise<void> {
     if (bowlers.length === 0) {
       for (const r of roots) {
         for (const val of Object.values(r)) {
-          if (!Array.isArray(val) || val.length === 0) continue;
-          const first = val[0];
-          if (
-            first &&
-            typeof first === 'object' &&
-            (first.name || first.bowler_name || first.bowl_name || first.player) &&
-            (first.overs !== undefined || first.o !== undefined || first.ov !== undefined) &&
-            (first.wickets !== undefined || first.w !== undefined || first.econ !== undefined || first.economy !== undefined)
-          ) {
-            bowlers = val.slice(0, 8).map(normalizeBowl).filter((b) => b.name);
-            if (bowlers.length > 0) break;
+          if (Array.isArray(val) && val.length > 0) {
+            const first = val[0];
+            if (
+              first &&
+              typeof first === 'object' &&
+              (first.name || first.bowler_name || first.bowl_name || first.player || first.player_name || first.pname || first.fname || first.fullName) &&
+              (first.overs !== undefined || first.over !== undefined || first.o !== undefined || first.ov !== undefined) &&
+              (first.wickets !== undefined || first.wicket !== undefined || first.w !== undefined || first.econ !== undefined || first.eco !== undefined || first.economy !== undefined)
+            ) {
+              bowlers = val.slice(0, 8).map(normalizeBowl).filter((b) => b.name);
+              if (bowlers.length > 0) break;
+            }
           }
         }
         if (bowlers.length > 0) break;
@@ -12546,10 +12667,10 @@ async function startServer(): Promise<void> {
       }
     }
 
-    // Legal balls computed from score overs if not provided
+    // Legal balls computed from active score overs if not provided
     let legalBalls = pickStr('legalBalls', 'legal_balls', 'ballsPlayed', 'balls_played');
     if (!legalBalls) {
-      const ovM = (score1 || score2 || '').match(/\((\d+)(?:\.(\d+))?/);
+      const ovM = (activeScore || score1 || score2 || '').match(/\((\d+)(?:\.(\d+))?/);
       if (ovM) {
         legalBalls = String(Number(ovM[1]) * 6 + Number(ovM[2] || 0));
       }
@@ -12564,8 +12685,13 @@ async function startServer(): Promise<void> {
       team2: team2 || undefined,
       score1: score1 || undefined,
       score2: score2 || undefined,
-      crr: crr || undefined,
-      rrr: rrr || undefined,
+      battingSide,
+      activeTeam: activeTeam || undefined,
+      activeScore: activeScore || undefined,
+      crr: activeCrr || undefined,
+      crr1: crr1 || undefined,
+      crr2: crr2 || undefined,
+      rrr: activeRrr || undefined,
       target: target || undefined,
       statusText: statusText || undefined,
       ballStatus: ballStatusRaw || undefined,
@@ -12609,15 +12735,22 @@ async function startServer(): Promise<void> {
     const redact = (txt: string) => (cfg.apiKey ? txt.split(cfg.apiKey).join('[REDACTED]') : txt);
     const vxRes = await diamondFetchJson('/vazirexch/gamedata', { gmid });
     const parsedScorecard = vxRes.ok ? extractStructuredScorecard([vxRes.data]) : null;
+    const rawObj = vxRes.ok && vxRes.data && typeof vxRes.data === 'object' ? vxRes.data : null;
+    const nestedDataObj = rawObj?.data && typeof rawObj.data === 'object' && !Array.isArray(rawObj.data) ? rawObj.data : null;
     res.json({
       configured: true,
       gmid,
       ok: vxRes.ok,
       status: vxRes.status,
       error: vxRes.error ? redact(vxRes.error) : null,
+      battingSide: parsedScorecard?.battingSide ?? null,
+      batsmenCount: parsedScorecard?.batsmen?.length ?? 0,
+      bowlersCount: parsedScorecard?.bowlers?.length ?? 0,
+      ballsCount: parsedScorecard?.lastBalls?.length ?? 0,
       parsedScorecard,
-      topKeys: vxRes.ok && vxRes.data && typeof vxRes.data === 'object' ? Object.keys(vxRes.data).slice(0, 30) : [],
-      preview: vxRes.ok ? redact(JSON.stringify(vxRes.data || {}).slice(0, 800)) : null,
+      topKeys: rawObj ? Object.keys(rawObj).slice(0, 40) : [],
+      nestedDataKeys: nestedDataObj ? Object.keys(nestedDataObj).slice(0, 40) : [],
+      preview: vxRes.ok ? redact(JSON.stringify(vxRes.data || {}).slice(0, 2000)) : null,
     });
   });
 

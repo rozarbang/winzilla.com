@@ -1313,7 +1313,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
   const [liveRunHistory, setLiveRunHistory] = useState<
     Array<{ over: number; runs: number; wicket?: boolean }>
   >([]);
-  const lastScoreSnapRef = useRef<{ matchId: string; runs: number; wkts: number; overs: string; ball: string } | null>(null);
+  const lastScoreSnapRef = useRef<{ matchId: string; battingSide: 1 | 2; runs: number; wkts: number; overs: string; ball: string } | null>(null);
   const [countdownNowMs, setCountdownNowMs] = useState(() => Date.now());
   const [diamondCasinoGames, setDiamondCasinoGames] = useState<DiamondCasinoGameItem[]>([]);
   const [diamondCasinoLoaded, setDiamondCasinoLoaded] = useState(false);
@@ -1333,7 +1333,12 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
       team2?: string;
       score1?: string;
       score2?: string;
+      battingSide?: 1 | 2;
+      activeTeam?: string;
+      activeScore?: string;
       crr?: string;
+      crr1?: string;
+      crr2?: string;
       rrr?: string;
       target?: string;
       statusText?: string;
@@ -1910,9 +1915,12 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
         const sc = json?.scorecard || null;
         const score = sc?.summaryText || extractScoreText(json);
         if (!cancelled && (score || sc)) {
-          // Auto-record live ball-by-ball transitions when score/wickets/overs change
-          const rawS1 = String(sc?.score1 || sc?.score2 || '').trim();
-          const m = rawS1.match(/(\d+)\s*\/\s*(\d+)(?:\s*\(([^)/]+))?/);
+          // Auto-record live ball-by-ball transitions for the ACTIVE batting team/innings
+          const curBatSide: 1 | 2 = sc?.battingSide === 2 ? 2 : 1;
+          const rawActive = String(
+            sc?.activeScore || (curBatSide === 2 ? sc?.score2 : sc?.score1) || sc?.score2 || sc?.score1 || ''
+          ).trim();
+          const m = rawActive.match(/(\d+)\s*\/\s*(\d+)(?:\s*\(([^)/]+))?/);
           if (m) {
             const runs = Number(m[1]);
             const wkts = Number(m[2]);
@@ -1925,8 +1933,16 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
               return Number.isFinite(whole) ? whole + Math.min(5, Math.max(0, balls)) / 6 : NaN;
             })();
             const prevSnap = lastScoreSnapRef.current;
-            if (!prevSnap || prevSnap.matchId !== matchId) {
-              lastScoreSnapRef.current = { matchId, runs, wkts, overs: ov, ball: lastTok };
+            if (!prevSnap || prevSnap.matchId !== matchId || prevSnap.battingSide !== curBatSide) {
+              if (prevSnap && prevSnap.matchId === matchId && prevSnap.battingSide !== curBatSide) {
+                setLiveBallLog([
+                  {
+                    text: `${curBatSide === 2 ? (sc?.team2 || '2ND INNINGS') : (sc?.team1 || '1ST INNINGS')} INNINGS STARTED`,
+                    isDivider: true,
+                  },
+                ]);
+              }
+              lastScoreSnapRef.current = { matchId, battingSide: curBatSide, runs, wkts, overs: ov, ball: lastTok };
               if (Number.isFinite(ovNum)) {
                 setLiveRunHistory([{ over: Number(ovNum.toFixed(2)), runs, wicket: false }]);
               }
@@ -1969,7 +1985,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                   return next.slice(-120);
                 });
               }
-              lastScoreSnapRef.current = { matchId, runs, wkts, overs: ov, ball: lastTok };
+              lastScoreSnapRef.current = { matchId, battingSide: curBatSide, runs, wkts, overs: ov, ball: lastTok };
             }
           }
           setDiamondMatchOverlay((prev) => ({
@@ -4344,6 +4360,14 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                     : '';
                   const team1Display = sc?.team1 || selectedMatch.runners[0]?.name || teamACode;
                   const team2Display = sc?.team2 || selectedMatch.runners[1]?.name || teamBCode;
+                  const isTeam2Batting =
+                    sc?.battingSide === 2 ||
+                    (sc?.battingSide === undefined &&
+                      Boolean(s2.main && !/^ytb$/i.test(s2.main) && s2.main !== '0/0' && s2.main !== '0'));
+                  const activeTeamLabel = isTeam2Batting ? (sc?.team2 || teamBCode) : (sc?.team1 || teamACode);
+                  const activeScoreObj = isTeam2Batting ? s2 : s1;
+                  const activeScoreOvDisplay = isTeam2Batting ? displayScore2Ov : displayScore1Ov;
+                  const activeInnsLabel = isTeam2Batting ? '2nd inns' : '1st inns';
                   const formatLabel = sc?.matchFormat || (selectedMatch.sport === 'cricket' ? 'CRICKET' : selectedMatch.sport.toUpperCase());
                   const venueLine = [formatLabel, sc?.venue || selectedMatch.league].filter(Boolean).join(' • ');
 
@@ -4533,13 +4557,19 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                             <div className="flex items-center gap-2.5 min-w-0">
                               {renderTeamFlagBadge(team1Display, teamACode)}
                               <div className="min-w-0">
-                                <div className="text-[22px] sm:text-[26px] font-extrabold font-mono leading-none tracking-tight tabular-nums">
+                                <div
+                                  className={`font-extrabold font-mono leading-none tracking-tight tabular-nums ${
+                                    !isTeam2Batting
+                                      ? 'text-[22px] sm:text-[26px] text-white'
+                                      : 'text-[18px] sm:text-[22px] text-slate-200'
+                                  }`}
+                                >
                                   {s1.main || (sc ? '0/0' : 'LIVE')}
                                 </div>
-                                {(displayScore1Ov || sc?.crr) && (
+                                {(displayScore1Ov || (!isTeam2Batting && (sc?.crr1 || sc?.crr))) && (
                                   <div className="mt-0.5 flex flex-col text-[11px] sm:text-[12px] font-bold text-slate-200 leading-tight tabular-nums">
                                     {displayScore1Ov && <span>{displayScore1Ov}</span>}
-                                    {sc?.crr && <span>CRR {sc.crr}</span>}
+                                    {!isTeam2Batting && (sc?.crr1 || sc?.crr) && <span>CRR {sc?.crr1 || sc?.crr}</span>}
                                   </div>
                                 )}
                               </div>
@@ -4573,12 +4603,19 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                             {/* Right Team Score / YTB */}
                             <div className="flex items-center gap-2.5 min-w-0 justify-end">
                               <div className="text-right min-w-0">
-                                <div className="text-[18px] sm:text-[22px] font-extrabold font-mono leading-none tabular-nums text-white">
+                                <div
+                                  className={`font-extrabold font-mono leading-none tabular-nums ${
+                                    isTeam2Batting
+                                      ? 'text-[22px] sm:text-[26px] text-white'
+                                      : 'text-[18px] sm:text-[22px] text-slate-200'
+                                  }`}
+                                >
                                   {s2.main || 'YTB'}
                                 </div>
-                                {displayScore2Ov && (
-                                  <div className="mt-0.5 text-[11px] font-bold text-slate-300 tabular-nums">
-                                    {displayScore2Ov}
+                                {(displayScore2Ov || (isTeam2Batting && (sc?.crr2 || sc?.crr))) && (
+                                  <div className="mt-0.5 flex flex-col text-[11px] font-bold text-slate-200 leading-tight tabular-nums">
+                                    {displayScore2Ov && <span>{displayScore2Ov}</span>}
+                                    {isTeam2Batting && (sc?.crr2 || sc?.crr) && <span>CRR {sc?.crr2 || sc?.crr}</span>}
                                   </div>
                                 )}
                               </div>
@@ -4587,15 +4624,27 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                           </div>
                         )}
 
-                        {/* Team Short Name Row with Bat & Red Ball */}
+                        {/* Team Short Name Row with dynamic Bat (active batting team) & Red Ball (bowling team) */}
                         <div className="px-3 pb-1.5 flex items-center justify-between text-[11.5px] sm:text-[12px] font-extrabold text-slate-100">
                           <div className="flex items-center gap-1.5 min-w-0">
-                            <span className="text-[12px]" aria-hidden="true">🏏</span>
-                            <span className="truncate uppercase">{sc?.team1 || teamACode}</span>
+                            {!isTeam2Batting ? (
+                              <span className="text-[12px]" aria-hidden="true">🏏</span>
+                            ) : (
+                              <span className="w-3.5 h-3.5 rounded-full bg-gradient-to-br from-rose-400 via-red-600 to-red-900 border border-white/40 shrink-0 inline-block shadow-sm" />
+                            )}
+                            <span className={`truncate uppercase ${!isTeam2Batting ? 'text-white' : 'text-slate-300'}`}>
+                              {sc?.team1 || teamACode}
+                            </span>
                           </div>
                           <div className="flex items-center gap-1.5 min-w-0">
-                            <span className="truncate uppercase">{sc?.team2 || teamBCode}</span>
-                            <span className="w-3.5 h-3.5 rounded-full bg-gradient-to-br from-rose-400 via-red-600 to-red-900 border border-white/40 shrink-0 inline-block shadow-sm" />
+                            <span className={`truncate uppercase ${isTeam2Batting ? 'text-white' : 'text-slate-300'}`}>
+                              {sc?.team2 || teamBCode}
+                            </span>
+                            {isTeam2Batting ? (
+                              <span className="text-[12px]" aria-hidden="true">🏏</span>
+                            ) : (
+                              <span className="w-3.5 h-3.5 rounded-full bg-gradient-to-br from-rose-400 via-red-600 to-red-900 border border-white/40 shrink-0 inline-block shadow-sm" />
+                            )}
                           </div>
                         </div>
 
@@ -4636,8 +4685,8 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                   {sc?.ballRunning
                                     ? 'Ball Running · Waiting for decision...'
                                     : cleanStatusText ||
-                                      (s1.main
-                                        ? `${sc?.team1 || teamACode} ${s1.main}${displayScore1Ov ? ` ${displayScore1Ov}` : ''}${sc?.crr ? ` · CRR ${sc.crr}` : ''}`
+                                      (activeScoreObj.main
+                                        ? `${activeTeamLabel} ${activeScoreObj.main}${activeScoreOvDisplay ? ` ${activeScoreOvDisplay}` : ''}${sc?.crr ? ` · CRR ${sc.crr}` : ''}`
                                         : 'Live match in progress...')}
                                 </span>
                               )}
@@ -4781,10 +4830,10 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                     <div className="min-w-0">
                                       <div className="flex items-center gap-1.5 font-extrabold tabular-nums">
                                         <span className="text-[#22d3ee] uppercase">
-                                          {activeOverGrp?.over || (s1.ov ? `OVER ${Math.max(1, parseInt(s1.ov, 10) || 1)}` : 'LIVE')}
+                                          {activeOverGrp?.over || (activeScoreObj.ov ? `OVER ${Math.max(1, parseInt(activeScoreObj.ov, 10) || 1)}` : 'LIVE')}
                                         </span>
                                         <span className="text-white">
-                                          {sc?.team1 || teamACode} {s1.main || '0/0'}
+                                          {activeTeamLabel} {activeScoreObj.main || '0/0'}
                                         </span>
                                         {sc?.crr && <span className="text-slate-300 font-semibold">· CRR {sc.crr}</span>}
                                       </div>
@@ -4876,7 +4925,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                               const computedLegalBalls =
                                 sc?.legalBalls ||
                                 (() => {
-                                  const ovStr = s1.ov || '';
+                                  const ovStr = activeScoreObj.ov || s1.ov || '';
                                   const mOv = ovStr.match(/(\d+)(?:\.(\d+))?/);
                                   if (!mOv) return '';
                                   return String(Number(mOv[1]) * 6 + Number(mOv[2] || 0));
@@ -4885,11 +4934,23 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                 <div className="bg-[#0b181f] border-t border-white/15 max-h-[300px] overflow-y-auto text-[11px]">
                                   {/* Innings Pill Header */}
                                   <div className="px-2.5 pt-2 pb-1.5 flex items-center gap-2 flex-wrap">
-                                    <span className="px-2.5 py-1 rounded bg-[#0d3340] border border-[#22d3ee]/60 text-[#67e8f9] font-extrabold text-[10.5px] tabular-nums">
+                                    <span
+                                      className={`px-2.5 py-1 rounded font-extrabold text-[10.5px] tabular-nums border ${
+                                        !isTeam2Batting
+                                          ? 'bg-[#0d3340] border-[#22d3ee]/60 text-[#67e8f9]'
+                                          : 'bg-[#10242e] border-white/15 text-slate-200'
+                                      }`}
+                                    >
                                       {sc?.team1 || teamACode} · 1st inns {s1.main || '0/0'}
                                     </span>
                                     {s2.main && (
-                                      <span className="px-2.5 py-1 rounded bg-[#10242e] border border-white/15 text-slate-200 font-bold text-[10.5px] tabular-nums">
+                                      <span
+                                        className={`px-2.5 py-1 rounded font-extrabold text-[10.5px] tabular-nums border ${
+                                          isTeam2Batting
+                                            ? 'bg-[#0d3340] border-[#22d3ee]/60 text-[#67e8f9]'
+                                            : 'bg-[#10242e] border-white/15 text-slate-200'
+                                        }`}
+                                      >
                                         {sc?.team2 || teamBCode} · 2nd inns {s2.main}
                                       </span>
                                     )}
@@ -4897,8 +4958,8 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                   {/* Summary Bar */}
                                   <div className="mx-2.5 mb-2 px-2.5 py-1.5 rounded bg-[#10242e] border border-white/10 flex items-center justify-between gap-2 flex-wrap text-[10.5px] tabular-nums">
                                     <div className="font-extrabold text-white">
-                                      {sc?.team1 || teamACode} {s1.main || '0/0'}
-                                      {s1.ov ? ` (${s1.ov})` : ''}
+                                      {activeTeamLabel} {activeScoreObj.main || '0/0'}
+                                      {activeScoreObj.ov ? ` (${activeScoreObj.ov})` : ''}
                                       {cleanStatusText && (
                                         <span className="ml-1.5 font-semibold text-slate-300">{cleanStatusText}</span>
                                       )}
@@ -5039,7 +5100,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                     <div className="flex items-center gap-3">
                                       <span className="flex items-center gap-1.5 text-slate-200">
                                         <span className="w-3 h-0.5 bg-[#60a5fa] inline-block rounded" />
-                                        {sc?.team1 || teamACode} · 1st inns {s1.main || '0/0'}
+                                        {activeTeamLabel} · {activeInnsLabel} {activeScoreObj.main || '0/0'}
                                       </span>
                                       <span className="flex items-center gap-1 text-slate-300">
                                         <span className="w-2.5 h-2.5 rounded-full border-2 border-white bg-[#0b181f] inline-block" />
@@ -5155,10 +5216,10 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                 <div className="bg-[#0b181f] border-t border-white/15 max-h-[290px] overflow-y-auto px-2.5 py-2 space-y-2 text-[10.5px]">
                                   <div className="flex items-center justify-between gap-2 flex-wrap">
                                     <span className="px-2.5 py-1 rounded bg-[#0d3340] border border-[#22d3ee]/60 text-[#67e8f9] font-extrabold text-[10px] tabular-nums">
-                                      {sc?.team1 || teamACode} · 1st inns {s1.main || '0/0'}
+                                      {activeTeamLabel} · {activeInnsLabel} {activeScoreObj.main || '0/0'}
                                     </span>
                                     <span className="text-[10px] text-slate-300 font-bold tabular-nums">
-                                      {s1.ov ? `${s1.ov} overs · ` : ''}{stands.length > 0 ? `${stands.length} stands` : 'Current stand'}
+                                      {activeScoreObj.ov ? `${activeScoreObj.ov} overs · ` : ''}{stands.length > 0 ? `${stands.length} stands` : 'Current stand'}
                                     </span>
                                   </div>
 
@@ -5274,7 +5335,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                   <div className="px-2.5 py-1.5 border-b border-white/10 flex items-center justify-between gap-2 bg-[#0f2530]">
                                     <div className="flex items-center gap-1.5 font-extrabold text-white">
                                       <span className="w-2 h-2 rounded-full bg-[#22d3ee]" />
-                                      <span>{sc?.team1 || teamACode} · {hasXi ? 'Playing XI' : 'Live Players'}</span>
+                                      <span>{activeTeamLabel} · {hasXi ? 'Playing XI' : 'Live Players'}</span>
                                     </div>
                                     <span className="text-[9.5px] text-slate-300 font-semibold">{formatLabel}</span>
                                   </div>
