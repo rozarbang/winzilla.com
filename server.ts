@@ -18102,6 +18102,67 @@ async function startServer(): Promise<void> {
     return { settledBets, voidedOpenBets, creditedCashoutBets };
   };
 
+  const calculateSettlementPL = (
+    bet: BetRecord,
+    apiResultPayload: any
+  ): { isVoid: boolean; netPL: number } => {
+    const rawResult = apiResultPayload?.result ?? apiResultPayload?.winner ?? apiResultPayload?.score ?? apiResultPayload?.actualScore;
+    const status = String(apiResultPayload?.status || apiResultPayload?.gstatus || '').toUpperCase();
+
+    if (
+      status === 'VOID' ||
+      status === 'ABANDONED' ||
+      rawResult === null ||
+      rawResult === undefined ||
+      String(rawResult).trim() === '-1' ||
+      String(rawResult).trim().toUpperCase() === 'VOID'
+    ) {
+      return { isVoid: true, netPL: 0 };
+    }
+
+    const stake = Number(bet.stake) || 0;
+    const odds = Number(bet.odds) || 1.01;
+    let netPL = 0;
+
+    if (bet.marketType === 'FANCY') {
+      const actualRuns = Number(rawResult);
+      if (!Number.isFinite(actualRuns)) {
+        return { isVoid: true, netPL: 0 };
+      }
+      const info = extractFancySessionInfo(bet.runnerName);
+      const betLine = Number(info.runLine ?? 0);
+      const isYes = bet.side === 'BACK' || info.lineType === 'YES';
+      const profitMultiplier = odds - 1;
+
+      if (isYes) {
+        if (actualRuns >= betLine) {
+          netPL = stake * profitMultiplier;
+        } else {
+          netPL = -stake;
+        }
+      } else {
+        if (actualRuns < betLine) {
+          netPL = stake;
+        } else {
+          netPL = -(stake * profitMultiplier);
+        }
+      }
+    } else {
+      const isWinner = String(bet.selectionId || '').toLowerCase() === String(rawResult).toLowerCase() ||
+        normalizeRunnerCmp(bet.runnerName) === normalizeRunnerCmp(String(rawResult));
+      if (bet.side === 'BACK') {
+        netPL = isWinner ? stake * (odds - 1) : -stake;
+      } else if (bet.side === 'LAY') {
+        netPL = isWinner ? -(stake * (odds - 1)) : stake;
+      }
+    }
+
+    return {
+      isVoid: false,
+      netPL: Math.round(netPL * 100) / 100,
+    };
+  };
+
   // Shared helper to settle Fancy / Session bets atomically (0% commission)
   const settleMatchFancySessionInternal = (
     matchId: string,
@@ -18136,19 +18197,24 @@ async function startServer(): Promise<void> {
         let netSessionPL = 0;
 
         for (const b of uBets) {
-          if (b.status === 'OPEN' || isVoid || actualScore === undefined || !Number.isFinite(actualScore)) {
+          if (b.status === 'OPEN') {
             b.status = 'VOID';
             b.pnl = 0;
             b.cashoutLocked = false;
             b.settledAt = now;
             continue;
           }
-          const info = extractFancySessionInfo(b.runnerName);
-          const line = info.runLine ?? 0;
-          const isYesBet = b.side === 'BACK' || info.lineType === 'YES';
-          const won = isYesBet ? actualScore >= line : actualScore < line;
-          const bPnl = won ? b.potentialProfit : -b.liability;
-          b.status = won ? 'SETTLED_WON' : 'SETTLED_LOST';
+          const payloadObj = { result: actualScore, status: isVoid ? 'VOID' : 'SETTLED' };
+          const calc = calculateSettlementPL(b, payloadObj);
+          if (isVoid || calc.isVoid) {
+            b.status = 'VOID';
+            b.pnl = 0;
+            b.cashoutLocked = false;
+            b.settledAt = now;
+            continue;
+          }
+          const bPnl = calc.netPL;
+          b.status = bPnl >= 0 ? 'SETTLED_WON' : 'SETTLED_LOST';
           b.pnl = bPnl;
           b.settledAt = now;
           netSessionPL = Math.round((netSessionPL + bPnl) * 100) / 100;
