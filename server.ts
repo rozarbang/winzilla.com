@@ -13875,8 +13875,8 @@ async function startServer(): Promise<void> {
       pickAlphaStr('spnnation2', 'team2', 'team2_name', 'team_b', 't2name', 'awayTeam', 'away_name', 'nation2');
     if (isJunkTeamName(team1)) team1 = '';
     if (isJunkTeamName(team2)) team2 = '';
-    let score1 = pickStr('score1', 'team1_score', 'score_a', 'a_score', 't1score', 'homeScore', 'home_score', 's1', 'sc1');
-    let score2 = pickStr('score2', 'team2_score', 'score_b', 'b_score', 't2score', 'awayScore', 'away_score', 's2', 'sc2');
+    let score1 = pickStr('score1', 'team1_score', 'score_a', 'a_score', 't1score', 'homeScore', 'home_score', 's1', 'sc1', 'vscore1', 'v_score1', 'runs1', 'run1', 'matchScore', 'liveScore', 'vscore');
+    let score2 = pickStr('score2', 'team2_score', 'score_b', 'b_score', 't2score', 'awayScore', 'away_score', 's2', 'sc2', 'vscore2', 'v_score2', 'runs2', 'run2');
 
     // Handle nested team objects like { team1: { name, runs, wickets, overs } } or { home: {...}, away: {...} }
     for (const r of roots) {
