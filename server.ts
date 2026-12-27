@@ -15758,6 +15758,128 @@ async function startServer(): Promise<void> {
     });
   });
 
+  const TV_PUBLIC_CDNS = new Set([
+    'cdn.jsdelivr.net',
+    'cdnjs.cloudflare.com',
+    'unpkg.com',
+    'fonts.googleapis.com',
+    'fonts.gstatic.com',
+    'vjs.zencdn.net',
+    'cdn.plyr.io',
+    'ajax.googleapis.com',
+    'code.jquery.com',
+  ]);
+
+  const rewriteTvHtmlForProxy = (
+    rawHtml: string,
+    resolvedBase: string,
+    opts: { diamondHost: string; apiKey?: string; allowDirectSameHostIframe?: boolean }
+  ) => {
+    let origin = resolvedBase;
+    try {
+      origin = new URL(resolvedBase).origin;
+    } catch {}
+    registerTvStreamHost(resolvedBase, origin);
+    const { diamondHost, apiKey, allowDirectSameHostIframe } = opts;
+
+    const cleanKeepDirect = (val: string, isIframeTag: boolean): string | null => {
+      try {
+        const abs = new URL(val, resolvedBase);
+        if (abs.protocol !== 'http:' && abs.protocol !== 'https:') return '#';
+        const hLow = abs.hostname.toLowerCase();
+        if (TV_PUBLIC_CDNS.has(hLow)) return abs.toString();
+        const hasSecret =
+          Boolean(apiKey && abs.toString().includes(apiKey)) ||
+          /[?&](?:key|api_key)=/i.test(abs.search);
+        if (isIframeTag && abs.protocol === 'https:' && !hasSecret) {
+          if (hLow !== diamondHost || allowDirectSameHostIframe) {
+            return abs.toString();
+          }
+        }
+        return null;
+      } catch {
+        return null;
+      }
+    };
+
+    const toProxy = (absOrRel: string) => {
+      try {
+        const abs = new URL(absOrRel, resolvedBase);
+        if (abs.protocol !== 'http:' && abs.protocol !== 'https:') return '#';
+        const hLow = abs.hostname.toLowerCase();
+        if (TV_PUBLIC_CDNS.has(hLow)) return abs.toString();
+        registerTvStreamHost(abs.toString(), origin);
+        if (hLow === diamondHost) {
+          abs.searchParams.delete('key');
+          abs.searchParams.delete('api_key');
+        }
+        return `/api/diamond/sports/tv-asset?u=${encodeURIComponent(abs.toString())}`;
+      } catch {
+        return absOrRel;
+      }
+    };
+
+    const keptDirectUrls: string[] = [];
+    let cleaned = rawHtml
+      .replace(/<meta[^>]+http-equiv=["']?(?:Content-Security-Policy|X-Frame-Options)["']?[^>]*>/gi, '')
+      .replace(/<base[^>]*>/gi, '')
+      .replace(/\s+(?:integrity|crossorigin)=(["'])[^"']*\1/gi, '');
+
+    // Rewrite <iframe> tags first so direct HTTPS iframes bypass the proxy cleanly
+    cleaned = cleaned.replace(/<iframe\b([^>]*)>/gi, (_m, rawAttrs) => {
+      let a = rawAttrs || '';
+      if (!/\breferrerpolicy=/i.test(a)) a += ' referrerpolicy="origin"';
+      if (!/\ballow=/i.test(a)) a += ' allow="autoplay; encrypted-media; fullscreen; picture-in-picture"';
+      a = a.replace(/\bsrc=(["'])([^"']+)\1/i, (_sm: string, q: string, val: string) => {
+        if (/^(?:data:|blob:|javascript:|#|\/api\/diamond\/sports\/tv-asset)/i.test(val)) {
+          return `src=${q}${val}${q}`;
+        }
+        const direct = cleanKeepDirect(val, true);
+        if (direct) {
+          const token = `__WZ_KEEP_URL_${keptDirectUrls.length}__`;
+          keptDirectUrls.push(direct);
+          return `src=${q}${token}${q}`;
+        }
+        return `src=${q}${toProxy(val)}${q}`;
+      });
+      return `<iframe${a}>`;
+    });
+
+    cleaned = cleaned.replace(/(src|href|poster)=(["'])([^"']+)\2/gi, (_m, attr, q, val) => {
+      if (val.startsWith('__WZ_KEEP_URL_')) return `${attr}=${q}${val}${q}`;
+      if (/^\s*javascript:/i.test(val)) return `${attr}=${q}#${q}`;
+      if (/^(?:data:|blob:|mailto:|#|\/api\/diamond\/sports\/tv-asset)/i.test(val)) {
+        return `${attr}=${q}${val}${q}`;
+      }
+      return `${attr}=${q}${toProxy(val)}${q}`;
+    });
+
+    cleaned = cleaned.replace(/__WZ_KEEP_URL_(\d+)__/g, (_m, iStr) => {
+      const idx = Number(iStr);
+      return Number.isFinite(idx) && keptDirectUrls[idx] ? keptDirectUrls[idx] : '#';
+    });
+
+    cleaned = cleaned.replace(/<video\b([^>]*)>/gi, (_m, attrs) => {
+      let a = attrs || '';
+      if (!/\bplaysinline\b/i.test(a)) a += ' playsinline webkit-playsinline';
+      if (!/\bmuted\b/i.test(a)) a += ' muted';
+      if (!/\bautoplay\b/i.test(a)) a += ' autoplay';
+      return `<video${a}>`;
+    });
+
+    const safeOriginLabel = (() => {
+      try {
+        return new URL(resolvedBase).hostname;
+      } catch {
+        return 'upstream';
+      }
+    })();
+    const shim = `<script>(function(){var B=${JSON.stringify(resolvedBase)};var H=${JSON.stringify(safeOriginLabel)};var DH=${JSON.stringify(diamondHost)};var ALLOW_SAME=${allowDirectSameHostIframe ? 'true' : 'false'};var PUB=['cdn.jsdelivr.net','cdnjs.cloudflare.com','unpkg.com','fonts.googleapis.com','fonts.gstatic.com','vjs.zencdn.net','cdn.plyr.io','ajax.googleapis.com','code.jquery.com'];var errs=[];function logE(t){try{t=String(t||'').replace(/key=[^&\\s]+/gi,'key=[x]').slice(0,140);if(t&&errs.indexOf(t)<0&&errs.length<6)errs.push(t);}catch(e){}}function rw(u,keepDirectIframe){try{if(!u||typeof u!=='string')return u;if(/^\\s*(?:data:|blob:|javascript:|mailto:|#)/i.test(u))return u;if(u.indexOf('/api/diamond/sports/tv-asset')===0)return u;var p=new URL(u,B);if(p.protocol!=='http:'&&p.protocol!=='https:')return u;var hl=p.hostname.toLowerCase();if(PUB.indexOf(hl)>=0)return p.toString();if(keepDirectIframe&&p.protocol==='https:'&&(hl!==DH||ALLOW_SAME)&&!/[?&](?:key|api_key)=/i.test(p.search))return p.toString();p.searchParams.delete('key');p.searchParams.delete('api_key');return '/api/diamond/sports/tv-asset?u='+encodeURIComponent(p.toString());}catch(e){return u;}}window.addEventListener('error',function(ev){logE(ev.message||(ev.target&&(ev.target.src||ev.target.href)?('load fail: '+String(ev.target.src||ev.target.href).split('?')[0].slice(-60)):'script error'));},true);window.addEventListener('unhandledrejection',function(ev){logE(ev.reason&&ev.reason.message?ev.reason.message:'promise error');});var of=window.fetch;if(of){window.fetch=function(i,init){var origUrl=typeof i==='string'?i:(i&&i.url?i.url:'');if(typeof i==='string')i=rw(i,false);else if(i&&typeof URL!=='undefined'&&i instanceof URL)i=rw(i.toString(),false);else if(i&&typeof Request!=='undefined'&&i instanceof Request){var nu=rw(i.url,false);if(nu!==i.url)i=new Request(nu,i);}return of.call(this,i,init).then(function(r){if(!r.ok)logE('HTTP '+r.status+' '+String(origUrl).split('?')[0].slice(-48));return r;},function(e){logE('fetch fail '+String(origUrl).split('?')[0].slice(-48));throw e;});};}var ox=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u){var ou=typeof u==='string'?u:'';arguments[1]=typeof u==='string'?rw(u,false):u;try{this.addEventListener('load',function(){if(this.status>=400)logE('XHR '+this.status+' '+ou.split('?')[0].slice(-48));});}catch(e){}return ox.apply(this,arguments);};['HTMLScriptElement','HTMLImageElement','HTMLIFrameElement','HTMLMediaElement','HTMLSourceElement'].forEach(function(cls){try{var pr=window[cls]&&window[cls].prototype;if(!pr)return;var isIf=cls==='HTMLIFrameElement';var d=Object.getOwnPropertyDescriptor(pr,'src');if(d&&d.set){Object.defineProperty(pr,'src',{configurable:true,enumerable:true,get:d.get,set:function(v){if(isIf){try{this.setAttribute('referrerpolicy','origin');}catch(e){}}return d.set.call(this,rw(v,isIf));}});}}catch(e){}});function patchVid(v){try{if(!v||v.dataset._wzP)return;v.dataset._wzP='1';v.muted=true;v.defaultMuted=true;v.playsInline=true;v.autoplay=true;v.setAttribute('muted','');v.setAttribute('playsinline','');v.setAttribute('webkit-playsinline','');v.setAttribute('autoplay','');var tp=function(){try{var pr=v.play();if(pr&&pr.catch)pr.catch(function(){});}catch(e){}};v.addEventListener('loadedmetadata',tp,{once:true});v.addEventListener('canplay',tp,{once:true});v.addEventListener('playing',hideDiag);if(v.readyState>=2){hideDiag();tp();}}catch(e){}}function scanVids(){try{document.querySelectorAll('video').forEach(patchVid);}catch(e){}}function hideDiag(){var el=document.getElementById('wz-tv-diag');if(el)el.style.display='none';}function showDiag(){try{var vids=document.querySelectorAll('video');for(var i=0;i<vids.length;i++){if(vids[i].readyState>=2){hideDiag();return;}}var ifs=document.querySelectorAll('iframe');if(ifs.length>0&&errs.length===0){var bar=document.getElementById('wz-if-bar');if(!bar){bar=document.createElement('div');bar.id='wz-if-bar';bar.style.cssText='position:fixed;left:8px;right:8px;bottom:8px;z-index:99998;background:rgba(7,19,26,.86);color:#e2e8f0;font-family:system-ui,sans-serif;font-size:10px;padding:4px 8px;border-radius:4px;border:1px solid rgba(255,255,255,.15);display:flex;align-items:center;justify-content:space-between;gap:8px;';var fLabel='nested-frame';try{var fs=ifs[0].getAttribute('src')||'';if(fs.indexOf('u=')>=0){var uu=new URLSearchParams(fs.split('?')[1]).get('u');if(uu){var up=new URL(uu);fLabel=up.hostname+up.pathname+' (proxy)';}}else if(/^https?:/i.test(fs)){var fp=new URL(fs);fLabel=fp.hostname+fp.pathname+' (direct)';}}catch(e){}bar.innerHTML='<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">Frame: '+fLabel.replace(/</g,'&lt;')+'</span><button onclick="var u=new URL(location.href);u.searchParams.set(\\'alt\\',u.searchParams.get(\\'alt\\')===\\'1\\'?\\'0\\':\\'1\\');location.href=u.toString();" style="background:#10b981;color:#052e16;border:0;border-radius:3px;padding:2px 6px;font-size:9.5px;font-weight:800;cursor:pointer;flex-shrink:0;">Alt</button>';(document.body||document.documentElement).appendChild(bar);}return;}var el=document.getElementById('wz-tv-diag');if(!el){el=document.createElement('div');el.id='wz-tv-diag';el.style.cssText='position:fixed;inset:0;z-index:99999;background:#07131a;color:#e2e8f0;font-family:system-ui,sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:18px;text-align:center;';(document.body||document.documentElement).appendChild(el);}var bodyText=String((document.body&&document.body.innerText)||'').replace(/\\s+/g,' ').trim().slice(0,180);var detail=errs.length>0?errs.join(' · '):(bodyText&&bodyText.indexOf('Player loaded from')<0?bodyText:'No active video stream returned (match may be off-air or player blocked).');el.innerHTML='<div style="font-size:12.5px;font-weight:800;color:#fde68a;">Player loaded from '+H+', no video frames yet</div><div style="font-size:11px;color:#94a3b8;max-width:360px;word-break:break-word;">'+detail.replace(/</g,'&lt;')+'</div><div style="display:flex;gap:8px;margin-top:6px;"><button onclick="window.location.reload()" style="background:#10b981;color:#052e16;border:0;border-radius:6px;padding:6px 12px;font-size:11px;font-weight:800;cursor:pointer;">Retry</button><button onclick="var u=new URL(location.href);u.searchParams.set(\\'alt\\',u.searchParams.get(\\'alt\\')===\\'1\\'?\\'0\\':\\'1\\');location.href=u.toString();" style="background:#1e293b;color:#fff;border:1px solid rgba(255,255,255,.2);border-radius:6px;padding:6px 12px;font-size:11px;font-weight:800;cursor:pointer;">Alt Source</button></div>';}catch(e){}}document.addEventListener('DOMContentLoaded',scanVids);if(window.MutationObserver){try{new MutationObserver(scanVids).observe(document.documentElement,{childList:true,subtree:true});}catch(e){}}setTimeout(scanVids,400);setTimeout(scanVids,1600);setTimeout(showDiag,4500);})();</script>`;
+    return /<head([^>]*)>/i.test(cleaned)
+      ? cleaned.replace(/<head([^>]*)>/i, `<head$1>${shim}`)
+      : `${shim}${cleaned}`;
+  };
+
   // Same-origin media/HTML/HLS proxy strictly for diamondHost + server-verified match TV CDN hosts
   app.get('/api/diamond/sports/tv-asset', async (req, res) => {
     const rawU = String(req.query.u || '').trim();
@@ -15787,6 +15909,17 @@ async function startServer(): Promise<void> {
     if (isDiamondTarget && !target.searchParams.get('key')) {
       target.searchParams.set('key', cfg.apiKey);
     }
+    const wantsHtml = String(req.headers.accept || '').toLowerCase().includes('text/html');
+    const sendHtmlError = (status: number, headline: string, detail: string) => {
+      const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      res.removeHeader('X-Frame-Options');
+      res.removeHeader('Content-Security-Policy');
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(status).send(
+        `<!doctype html><html><body style="margin:0;background:#07131a;color:#e2e8f0;font-family:system-ui,sans-serif;display:flex;flex-direction:column;gap:8px;align-items:center;justify-content:center;height:100vh;text-align:center;padding:18px;"><div style="font-size:12.5px;font-weight:800;color:#fde68a;">${esc(headline)}</div><div style="font-size:11px;color:#94a3b8;max-width:380px;word-break:break-word;">${esc(detail)}</div><button onclick="window.location.reload()" style="background:#10b981;color:#052e16;border:0;border-radius:6px;padding:6px 12px;font-size:11px;font-weight:800;cursor:pointer;">Retry</button></body></html>`
+      );
+    };
     try {
       const reqOriginHdr = String(req.headers.origin || '').trim();
       const reqRefHdr = String(req.headers.referer || '').trim();
@@ -15809,26 +15942,46 @@ async function startServer(): Promise<void> {
         : storedParent && storedParent !== cfg.baseUrl
         ? storedParent
         : reqAppOrigin || target.origin;
-      const fwdHeaders: Record<string, string> = {
-        'User-Agent':
-          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
-        Referer: `${effectiveRef.replace(/\/+$/, '')}/`,
-        ...(isDiamondTarget ? {} : { Origin: effectiveRef.replace(/\/+$/, '') }),
-        Accept: '*/*',
+      const buildHeaders = (refBase: string, includeOrigin: boolean): Record<string, string> => {
+        const h: Record<string, string> = {
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+          Referer: `${refBase.replace(/\/+$/, '')}/`,
+          ...(includeOrigin ? { Origin: refBase.replace(/\/+$/, '') } : {}),
+          Accept: wantsHtml ? 'text/html,application/xhtml+xml,*/*;q=0.8' : '*/*',
+        };
+        if (isDiamondTarget) {
+          h['x-client-license-key'] = cfg.apiKey;
+        }
+        if (typeof req.headers.range === 'string' && req.headers.range) {
+          h.Range = req.headers.range;
+        }
+        return h;
       };
-      // Only attach license header when communicating directly with diamondHost
-      if (isDiamondTarget) {
-        fwdHeaders['x-client-license-key'] = cfg.apiKey;
-      }
-      if (typeof req.headers.range === 'string' && req.headers.range) {
-        fwdHeaders.Range = req.headers.range;
-      }
-      const resp = await fetch(target.toString(), {
+      let resp = await fetch(target.toString(), {
         redirect: 'follow',
-        headers: fwdHeaders,
+        headers: buildHeaders(effectiveRef, !isDiamondTarget),
         signal: AbortSignal.timeout(10000),
       });
+      // If Diamond host rejects default referer, retry once with the app's whitelisted origin
+      if (isDiamondTarget && (resp.status === 401 || resp.status === 403) && reqAppOrigin && reqAppOrigin !== cfg.baseUrl) {
+        try {
+          resp = await fetch(target.toString(), {
+            redirect: 'follow',
+            headers: buildHeaders(reqAppOrigin, true),
+            signal: AbortSignal.timeout(8000),
+          });
+        } catch {}
+      }
       if (!resp.ok && resp.status !== 206) {
+        if (wantsHtml) {
+          sendHtmlError(
+            200,
+            `Nested stream returned HTTP ${resp.status}`,
+            `${target.hostname}${target.pathname} rejected the request (check domain whitelist or match availability).`
+          );
+          return;
+        }
         res.status(resp.status).send('Asset unavailable.');
         return;
       }
@@ -15899,67 +16052,31 @@ async function startServer(): Promise<void> {
       }
       if (ctLow.includes('text/html')) {
         const htmlBody = await resp.text();
+        if (!htmlBody || htmlBody.trim().length < 15) {
+          sendHtmlError(
+            200,
+            'Upstream player returned empty page',
+            `${target.hostname}${target.pathname} sent ${htmlBody.length} bytes.`
+          );
+          return;
+        }
         if (
           htmlBody.trim().length < 4000 &&
           (/Connecting to live stream\s*#?\d*/i.test(htmlBody) ||
             (/window\.location\.reload\s*\(/i.test(htmlBody) && !/<video|<source|\.m3u8|\.mp4|<iframe/i.test(htmlBody)))
         ) {
-          res.removeHeader('X-Frame-Options');
-          res.setHeader('Content-Type', 'text/html; charset=utf-8');
-          res.setHeader('Cache-Control', 'no-store');
-          res.status(200).send(
-            `<!doctype html><html><body style="margin:0;background:#07131a;color:#e2e8f0;font-family:system-ui,sans-serif;display:flex;flex-direction:column;gap:10px;align-items:center;justify-content:center;height:100vh;text-align:center;padding:20px;"><div style="font-size:13px;font-weight:700;color:#fde68a;">Live stream feed is waiting to go on air</div><div style="font-size:11.5px;color:#94a3b8;max-width:300px;">Upstream channel has not started video broadcast yet.</div><button onclick="window.location.reload()" style="background:#10b981;color:#052e16;border:0;border-radius:6px;padding:7px 14px;font-size:11.5px;font-weight:800;cursor:pointer;">Check Stream Now</button></body></html>`
+          sendHtmlError(
+            200,
+            'Live stream feed is waiting to go on air',
+            'Upstream channel has not started video broadcast yet.'
           );
           return;
         }
-        const cleaned = htmlBody
-          .replace(/<meta[^>]+http-equiv=["']?(?:Content-Security-Policy|X-Frame-Options)["']?[^>]*>/gi, '')
-          .replace(/<base[^>]*>/gi, '')
-          .replace(/\s+(?:integrity|crossorigin)=(["'])[^"']*\1/gi, '')
-          .replace(/(src|href|poster)=(["'])([^"']+)\2/gi, (_m, attr, q, val) => {
-            if (/^\s*javascript:/i.test(val)) return `${attr}=${q}#${q}`;
-            if (/^(?:data:|blob:|mailto:|#|\/api\/diamond\/sports\/tv-asset)/i.test(val)) {
-              return `${attr}=${q}${val}${q}`;
-            }
-            try {
-              const abs = new URL(val, resolvedBase);
-              if (abs.protocol !== 'http:' && abs.protocol !== 'https:') return `${attr}=${q}#${q}`;
-              // Let public CDN player libraries load directly for full speed
-              const hLow = abs.hostname.toLowerCase();
-              if (
-                hLow === 'cdn.jsdelivr.net' ||
-                hLow === 'cdnjs.cloudflare.com' ||
-                hLow === 'unpkg.com' ||
-                hLow === 'fonts.googleapis.com' ||
-                hLow === 'fonts.gstatic.com' ||
-                hLow === 'vjs.zencdn.net' ||
-                hLow === 'cdn.plyr.io' ||
-                hLow === 'ajax.googleapis.com' ||
-                hLow === 'code.jquery.com'
-              ) {
-                return `${attr}=${q}${abs.toString()}${q}`;
-              }
-              registerTvStreamHost(abs.toString(), resolvedUrlObj.origin);
-              if (hLow === diamondHost) {
-                abs.searchParams.delete('key');
-                abs.searchParams.delete('api_key');
-              }
-              return `${attr}=${q}/api/diamond/sports/tv-asset?u=${encodeURIComponent(abs.toString())}${q}`;
-            } catch {
-              return `${attr}=${q}${val}${q}`;
-            }
-          })
-          .replace(/<video\b([^>]*)>/gi, (_m, attrs) => {
-            let a = attrs || '';
-            if (!/\bplaysinline\b/i.test(a)) a += ' playsinline webkit-playsinline';
-            if (!/\bmuted\b/i.test(a)) a += ' muted';
-            if (!/\bautoplay\b/i.test(a)) a += ' autoplay';
-            return `<video${a}>`;
-          });
-        const shim = `<script>(function(){var B=${JSON.stringify(resolvedBase)};var PUB=['cdn.jsdelivr.net','cdnjs.cloudflare.com','unpkg.com','fonts.googleapis.com','fonts.gstatic.com','vjs.zencdn.net','cdn.plyr.io','ajax.googleapis.com','code.jquery.com'];function rw(u){try{if(!u||typeof u!=='string')return u;if(/^\\s*(?:data:|blob:|javascript:|mailto:|#)/i.test(u))return u;if(u.indexOf('/api/diamond/sports/tv-asset')===0)return u;var p=new URL(u,B);if(p.protocol!=='http:'&&p.protocol!=='https:')return u;if(PUB.indexOf(p.hostname.toLowerCase())>=0)return p.toString();p.searchParams.delete('key');p.searchParams.delete('api_key');return '/api/diamond/sports/tv-asset?u='+encodeURIComponent(p.toString());}catch(e){return u;}}var of=window.fetch;if(of){window.fetch=function(i,init){if(typeof i==='string')i=rw(i);else if(i&&typeof URL!=='undefined'&&i instanceof URL)i=rw(i.toString());else if(i&&typeof Request!=='undefined'&&i instanceof Request){var nu=rw(i.url);if(nu!==i.url)i=new Request(nu,i);}return of.call(this,i,init);};}var ox=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u){arguments[1]=typeof u==='string'?rw(u):u;return ox.apply(this,arguments);};['HTMLScriptElement','HTMLImageElement','HTMLIFrameElement','HTMLMediaElement','HTMLSourceElement'].forEach(function(cls){try{var pr=window[cls]&&window[cls].prototype;if(!pr)return;var d=Object.getOwnPropertyDescriptor(pr,'src');if(d&&d.set){Object.defineProperty(pr,'src',{configurable:true,enumerable:true,get:d.get,set:function(v){return d.set.call(this,rw(v));}});}}catch(e){}});function patchVid(v){try{if(!v||v.dataset._wzP)return;v.dataset._wzP='1';v.muted=true;v.defaultMuted=true;v.playsInline=true;v.autoplay=true;v.setAttribute('muted','');v.setAttribute('playsinline','');v.setAttribute('webkit-playsinline','');v.setAttribute('autoplay','');var tp=function(){try{var pr=v.play();if(pr&&pr.catch)pr.catch(function(){});}catch(e){}};v.addEventListener('loadedmetadata',tp,{once:true});v.addEventListener('canplay',tp,{once:true});if(v.readyState>=2)tp();}catch(e){}}function scanVids(){try{document.querySelectorAll('video').forEach(patchVid);}catch(e){}}document.addEventListener('DOMContentLoaded',scanVids);if(window.MutationObserver){try{new MutationObserver(scanVids).observe(document.documentElement,{childList:true,subtree:true});}catch(e){}}setTimeout(scanVids,400);setTimeout(scanVids,1800);})();</script>`;
-        const outHtml = /<head([^>]*)>/i.test(cleaned)
-          ? cleaned.replace(/<head([^>]*)>/i, `<head$1>${shim}`)
-          : `${shim}${cleaned}`;
+        const outHtml = rewriteTvHtmlForProxy(htmlBody, resolvedBase, {
+          diamondHost,
+          apiKey: cfg.apiKey,
+          allowDirectSameHostIframe: true,
+        });
         res.status(resp.status).send(outHtml);
         return;
       }
@@ -15981,7 +16098,12 @@ async function startServer(): Promise<void> {
       }
       const buf = Buffer.from(await resp.arrayBuffer());
       res.status(resp.status).send(buf);
-    } catch {
+    } catch (e: any) {
+      if (wantsHtml) {
+        const msg = String(e?.message || 'upstream timeout or error').replace(/key=[^&\s]+/gi, 'key=[x]').slice(0, 120);
+        sendHtmlError(200, `Nested stream failed (${target.hostname})`, msg);
+        return;
+      }
       res.status(502).send('Asset proxy failed.');
     }
   });
@@ -16031,124 +16153,6 @@ async function startServer(): Promise<void> {
       return `<!doctype html><html><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><style>html,body{margin:0;padding:0;width:100%;height:100%;min-height:240px;background:#000;overflow:hidden;font-family:system-ui,sans-serif}video{width:100%;height:100%;min-height:240px;object-fit:contain;background:#000;display:block}#ov{position:fixed;inset:0;display:flex;flex-direction:column;gap:8px;align-items:center;justify-content:center;background:rgba(6,16,22,.85);color:#e2e8f0;font-size:12px;text-align:center;padding:16px;z-index:20}#snd{position:fixed;right:10px;top:10px;z-index:30;background:rgba(14,107,92,.92);color:#fff;border:1px solid rgba(255,255,255,.3);border-radius:6px;padding:5px 10px;font-size:11px;font-weight:700;cursor:pointer}.hide{display:none!important}.btn{background:#10b981;color:#052e16;border:0;border-radius:6px;padding:6px 12px;font-size:11px;font-weight:800;cursor:pointer}</style></head><body><video id="v" src="${escaped}" controls autoplay playsinline webkit-playsinline muted></video><div id="ov"><div id="msg">Connecting Live TV Stream...</div><button id="rty" class="btn hide" onclick="retry()">Retry Stream</button></div><button id="snd" class="hide" onclick="toggleMute()">Unmute</button><script>var v=document.getElementById('v');var ov=document.getElementById('ov');var msg=document.getElementById('msg');var rty=document.getElementById('rty');var snd=document.getElementById('snd');function hideOv(){ov.classList.add('hide');snd.classList.remove('hide');snd.textContent=v.muted?'Unmute':'Mute';}function showErr(t){ov.classList.remove('hide');msg.textContent=t||'Live stream unavailable.';rty.classList.remove('hide');}function toggleMute(){v.muted=!v.muted;if(!v.muted)v.volume=1;snd.textContent=v.muted?'Unmute':'Mute';v.play().catch(function(){});}function retry(){rty.classList.add('hide');ov.classList.remove('hide');msg.textContent='Connecting Live TV Stream...';v.load();v.muted=true;v.play().catch(function(){});}v.addEventListener('loadeddata',hideOv);v.addEventListener('playing',hideOv);v.addEventListener('error',function(){showErr('Video failed to load or stream is off-air.');});v.addEventListener('volumechange',function(){snd.textContent=v.muted?'Unmute':'Mute';});setTimeout(function(){if(v.readyState<2)showErr('No video frames received yet. Match may be off-air.');},8500);</script></body></html>`;
     };
 
-    const rewriteDiamondHtmlForProxy = (rawHtml: string, origin: string) => {
-      registerTvStreamHost(origin);
-      const PUBLIC_CDNS = new Set([
-        'cdn.jsdelivr.net',
-        'cdnjs.cloudflare.com',
-        'unpkg.com',
-        'fonts.googleapis.com',
-        'fonts.gstatic.com',
-        'vjs.zencdn.net',
-        'cdn.plyr.io',
-        'ajax.googleapis.com',
-        'code.jquery.com',
-      ]);
-      let cleaned = rawHtml
-        .replace(/<meta[^>]+http-equiv=["']?(?:Content-Security-Policy|X-Frame-Options)["']?[^>]*>/gi, '')
-        .replace(/<base[^>]*>/gi, '')
-        .replace(/\s+(?:integrity|crossorigin)=(["'])[^"']*\1/gi, '');
-      const toProxy = (absOrRel: string) => {
-        try {
-          const full = absOrRel.startsWith('//')
-            ? `https:${absOrRel}`
-            : absOrRel.startsWith('/')
-            ? `${origin}${absOrRel}`
-            : absOrRel;
-          const u = new URL(full);
-          if (u.protocol !== 'http:' && u.protocol !== 'https:') return '#';
-          const hLow = u.hostname.toLowerCase();
-          if (PUBLIC_CDNS.has(hLow)) return u.toString();
-          registerTvStreamHost(u.toString(), origin);
-          if (hLow === diamondHost) {
-            u.searchParams.delete('key');
-            u.searchParams.delete('api_key');
-          }
-          return `/api/diamond/sports/tv-asset?u=${encodeURIComponent(u.toString())}`;
-        } catch {
-          return absOrRel;
-        }
-      };
-      cleaned = cleaned.replace(/<iframe\b([^>]*)>/gi, (_m, attrs) => {
-        let a = attrs || '';
-        if (!/\breferrerpolicy=/i.test(a)) a += ' referrerpolicy="origin"';
-        if (!/\ballow=/i.test(a)) a += ' allow="autoplay; encrypted-media; fullscreen; picture-in-picture"';
-        return `<iframe${a}>`;
-      });
-      cleaned = cleaned.replace(
-        /<iframe\b([^>]*?)\bsrc=(["'])([^"']+)\2/gi,
-        (fullMatch, attrs, q, val) => {
-          try {
-            const abs = val.startsWith('//')
-              ? `https:${val}`
-              : val.startsWith('/')
-              ? `${origin}${val}`
-              : val;
-            const u = new URL(abs);
-            if (
-              u.protocol === 'https:' &&
-              u.hostname.toLowerCase() !== diamondHost &&
-              !(cfg.apiKey && abs.includes(cfg.apiKey)) &&
-              !/[?&](?:key|api_key)=/i.test(u.search)
-            ) {
-              return `<iframe${attrs}src=${q}${u.toString()}${q}`;
-            }
-          } catch {}
-          return fullMatch;
-        }
-      );
-      cleaned = cleaned.replace(
-        /(src|href|poster)=(["'])([^"']+)\2/gi,
-        (_m, attr, q, val) => {
-          if (/^\s*javascript:/i.test(val)) return `${attr}=${q}#${q}`;
-          if (/^(?:data:|blob:|mailto:|#|\/api\/diamond\/sports\/tv-asset)/i.test(val)) {
-            return `${attr}=${q}${val}${q}`;
-          }
-          // Preserve direct non-Diamond HTTPS iframe URLs already kept above
-          if (attr.toLowerCase() === 'src') {
-            try {
-              const u = new URL(val);
-              if (
-                u.protocol === 'https:' &&
-                u.hostname.toLowerCase() !== diamondHost &&
-                !(cfg.apiKey && val.includes(cfg.apiKey)) &&
-                !/[?&](?:key|api_key)=/i.test(u.search) &&
-                !PUBLIC_CDNS.has(u.hostname.toLowerCase())
-              ) {
-                const idx = cleaned.indexOf(_m);
-                const before = idx >= 0 ? cleaned.slice(Math.max(0, idx - 80), idx) : '';
-                if (/<iframe\b[^>]*$/i.test(before)) {
-                  return `${attr}=${q}${u.toString()}${q}`;
-                }
-              }
-            } catch {}
-          }
-          return `${attr}=${q}${toProxy(val)}${q}`;
-        }
-      );
-      cleaned = cleaned.replace(/<video\b([^>]*)>/gi, (_m, attrs) => {
-        let a = attrs || '';
-        if (!/\bplaysinline\b/i.test(a)) a += ' playsinline webkit-playsinline';
-        if (!/\bmuted\b/i.test(a)) a += ' muted';
-        if (!/\bautoplay\b/i.test(a)) a += ' autoplay';
-        return `<video${a}>`;
-      });
-      const safeOriginLabel = (() => {
-        try {
-          return new URL(origin).hostname;
-        } catch {
-          return 'upstream';
-        }
-      })();
-      const shim = `<script>(function(){var O=${JSON.stringify(origin)};var H=${JSON.stringify(safeOriginLabel)};var DH=${JSON.stringify(diamondHost)};var PUB=['cdn.jsdelivr.net','cdnjs.cloudflare.com','unpkg.com','fonts.googleapis.com','fonts.gstatic.com','vjs.zencdn.net','cdn.plyr.io','ajax.googleapis.com','code.jquery.com'];var errs=[];function logE(t){try{t=String(t||'').replace(/key=[^&\\s]+/gi,'key=[x]').slice(0,120);if(t&&errs.indexOf(t)<0&&errs.length<5)errs.push(t);}catch(e){}}function rw(u,keepDirectIframe){try{if(!u||typeof u!=='string')return u;if(/^\\s*(?:data:|blob:|javascript:|mailto:|#)/i.test(u))return u;if(u.indexOf('/api/diamond/sports/tv-asset')===0)return u;var p=new URL(u,O+'/');if(p.protocol!=='http:'&&p.protocol!=='https:')return u;var hl=p.hostname.toLowerCase();if(PUB.indexOf(hl)>=0)return p.toString();if(keepDirectIframe&&p.protocol==='https:'&&hl!==DH&&!/[?&](?:key|api_key)=/i.test(p.search))return p.toString();p.searchParams.delete('key');p.searchParams.delete('api_key');return '/api/diamond/sports/tv-asset?u='+encodeURIComponent(p.toString());}catch(e){return u;}}window.addEventListener('error',function(ev){logE(ev.message||(ev.target&&(ev.target.src||ev.target.href)?('load fail: '+String(ev.target.src||ev.target.href).split('?')[0].slice(-60)):'script error'));},true);window.addEventListener('unhandledrejection',function(ev){logE(ev.reason&&ev.reason.message?ev.reason.message:'promise error');});var of=window.fetch;if(of){window.fetch=function(i,init){var origUrl=typeof i==='string'?i:(i&&i.url?i.url:'');if(typeof i==='string')i=rw(i,false);else if(i&&typeof URL!=='undefined'&&i instanceof URL)i=rw(i.toString(),false);else if(i&&typeof Request!=='undefined'&&i instanceof Request){var nu=rw(i.url,false);if(nu!==i.url)i=new Request(nu,i);}return of.call(this,i,init).then(function(r){if(!r.ok)logE('HTTP '+r.status+' '+String(origUrl).split('?')[0].slice(-48));return r;},function(e){logE('fetch fail '+String(origUrl).split('?')[0].slice(-48));throw e;});};}var ox=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u){var ou=typeof u==='string'?u:'';arguments[1]=typeof u==='string'?rw(u,false):u;try{this.addEventListener('load',function(){if(this.status>=400)logE('XHR '+this.status+' '+ou.split('?')[0].slice(-48));});}catch(e){}return ox.apply(this,arguments);};['HTMLScriptElement','HTMLImageElement','HTMLIFrameElement','HTMLMediaElement','HTMLSourceElement'].forEach(function(cls){try{var pr=window[cls]&&window[cls].prototype;if(!pr)return;var isIf=cls==='HTMLIFrameElement';var d=Object.getOwnPropertyDescriptor(pr,'src');if(d&&d.set){Object.defineProperty(pr,'src',{configurable:true,enumerable:true,get:d.get,set:function(v){if(isIf){try{this.setAttribute('referrerpolicy','origin');}catch(e){}}return d.set.call(this,rw(v,isIf));}});}}catch(e){}});function patchVid(v){try{if(!v||v.dataset._wzP)return;v.dataset._wzP='1';v.muted=true;v.defaultMuted=true;v.playsInline=true;v.autoplay=true;v.setAttribute('muted','');v.setAttribute('playsinline','');v.setAttribute('webkit-playsinline','');v.setAttribute('autoplay','');var tp=function(){try{var pr=v.play();if(pr&&pr.catch)pr.catch(function(){});}catch(e){}};v.addEventListener('loadedmetadata',tp,{once:true});v.addEventListener('canplay',tp,{once:true});v.addEventListener('playing',hideDiag);if(v.readyState>=2){hideDiag();tp();}}catch(e){}}function scanVids(){try{document.querySelectorAll('video').forEach(patchVid);}catch(e){}}function hideDiag(){var el=document.getElementById('wz-tv-diag');if(el)el.style.display='none';}function showDiag(){try{var vids=document.querySelectorAll('video');for(var i=0;i<vids.length;i++){if(vids[i].readyState>=2){hideDiag();return;}}var ifs=document.querySelectorAll('iframe');if(ifs.length>0&&errs.length===0){var bar=document.getElementById('wz-if-bar');if(!bar){bar=document.createElement('div');bar.id='wz-if-bar';bar.style.cssText='position:fixed;left:8px;right:8px;bottom:8px;z-index:99998;background:rgba(7,19,26,.82);color:#e2e8f0;font-family:system-ui,sans-serif;font-size:10px;padding:4px 8px;border-radius:4px;border:1px solid rgba(255,255,255,.15);display:flex;align-items:center;justify-content:space-between;gap:8px;';var fHost='nested-frame';try{var fs=ifs[0].getAttribute('src')||'';if(fs.indexOf('u=')>=0){var uu=new URLSearchParams(fs.split('?')[1]).get('u');if(uu)fHost=new URL(uu).hostname;}else if(/^https?:/i.test(fs)){fHost=new URL(fs).hostname;}}catch(e){}bar.innerHTML='<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">Frame: '+fHost+' (if black, provider may block embed/domain)</span><button onclick="var u=new URL(location.href);u.searchParams.set(\\'alt\\',u.searchParams.get(\\'alt\\')===\\'1\\'?\\'0\\':\\'1\\');location.href=u.toString();" style="background:#10b981;color:#052e16;border:0;border-radius:3px;padding:2px 6px;font-size:9.5px;font-weight:800;cursor:pointer;flex-shrink:0;">Alt</button>';(document.body||document.documentElement).appendChild(bar);}return;}var el=document.getElementById('wz-tv-diag');if(!el){el=document.createElement('div');el.id='wz-tv-diag';el.style.cssText='position:fixed;inset:0;z-index:99999;background:#07131a;color:#e2e8f0;font-family:system-ui,sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:18px;text-align:center;';(document.body||document.documentElement).appendChild(el);}var bodyText=String((document.body&&document.body.innerText)||'').replace(/\\s+/g,' ').trim().slice(0,180);var detail=errs.length>0?errs.join(' · '):(bodyText&&bodyText.indexOf('Player loaded from')<0?bodyText:'No active video stream returned (match may be off-air or player blocked).');el.innerHTML='<div style="font-size:12.5px;font-weight:800;color:#fde68a;">Player loaded from '+H+', no video frames yet</div><div style="font-size:11px;color:#94a3b8;max-width:360px;word-break:break-word;">'+detail.replace(/</g,'&lt;')+'</div><div style="display:flex;gap:8px;margin-top:6px;"><button onclick="window.location.reload()" style="background:#10b981;color:#052e16;border:0;border-radius:6px;padding:6px 12px;font-size:11px;font-weight:800;cursor:pointer;">Retry</button><button onclick="var u=new URL(location.href);u.searchParams.set(\\'alt\\',u.searchParams.get(\\'alt\\')===\\'1\\'?\\'0\\':\\'1\\');location.href=u.toString();" style="background:#1e293b;color:#fff;border:1px solid rgba(255,255,255,.2);border-radius:6px;padding:6px 12px;font-size:11px;font-weight:800;cursor:pointer;">Alt Source</button></div>';}catch(e){}}document.addEventListener('DOMContentLoaded',scanVids);if(window.MutationObserver){try{new MutationObserver(scanVids).observe(document.documentElement,{childList:true,subtree:true});}catch(e){}}setTimeout(scanVids,400);setTimeout(scanVids,1600);setTimeout(showDiag,4500);})();</script>`;
-      if (/<head([^>]*)>/i.test(cleaned)) {
-        cleaned = cleaned.replace(/<head([^>]*)>/i, `<head$1>${shim}`);
-      } else {
-        cleaned = `${shim}${cleaned}`;
-      }
-      return cleaned;
-    };
-
     const extractStreamOrNestedFromHtml = (rawHtml: string, origin: string): { hls?: string; mp4?: string; iframe?: string; redirect?: string } => {
       let unescaped = rawHtml
         .replace(/\\u002[fF]/g, '/')
@@ -16174,7 +16178,11 @@ async function startServer(): Promise<void> {
         const cleaned = raw.trim().replace(/[),;]+$/, '');
         if (cleaned.startsWith('//')) return `https:${cleaned}`;
         if (cleaned.startsWith('/')) return `${origin}${cleaned}`;
-        return cleaned;
+        try {
+          return new URL(cleaned, `${origin}/`).toString();
+        } catch {
+          return cleaned;
+        }
       };
       const hlsMatch = unescaped.match(/(?:https?:)?\/\/[^"'\\\s<>]+\.m3u8[^"'\\\s<>]*/i);
       if (hlsMatch?.[0]) return { hls: normalizeFoundUrl(hlsMatch[0]) };
@@ -16182,9 +16190,12 @@ async function startServer(): Promise<void> {
       if (jsHlsMatch?.[1]) return { hls: normalizeFoundUrl(jsHlsMatch[1]) };
       const mp4Match = unescaped.match(/(?:https?:)?\/\/[^"'\\\s<>]+\.mp4[^"'\\\s<>]*/i);
       if (mp4Match?.[0]) return { mp4: normalizeFoundUrl(mp4Match[0]) };
-      const iframeMatch = unescaped.match(/<iframe[^>]+src=["']([^"']+)["']/i);
+      const iframeMatch =
+        unescaped.match(/<iframe[^>]*\bsrc\s*=\s*["']([^"']+)["']/i) ||
+        unescaped.match(/<iframe[^>]*\bsrc\s*=\s*([^\s>]+)/i) ||
+        unescaped.match(/\.src\s*=\s*["'](https?:\/\/[^"']+)["']/i);
       if (iframeMatch?.[1]) {
-        const s = normalizeFoundUrl(iframeMatch[1]);
+        const s = normalizeFoundUrl(iframeMatch[1].replace(/^['"]|['"]$/g, ''));
         if (/^https?:\/\//i.test(s)) return { iframe: s };
       }
       const metaRefresh = unescaped.match(/http-equiv=["']?refresh["']?[^>]*content=["'][^"']*url=([^"';>\s]+)/i);
@@ -16203,6 +16214,24 @@ async function startServer(): Promise<void> {
       return {};
     };
 
+    const getReqAppOrigin = (): string => {
+      const reqOriginHdr = String(req.headers.origin || '').trim();
+      const reqRefHdr = String(req.headers.referer || '').trim();
+      if (/^https?:\/\/[^/\s]+$/i.test(reqOriginHdr)) return reqOriginHdr.replace(/\/+$/, '');
+      if (reqRefHdr) {
+        try {
+          return new URL(reqRefHdr).origin;
+        } catch {}
+      }
+      if (process.env.APP_URL) {
+        try {
+          return new URL(process.env.APP_URL).origin;
+        } catch {}
+      }
+      return '';
+    };
+    const reqAppOrigin = getReqAppOrigin();
+
     const isDiamondConnectingStub = (html: string): boolean => {
       const t = html.trim();
       if (!t || t.length > 4000) return false;
@@ -16213,7 +16242,7 @@ async function startServer(): Promise<void> {
     };
 
     let sawConnectingStub = false;
-    const deadlineAt = Date.now() + 6500;
+    const deadlineAt = Date.now() + 9500;
     const attemptLogs: string[] = [];
     const visitedUrls = new Set<string>();
     const resolveAndServeUrl = async (rawTarget: string, depth = 0, parentOrigin?: string): Promise<boolean> => {
@@ -16256,43 +16285,38 @@ async function startServer(): Promise<void> {
 
       let resp: globalThis.Response;
       try {
-        const reqOriginHdr = String(req.headers.origin || '').trim();
-        const reqRefHdr = String(req.headers.referer || '').trim();
-        let reqAppOrigin = '';
-        if (/^https?:\/\/[^/\s]+$/i.test(reqOriginHdr)) {
-          reqAppOrigin = reqOriginHdr.replace(/\/+$/, '');
-        } else if (reqRefHdr) {
-          try {
-            reqAppOrigin = new URL(reqRefHdr).origin;
-          } catch {}
-        }
-        if (!reqAppOrigin && process.env.APP_URL) {
-          try {
-            reqAppOrigin = new URL(process.env.APP_URL).origin;
-          } catch {}
-        }
         const effRef = isDiamondTarget
           ? cfg.baseUrl
           : parentOrigin && parentOrigin !== cfg.baseUrl
           ? parentOrigin
           : reqAppOrigin || target.origin;
-        const reqHeaders: Record<string, string> = {
-          'User-Agent':
-            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
-          Referer: `${effRef.replace(/\/+$/, '')}/`,
-          ...(isDiamondTarget ? {} : { Origin: effRef.replace(/\/+$/, '') }),
-          Accept: 'text/html,application/xhtml+xml,application/json,*/*;q=0.8',
-          'Accept-Language': 'en-US,en;q=0.9',
+        const makeHdrs = (refBase: string, withOrigin: boolean): Record<string, string> => {
+          const h: Record<string, string> = {
+            'User-Agent':
+              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+            Referer: `${refBase.replace(/\/+$/, '')}/`,
+            ...(withOrigin ? { Origin: refBase.replace(/\/+$/, '') } : {}),
+            Accept: 'text/html,application/xhtml+xml,application/json,*/*;q=0.8',
+            'Accept-Language': 'en-US,en;q=0.9',
+          };
+          if (isDiamondTarget) {
+            h['x-client-license-key'] = cfg.apiKey;
+          }
+          return h;
         };
-        if (isDiamondTarget) {
-          reqHeaders['x-client-license-key'] = cfg.apiKey;
-        }
-        const fetchTimeoutMs = Math.max(1000, Math.min(3500, deadlineAt - Date.now()));
+        const fetchTimeoutMs = Math.max(1000, Math.min(2800, deadlineAt - Date.now()));
         resp = await fetch(target.toString(), {
           redirect: 'follow',
-          headers: reqHeaders,
+          headers: makeHdrs(effRef, !isDiamondTarget),
           signal: AbortSignal.timeout(fetchTimeoutMs),
         });
+        if (isDiamondTarget && (resp.status === 401 || resp.status === 403) && reqAppOrigin && reqAppOrigin !== cfg.baseUrl && deadlineAt - Date.now() > 1200) {
+          resp = await fetch(target.toString(), {
+            redirect: 'follow',
+            headers: makeHdrs(reqAppOrigin, true),
+            signal: AbortSignal.timeout(Math.max(1000, Math.min(2500, deadlineAt - Date.now()))),
+          });
+        }
       } catch {
         attemptLogs.push(`${target.hostname}:timeout`);
         if (!isDiamondTarget && target.protocol === 'https:') {
@@ -16335,7 +16359,7 @@ async function startServer(): Promise<void> {
 
       let body = '';
       try {
-        const remMs = Math.max(800, deadlineAt - Date.now());
+        const remMs = Math.max(800, Math.min(3000, deadlineAt - Date.now()));
         body = await Promise.race([
           resp.text(),
           new Promise<string>((_, rej) => setTimeout(() => rej(new Error('body-timeout')), remMs)),
@@ -16376,6 +16400,7 @@ async function startServer(): Promise<void> {
       }
 
       if (/not\s+found|stream\s+offline|no\s+stream|refused\s+to\s+connect|invalid\s+key/i.test(body.slice(0, 400))) {
+        attemptLogs.push(`${target.hostname}:no-stream`);
         return false;
       }
 
@@ -16391,8 +16416,12 @@ async function startServer(): Promise<void> {
       if (extracted.iframe && (await resolveAndServeUrl(extracted.iframe, depth + 1, origin))) return true;
       if (extracted.redirect && (await resolveAndServeUrl(extracted.redirect, depth + 1, origin))) return true;
 
-      // Serve sanitized HTML with same-origin asset proxy rewriting
-      const rewritten = rewriteDiamondHtmlForProxy(body, origin);
+      // Serve sanitized HTML with shared asset proxy rewriting and diagnostic HUD
+      const rewritten = rewriteTvHtmlForProxy(body, finalUrl, {
+        diamondHost,
+        apiKey: cfg.apiKey,
+        allowDirectSameHostIframe: preferAlt,
+      });
       sendHtml(rewritten);
       return true;
     };
@@ -16456,56 +16485,74 @@ async function startServer(): Promise<void> {
           out = out.replace(/([?&](?:key|api_key|token|sign|sig)=)[^&"'\\\s<>]+/gi, '$1[REDACTED]');
           return out;
         };
-        const reports = await Promise.all(
-          orderedCandidates.slice(0, 5).map(async (rawUrl) => {
-            try {
-              const u = await assertSafePublicUrl(rawUrl);
-              const isDia = u.hostname.toLowerCase() === diamondHost;
-              if (isDia && !u.searchParams.get('key')) u.searchParams.set('key', cfg.apiKey);
-              const r = await fetch(u.toString(), {
-                redirect: 'follow',
-                headers: {
-                  'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36',
-                  Referer: isDia ? `${cfg.baseUrl}/` : `${u.origin}/`,
-                  ...(isDia ? { 'x-client-license-key': cfg.apiKey } : {}),
-                },
-                signal: AbortSignal.timeout(3500),
-              });
-              const txt = await r.text().catch(() => '');
-              const xfo = r.headers.get('x-frame-options') || '';
-              const csp = r.headers.get('content-security-policy') || '';
-              const ifM = txt.match(/<iframe[^>]+src=["']([^"']+)["']/i);
-              let iframeHost = '';
-              if (ifM?.[1]) {
-                try {
-                  iframeHost = new URL(ifM[1].startsWith('//') ? `https:${ifM[1]}` : ifM[1], u.origin).hostname;
-                } catch {}
-              }
-              return {
-                host: u.hostname,
-                path: u.pathname,
-                status: r.status,
-                ct: String(r.headers.get('content-type') || '').split(';')[0],
-                xfo: xfo || null,
-                hasCsp: Boolean(csp),
-                bodyLen: txt.length,
-                hasVideo: /<video/i.test(txt),
-                hasIframe: /<iframe/i.test(txt),
-                iframeHost: iframeHost || null,
-                hasM3u8: /\.m3u8/i.test(txt),
-                hasMp4: /\.mp4/i.test(txt),
-                snippet: redactSafe(txt.replace(/\s+/g, ' ').trim().slice(0, 140)),
-              };
-            } catch (e: any) {
-              let host = 'unknown';
+        const extractFocusSnippet = (txt: string) => {
+          const bodyM = txt.match(/<body[^>]*>([\s\S]*?)<\/body>/i);
+          const focus = bodyM?.[1] ? bodyM[1] : txt;
+          return redactSafe(focus.replace(/\s+/g, ' ').trim().slice(0, 220));
+        };
+        const inspectOne = async (rawUrl: string, allowNested: boolean): Promise<Record<string, any>> => {
+          try {
+            const u = await assertSafePublicUrl(rawUrl);
+            const isDia = u.hostname.toLowerCase() === diamondHost;
+            if (isDia && !u.searchParams.get('key')) u.searchParams.set('key', cfg.apiKey);
+            const r = await fetch(u.toString(), {
+              redirect: 'follow',
+              headers: {
+                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36',
+                Referer: isDia ? `${cfg.baseUrl}/` : `${reqAppOrigin || u.origin}/`,
+                ...(isDia ? { 'x-client-license-key': cfg.apiKey } : {}),
+              },
+              signal: AbortSignal.timeout(4000),
+            });
+            const txt = await r.text().catch(() => '');
+            const xfo = r.headers.get('x-frame-options') || '';
+            const csp = r.headers.get('content-security-policy') || '';
+            const ifM =
+              txt.match(/<iframe[^>]*\bsrc\s*=\s*["']([^"']+)["']/i) ||
+              txt.match(/<iframe[^>]*\bsrc\s*=\s*([^\s>]+)/i);
+            let iframeHost = '';
+            let iframePath = '';
+            let iframeAbs = '';
+            if (ifM?.[1]) {
               try {
-                host = new URL(rawUrl).hostname;
+                const rawIf = ifM[1].replace(/^['"]|['"]$/g, '');
+                const iUrl = new URL(rawIf, r.url || u.toString());
+                iframeAbs = iUrl.toString();
+                iframeHost = iUrl.hostname;
+                iframePath = redactSafe(iUrl.pathname + iUrl.search).slice(0, 120);
               } catch {}
-              return { host, error: redactSafe(String(e?.message || 'fetch-failed')).slice(0, 80) };
             }
-          })
-        );
-        res.json({ gmid, ok: true, count: orderedCandidates.length, reports });
+            const nested = allowNested && iframeAbs ? await inspectOne(iframeAbs, false) : null;
+            return {
+              host: u.hostname,
+              path: redactSafe(u.pathname + u.search).slice(0, 100),
+              status: r.status,
+              ct: String(r.headers.get('content-type') || '').split(';')[0],
+              xfo: xfo || null,
+              hasCsp: Boolean(csp),
+              bodyLen: txt.length,
+              hasVideo: /<video/i.test(txt),
+              hasIframe: /<iframe/i.test(txt),
+              iframeHost: iframeHost || null,
+              iframePath: iframePath || null,
+              hasM3u8: /\.m3u8/i.test(txt),
+              hasMp4: /\.mp4/i.test(txt),
+              snippet: extractFocusSnippet(txt),
+              nested,
+            };
+          } catch (e: any) {
+            let host = 'unknown';
+            let path = '';
+            try {
+              const pu = new URL(rawUrl);
+              host = pu.hostname;
+              path = redactSafe(pu.pathname).slice(0, 60);
+            } catch {}
+            return { host, path, error: redactSafe(String(e?.message || 'fetch-failed')).slice(0, 80) };
+          }
+        };
+        const reports = await Promise.all(orderedCandidates.slice(0, 4).map((rawUrl) => inspectOne(rawUrl, true)));
+        res.json({ gmid, ok: true, appOrigin: reqAppOrigin || null, count: orderedCandidates.length, reports });
         return;
       }
 

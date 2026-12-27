@@ -6554,16 +6554,12 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                     const r = await fetch(`/api/diamond/sports/tv-player/${encodeURIComponent(gmid)}?inspect=1`);
                                     const j = await r.json().catch(() => null);
                                     if (j?.reports && Array.isArray(j.reports)) {
-                                      setMatchTvInspectText(
-                                        j.reports
-                                          .slice(0, 4)
-                                          .map((x: any) =>
-                                            x.error
-                                              ? `${x.host}: ERR(${x.error})`
-                                              : `${x.host}${x.path} [${x.status} ${x.ct || ''} ${x.bodyLen}b${x.xfo ? ` xfo:${x.xfo}` : ''}${x.hasVideo ? ' VIDEO' : ''}${x.hasM3u8 ? ' M3U8' : ''}${x.hasIframe ? ` IFRAME:${x.iframeHost || '?'}` : ''}] ${x.snippet || ''}`
-                                          )
-                                          .join(' || ')
-                                      );
+                                      const fmtRep = (x: any): string =>
+                                        x.error
+                                          ? `${x.host}${x.path || ''}: ERR(${x.error})`
+                                          : `${x.host}${x.path} [${x.status} ${x.ct || ''} ${x.bodyLen}b${x.xfo ? ` xfo:${x.xfo}` : ''}${x.hasCsp ? ' CSP' : ''}${x.hasVideo ? ' VIDEO' : ''}${x.hasM3u8 ? ' M3U8' : ''}${x.hasIframe ? ` IFRAME:${x.iframeHost || '?'}${x.iframePath || ''}` : ''}] ${x.snippet || ''}${x.nested ? ` >> INNER: ${fmtRep(x.nested)}` : ''}`;
+                                      const originTag = j.appOrigin ? `[origin:${j.appOrigin}] ` : '';
+                                      setMatchTvInspectText(originTag + j.reports.slice(0, 4).map(fmtRep).join(' || '));
                                     } else {
                                       setMatchTvInspectText(`Check status ${r.status}: ${j?.error || 'no report'}`);
                                     }
