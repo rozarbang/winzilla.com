@@ -545,11 +545,36 @@ export interface DiamondCasinoGameItem {
   hasMediaPlayer?: boolean;
 }
 
+export interface DiamondCallbackLogItem {
+  id: string;
+  receivedAt: string;
+  method: string;
+  marketId: string;
+  gmid?: string;
+  marketName?: string;
+  marketType?: string;
+  statusRaw?: string;
+  winnerOrScore?: string;
+  verifiedBy:
+    | 'SECRET'
+    | 'API_KEY'
+    | 'ADMIN'
+    | 'UPSTREAM_API'
+    | 'CALLBACK_PAYLOAD'
+    | 'UNVERIFIED'
+    | 'REJECTED';
+  matchedBets: number;
+  settledCount: number;
+  outcome: string;
+  payloadSummary: string;
+}
+
 export interface DiamondIntegrationStatus {
   configured: boolean;
   hasBaseUrl: boolean;
   baseUrlHost: string;
   hasApiKey: boolean;
+  hasCallbackSecret?: boolean;
   cachedCasinoGamesCount: number;
   cachedSportsMatchesCount?: number;
   sportsCounts?: {
@@ -560,6 +585,7 @@ export interface DiamondIntegrationStatus {
   lastSyncedAt: string | null;
   lastError?: string | null;
   sportsError?: string | null;
+  recentCallbacks?: DiamondCallbackLogItem[];
   endpoints: {
     treedata: string;
     latestEvents: string;

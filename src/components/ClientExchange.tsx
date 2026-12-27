@@ -264,6 +264,8 @@ interface BetSlipSelection {
   side: 'BACK' | 'LAY';
   odds: number;
   marketType: 'MO' | 'BM' | 'FANCY';
+  marketId?: string;
+  selectionId?: string;
 }
 
 type BottomNavTab = 'sportsbook' | 'inplay' | 'home' | 'casino' | 'preferences';
@@ -2812,6 +2814,8 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
           marketType: selection.marketType,
           odds: selection.odds,
           stake: betStake,
+          ...(selection.marketId ? { marketId: selection.marketId } : {}),
+          ...(selection.selectionId ? { selectionId: selection.selectionId } : {}),
         }),
       });
       const data = await res.json();
@@ -2836,11 +2840,24 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
     runner: OddsRunner,
     side: 'BACK' | 'LAY',
     marketType: 'MO' | 'BM' | 'FANCY' = 'MO',
-    customOdds?: number
+    customOdds?: number,
+    meta?: { marketId?: string; selectionId?: string }
   ) => {
     if (match.betLocked) return;
     const odds = customOdds ?? (side === 'BACK' ? runner.backPrice : runner.layPrice);
-    const nextSlip: BetSlipSelection = { match, runner, side, odds, marketType };
+    const resolvedMarketId =
+      meta?.marketId ||
+      (marketType === 'MO' ? match.moMarketId : marketType === 'BM' ? match.bmMarketId : undefined);
+    const resolvedSelectionId = meta?.selectionId || runner.selectionId;
+    const nextSlip: BetSlipSelection = {
+      match,
+      runner,
+      side,
+      odds,
+      marketType,
+      ...(resolvedMarketId ? { marketId: resolvedMarketId } : {}),
+      ...(resolvedSelectionId ? { selectionId: resolvedSelectionId } : {}),
+    };
     setBetSlip(nextSlip);
     setSidebarTab('betslip');
     setBetFeedback(null);
@@ -7036,6 +7053,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                                 selectedMatch,
                                                 {
                                                   name: `${fl.title} (NO ${fl.noRun})`,
+                                                  selectionId: fl.id,
                                                   backPrice: noOdds,
                                                   backSize: String(fl.noPrice),
                                                   layPrice: noOdds,
@@ -7043,7 +7061,8 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                                 },
                                                 'LAY',
                                                 'FANCY',
-                                                noOdds
+                                                noOdds,
+                                                { marketId: fl.id, selectionId: fl.id }
                                               )
                                             }
                                             className="col-span-3 bg-[#faa9ba] hover:bg-[#f78da4] border-l border-white text-slate-950 flex flex-col items-center justify-center py-1 font-mono tabular-nums disabled:opacity-50"
@@ -7063,6 +7082,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                                 selectedMatch,
                                                 {
                                                   name: `${fl.title} (YES ${fl.yesRun})`,
+                                                  selectionId: fl.id,
                                                   backPrice: yesOdds,
                                                   backSize: String(fl.yesPrice),
                                                   layPrice: yesOdds,
@@ -7070,7 +7090,8 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                                 },
                                                 'BACK',
                                                 'FANCY',
-                                                yesOdds
+                                                yesOdds,
+                                                { marketId: fl.id, selectionId: fl.id }
                                               )
                                             }
                                             className="col-span-3 bg-[#72bbef] hover:bg-[#52acee] border-l border-white text-slate-950 flex flex-col items-center justify-center py-1 font-mono tabular-nums disabled:opacity-50"

@@ -286,7 +286,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const [betnexSyncMessage, setBetnexSyncMessage] = useState<string>('');
   const [nexxStatus, setNexxStatus] = useState<NexxIntegrationStatus | null>(null);
   const [diamondStatus, setDiamondStatus] = useState<DiamondIntegrationStatus | null>(null);
-  const [diamondBusyAction, setDiamondBusyAction] = useState<'sync' | 'clear_exp' | 'force_clear_exp' | 'test_score' | 'test_tv' | 'test_casino' | null>(null);
+  const [diamondBusyAction, setDiamondBusyAction] = useState<'sync' | 'clear_exp' | 'force_clear_exp' | 'check_results' | 'test_score' | 'test_tv' | 'test_casino' | null>(null);
   const [confirmForceClearExp, setConfirmForceClearExp] = useState(false);
   const [diamondActionMessage, setDiamondActionMessage] = useState('');
   const [diamondTestGmid, setDiamondTestGmid] = useState('845663588');
@@ -8238,27 +8238,143 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               {isAdminRoot && (() => {
                 const origin = typeof window !== 'undefined' ? window.location.origin : '';
                 const dmCbUrl = `${origin}/api/v1/diamond-callback`;
+                const cbLogs = diamondStatus?.recentCallbacks || [];
                 return (
-                  <div className="p-3 rounded bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <div>
-                      <div className="font-bold text-slate-900">Diamond Settlement Callback URL (POST / Auto-Exposure Release)</div>
-                      <div className="font-mono text-[11px] text-slate-600 break-all">POST {dmCbUrl}</div>
+                  <div className="space-y-3">
+                    <div className="p-3 rounded bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div className="space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-bold text-slate-900">
+                            Diamond Settlement Callback URL (POST / GET · Auto-Exposure Release)
+                          </span>
+                          <span
+                            className={`text-[10px] font-bold px-2 py-0.5 rounded ${
+                              diamondStatus?.hasCallbackSecret
+                                ? 'bg-emerald-100 text-emerald-800'
+                                : 'bg-amber-100 text-amber-800'
+                            }`}
+                          >
+                            {diamondStatus?.hasCallbackSecret
+                              ? 'Secret Active'
+                              : 'Set DIAMOND_CALLBACK_SECRET in Railway for strict verification'}
+                          </span>
+                        </div>
+                        <div className="font-mono text-[11px] text-slate-600 break-all">POST {dmCbUrl}</div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          disabled={diamondBusyAction !== null}
+                          onClick={async () => {
+                            if (!token) return;
+                            setDiamondBusyAction('check_results');
+                            setDiamondActionMessage('');
+                            try {
+                              const r = await fetch('/api/admin/diamond/check-results', {
+                                method: 'POST',
+                                headers: { Authorization: `Bearer ${token}` },
+                              });
+                              const j = await r.json().catch(() => ({}));
+                              setDiamondActionMessage(
+                                r.ok
+                                  ? `Checked ${j.checked ?? 0} live match(es) · Settled ${j.settledMatches ?? 0} match(es) / ${j.settledBets ?? 0} bet(s).`
+                                  : j.error || 'Result check failed.'
+                              );
+                              await loadOverview(token);
+                            } finally {
+                              setDiamondBusyAction(null);
+                            }
+                          }}
+                          className="px-2.5 py-1.5 rounded bg-indigo-600 hover:bg-indigo-700 text-white font-semibold disabled:opacity-60"
+                        >
+                          {diamondBusyAction === 'check_results' ? 'Checking...' : 'Check Results Now'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (typeof navigator !== 'undefined' && navigator.clipboard) {
+                              navigator.clipboard.writeText(dmCbUrl).then(() => {
+                                setCopiedCallbackPath('diamond-cb');
+                                setTimeout(() => setCopiedCallbackPath(null), 1800);
+                              }).catch(() => {});
+                            }
+                          }}
+                          className="px-2.5 py-1.5 rounded bg-slate-900 hover:bg-slate-800 text-white font-semibold inline-flex items-center gap-1"
+                        >
+                          <Copy className="w-3 h-3" />
+                          <span>{copiedCallbackPath === 'diamond-cb' ? 'Copied' : 'Copy Callback URL'}</span>
+                        </button>
+                      </div>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (typeof navigator !== 'undefined' && navigator.clipboard) {
-                          navigator.clipboard.writeText(dmCbUrl).then(() => {
-                            setCopiedCallbackPath('diamond-cb');
-                            setTimeout(() => setCopiedCallbackPath(null), 1800);
-                          }).catch(() => {});
-                        }
-                      }}
-                      className="px-2.5 py-1.5 rounded bg-slate-900 hover:bg-slate-800 text-white font-semibold inline-flex items-center gap-1 shrink-0"
-                    >
-                      <Copy className="w-3 h-3" />
-                      <span>{copiedCallbackPath === 'diamond-cb' ? 'Copied' : 'Copy Callback URL'}</span>
-                    </button>
+
+                    <div className="rounded border border-slate-200 bg-white overflow-hidden">
+                      <div className="px-3 py-2 bg-slate-900 text-white flex items-center justify-between text-xs font-bold">
+                        <span>Recent Diamond Settlement Callbacks ({cbLogs.length})</span>
+                        <span className="text-[10px] font-normal text-slate-300">Auto-refreshes every 5s</span>
+                      </div>
+                      {cbLogs.length === 0 ? (
+                        <div className="px-3 py-4 text-xs text-slate-500">
+                          No settlement callbacks received yet. When your provider posts to <span className="font-mono">/api/v1/diamond-callback</span>, payload details &amp; settled bets appear here automatically.
+                        </div>
+                      ) : (
+                        <div className="overflow-x-auto max-h-60 overflow-y-auto">
+                          <table className="w-full text-left text-[11px] border-collapse">
+                            <thead className="bg-slate-100 text-slate-700 border-b border-slate-200 sticky top-0">
+                              <tr>
+                                <th className="px-2.5 py-1.5">Time</th>
+                                <th className="px-2.5 py-1.5">Market / GMID / Fancy</th>
+                                <th className="px-2.5 py-1.5">Result / Score</th>
+                                <th className="px-2.5 py-1.5">Auth</th>
+                                <th className="px-2.5 py-1.5 text-right">Matched / Settled</th>
+                                <th className="px-2.5 py-1.5">Outcome &amp; Payload</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-200 tabular-nums">
+                              {cbLogs.slice(0, 20).map((cb) => (
+                                <tr key={cb.id} className="hover:bg-slate-50 align-top">
+                                  <td className="px-2.5 py-1.5 text-slate-500 whitespace-nowrap">
+                                    {new Date(cb.receivedAt).toLocaleTimeString()}
+                                  </td>
+                                  <td className="px-2.5 py-1.5">
+                                    <div className="font-mono font-semibold text-slate-900">{cb.marketId}</div>
+                                    {cb.marketName && (
+                                      <div className="text-[10px] text-slate-600 truncate max-w-[180px]">{cb.marketName}</div>
+                                    )}
+                                  </td>
+                                  <td className="px-2.5 py-1.5 font-mono font-bold text-slate-800">
+                                    {cb.winnerOrScore || cb.statusRaw || '-'}
+                                  </td>
+                                  <td className="px-2.5 py-1.5">
+                                    <span
+                                      className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                                        cb.verifiedBy === 'REJECTED' || cb.verifiedBy === 'UNVERIFIED'
+                                          ? 'bg-rose-100 text-rose-800'
+                                          : 'bg-emerald-100 text-emerald-800'
+                                      }`}
+                                    >
+                                      {cb.verifiedBy}
+                                    </span>
+                                  </td>
+                                  <td className="px-2.5 py-1.5 text-right font-mono">
+                                    <span className="text-slate-700">{cb.matchedBets}</span>
+                                    {' / '}
+                                    <span className={cb.settledCount > 0 ? 'font-bold text-emerald-700' : 'text-slate-500'}>
+                                      {cb.settledCount}
+                                    </span>
+                                  </td>
+                                  <td className="px-2.5 py-1.5 max-w-[260px]">
+                                    <div className="font-medium text-slate-800">{cb.outcome}</div>
+                                    <div className="font-mono text-[10px] text-slate-500 truncate" title={cb.payloadSummary}>
+                                      {cb.payloadSummary}
+                                    </div>
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </div>
                   </div>
                 );
               })()}
