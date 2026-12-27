@@ -1357,6 +1357,8 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
       ballStatus?: string;
       ballRunning?: boolean;
       ballDecision?: string;
+      ballEventLabel?: string;
+      ballEventKind?: string;
       toss?: string;
       venue?: string;
       matchFormat?: string;
@@ -1429,6 +1431,9 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
     miniBmTitle?: string;
     tossRunners?: OddsRunner[];
     fancyLines?: FancyLine[];
+    marketBallRunning?: boolean;
+    marketStatusLabel?: string;
+    marketRemark?: string;
   } | null>(null);
 
   useEffect(() => {
@@ -1456,7 +1461,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
       setMatchTvStalled(false);
       return;
     }
-    const timer = window.setTimeout(() => setMatchTvStalled(true), 10000);
+    const timer = window.setTimeout(() => setMatchTvStalled(true), 8000);
     return () => window.clearTimeout(timer);
   }, [matchTvOpen, matchTvUrl, matchTvFrameReady]);
 
@@ -1886,7 +1891,28 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
             ? serverParsed.tossRunners
             : undefined;
 
-        if (!cancelled && (runners || bmRunners || miniBmRunners || tossRunners || fancyLines.length > 0)) {
+        const anyRunnerBallRunning =
+          (runners || []).some((r) => String(r.statusLabel || '').toUpperCase().includes('BALL')) ||
+          (bmRunners || []).some((r) => String(r.statusLabel || '').toUpperCase().includes('BALL'));
+        const marketBallRunning =
+          serverParsed?.marketBallRunning !== undefined
+            ? Boolean(serverParsed.marketBallRunning || anyRunnerBallRunning)
+            : anyRunnerBallRunning;
+        const marketStatusLabel: string | undefined =
+          typeof serverParsed?.marketStatusLabel === 'string' && serverParsed.marketStatusLabel.trim()
+            ? serverParsed.marketStatusLabel.trim()
+            : marketBallRunning
+              ? 'BALL RUNNING'
+              : undefined;
+        const marketRemark: string | undefined =
+          typeof serverParsed?.marketRemark === 'string' && serverParsed.marketRemark.trim()
+            ? serverParsed.marketRemark.trim()
+            : undefined;
+
+        if (
+          !cancelled &&
+          (runners || bmRunners || miniBmRunners || tossRunners || fancyLines.length > 0 || marketBallRunning || marketStatusLabel)
+        ) {
           const changed = new Set<string>();
           const track = (group: string, list?: OddsRunner[]) => {
             if (!list) return;
@@ -1924,6 +1950,9 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
             miniBmTitle: miniBmTitle || (prev?.matchId === matchId ? prev.miniBmTitle : undefined),
             tossRunners: tossRunners || (prev?.matchId === matchId ? prev.tossRunners : undefined),
             fancyLines: fancyLines.length > 0 ? fancyLines : prev?.matchId === matchId ? prev.fancyLines : undefined,
+            marketBallRunning,
+            marketStatusLabel,
+            marketRemark,
           }));
         }
       } catch {
@@ -1933,7 +1962,12 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
       }
     };
 
+    let scoreInFlight = false;
+    let scoreReqSeq = 0;
     const fetchLiveScore = async (force = false) => {
+      if (scoreInFlight && !force) return;
+      scoreInFlight = true;
+      const mySeq = ++scoreReqSeq;
       try {
         const scQs = new URLSearchParams();
         if (force) scQs.set('refresh', '1');
@@ -1943,8 +1977,9 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
         const res = await fetch(
           `/api/diamond/sports/scoreboard/${encodeURIComponent(gmid)}${scQs.toString() ? `?${scQs.toString()}` : ''}`
         );
-        if (!res.ok || cancelled) return;
+        if (!res.ok || cancelled || mySeq !== scoreReqSeq) return;
         const json = await res.json();
+        if (cancelled || mySeq !== scoreReqSeq) return;
         const sc = json?.scorecard || null;
         const score = sc?.summaryText || extractScoreText(json);
         if (!cancelled && (score || sc)) {
@@ -1958,7 +1993,19 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
             const runs = Number(m[1]);
             const wkts = Number(m[2]);
             const ov = String(m[3] || '').trim();
-            const lastTok = String(sc?.ballDecision || sc?.lastBalls?.[sc.lastBalls.length - 1] || '').trim().toUpperCase();
+            const newestOverTok =
+              Array.isArray(sc?.overGroups) && sc.overGroups[0]?.balls?.length > 0
+                ? sc.overGroups[0].balls[sc.overGroups[0].balls.length - 1]
+                : '';
+            const lastTok = String(
+              sc?.ballEventLabel ||
+                sc?.ballDecision ||
+                newestOverTok ||
+                sc?.lastBalls?.[sc.lastBalls.length - 1] ||
+                ''
+            )
+              .trim()
+              .toUpperCase();
             const ovNum = (() => {
               const p = ov.split('.');
               const whole = Number(p[0]);
@@ -1986,10 +2033,17 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
               const bowler = sc?.bowlers?.[0]?.name || '';
               const actor = bowler && striker ? `${bowler.toUpperCase()} TO ${striker.toUpperCase()}, ` : '';
               let desc = '';
-              if (dWkts > 0) desc = `${actor}WICKET! OUT`;
-              else if (lastTok === 'NB' || lastTok.startsWith('NB')) desc = `${actor}NO BALL${dRuns > 1 ? ` +${dRuns - 1}` : ''}`;
-              else if (lastTok === 'WD' || lastTok.startsWith('WD')) desc = `${actor}WIDE${dRuns > 1 ? ` +${dRuns - 1}` : ''}`;
-              else if (dRuns === 6) desc = `${actor}SIX! 6 RUNS`;
+              if (dWkts > 0 || sc?.ballEventKind === 'wicket') {
+                desc = `${actor}${sc?.ballEventLabel || 'WICKET! OUT'}`;
+              } else if (sc?.ballEventKind === 'third_umpire' || lastTok.includes('THIRD UMPIRE')) {
+                desc = `${actor}THIRD UMPIRE`;
+              } else if (sc?.ballEventKind === 'free_hit' || lastTok.includes('FREE HIT')) {
+                desc = `${actor}FREE HIT`;
+              } else if (sc?.ballEventKind === 'noball' || lastTok === 'NB' || lastTok.startsWith('NB')) {
+                desc = `${actor}NO BALL${dRuns > 1 ? ` +${dRuns - 1}` : ''}`;
+              } else if (sc?.ballEventKind === 'wide' || lastTok === 'WD' || lastTok.startsWith('WD')) {
+                desc = `${actor}WIDE${dRuns > 1 ? ` +${dRuns - 1}` : ''}`;
+              } else if (dRuns === 6) desc = `${actor}SIX! 6 RUNS`;
               else if (dRuns === 4) desc = `${actor}FOUR! 4 RUNS`;
               else if (dRuns > 0) desc = `${actor}${dRuns} ${dRuns === 1 ? 'RUN' : 'RUNS'}`;
               else if (ov !== prevSnap.overs) desc = `${actor}NO RUN`;
@@ -1999,7 +2053,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                     score: `${runs}/${wkts}`,
                     over: ov || undefined,
                     text: desc,
-                    isWicket: dWkts > 0,
+                    isWicket: dWkts > 0 || sc?.ballEventKind === 'wicket',
                     isBoundary: dRuns === 4 || dRuns === 6,
                   },
                   ...old.slice(0, 29),
@@ -2041,17 +2095,22 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
             miniBmTitle: prev?.matchId === matchId ? prev.miniBmTitle : undefined,
             tossRunners: prev?.matchId === matchId ? prev.tossRunners : undefined,
             fancyLines: prev?.matchId === matchId ? prev.fancyLines : undefined,
+            marketBallRunning: prev?.matchId === matchId ? prev.marketBallRunning : undefined,
+            marketStatusLabel: prev?.matchId === matchId ? prev.marketStatusLabel : undefined,
+            marketRemark: prev?.matchId === matchId ? prev.marketRemark : undefined,
           }));
         }
       } catch {
         // Ignore transient scoreboard polling failures
+      } finally {
+        if (mySeq === scoreReqSeq) scoreInFlight = false;
       }
     };
 
     void fetchLiveOdds();
     void fetchLiveScore();
     const oddsTimer = setInterval(() => void fetchLiveOdds(), 500);
-    const scoreTimer = setInterval(() => void fetchLiveScore(), 1500);
+    const scoreTimer = setInterval(() => void fetchLiveScore(), 700);
     return () => {
       cancelled = true;
       clearInterval(oddsTimer);
@@ -4911,41 +4970,90 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                       : selectedMatch.sport.toUpperCase();
                   const venueLine = [formatLabel, sc?.venue || selectedMatch.league].filter(Boolean).join(' · ');
 
-                  const ballDecisionMeta = (token?: string, isRunning?: boolean) => {
-                    if (isRunning) {
+                  const ballDecisionMeta = (token?: string, isRunning?: boolean, kind?: string) => {
+                    const up = String(token || '').trim().toUpperCase();
+                    const k = String(kind || '').trim().toLowerCase();
+                    if (k === 'third_umpire' || /\b(THIRD\s*UMPIRE|3RD\s*UMPIRE|^3RD$|TV\s*UMPIRE|REVIEW)\b/.test(up)) {
+                      return {
+                        label: 'THIRD UMPIRE',
+                        sub: 'Decision Pending',
+                        cls: 'bg-orange-500 border-amber-100 text-slate-950 animate-pulse shadow-orange-500/50',
+                      };
+                    }
+                    if (isRunning || k === 'running' || up === 'BALL RUNNING' || up === 'BALL CHALU') {
                       return {
                         label: 'BALL RUNNING',
                         sub: 'Live Delivery...',
                         cls: 'bg-amber-500/95 border-amber-200 text-slate-950 animate-pulse shadow-amber-500/40',
                       };
                     }
-                    const up = String(token || '').trim().toUpperCase();
                     if (!up) return null;
-                    if (up.includes('W') && !up.includes('WD')) {
-                      return { label: 'WICKET!', sub: 'OUT', cls: 'bg-[#dc2626] border-rose-200 text-white shadow-red-600/40' };
+                    if (k === 'not_out' || /\bNOT\s*OUT\b/.test(up)) {
+                      return { label: 'NOT OUT', sub: 'Safe!', cls: 'bg-emerald-600 border-emerald-200 text-white shadow-emerald-600/40' };
                     }
-                    if (up.startsWith('NB')) {
-                      return { label: up === 'NB' ? 'NO BALL' : up, sub: 'Free Hit Next', cls: 'bg-amber-500 border-amber-200 text-slate-950 shadow-amber-500/40' };
+                    if (k === 'free_hit' || /\bFREE\s*HIT\b|^FH$/.test(up)) {
+                      return { label: 'FREE HIT', sub: 'Next Ball!', cls: 'bg-lime-400 border-lime-100 text-slate-950 animate-pulse shadow-lime-400/50' };
                     }
-                    if (up.startsWith('WD')) {
-                      return { label: up === 'WD' ? 'WIDE BALL' : up, sub: '+1 Extra', cls: 'bg-amber-600 border-amber-200 text-white shadow-amber-600/40' };
+                    if (k === 'break' || /\b(DRINKS|TIMEOUT|INNINGS\s*BREAK|RAIN|BAD\s*LIGHT|LUNCH|TEA|STUMPS|DELAY)\b/.test(up)) {
+                      return { label: up, sub: 'Match Status', cls: 'bg-indigo-600 border-indigo-200 text-white shadow-indigo-600/40' };
                     }
-                    if (up === '6') {
+                    if (k === 'over' || /\bOVER\s*COMPLETE\b|^OVER$/.test(up)) {
+                      return { label: 'OVER COMPLETE', sub: 'End of Over', cls: 'bg-indigo-700 border-indigo-200 text-white' };
+                    }
+                    if (
+                      k === 'wicket' ||
+                      /\b(CAUGHT|C\s*&\s*B|LBW|RUN\s*OUT|STUMPED|BOWLED|HIT\s*WICKET|WICKET|WKT|OUT)\b/.test(up) ||
+                      (up.includes('W') && !up.includes('WD') && !up.includes('WIDE'))
+                    ) {
+                      const sub = up.includes('CAUGHT')
+                        ? 'Caught!'
+                        : up.includes('LBW')
+                          ? 'Leg Before'
+                          : up.includes('RUN OUT')
+                            ? 'Run Out!'
+                            : up.includes('STUMP')
+                              ? 'Stumped!'
+                              : up.includes('BOWLED')
+                                ? 'Clean Bowled'
+                                : up.includes('HIT WICKET')
+                                  ? 'Hit Wicket'
+                                  : 'OUT';
+                      const label = up === 'W' || up === 'WKT' ? 'WICKET!' : up;
+                      return { label, sub, cls: 'bg-[#dc2626] border-rose-200 text-white shadow-red-600/50' };
+                    }
+                    if (k === 'noball' || up.startsWith('NB') || up.includes('NO BALL')) {
+                      return {
+                        label: up === 'NB' ? 'NO BALL' : up,
+                        sub: 'Free Hit Next',
+                        cls: 'bg-orange-500 border-orange-100 text-slate-950 shadow-orange-500/40',
+                      };
+                    }
+                    if (k === 'wide' || up.startsWith('WD') || up.includes('WIDE')) {
+                      return {
+                        label: up === 'WD' ? 'WIDE BALL' : up,
+                        sub: '+1 Extra',
+                        cls: 'bg-amber-600 border-amber-200 text-white shadow-amber-600/40',
+                      };
+                    }
+                    if (k === 'six' || up === '6' || up.startsWith('SIX')) {
                       return { label: 'SIX • 6', sub: 'Maximum!', cls: 'bg-[#7c3aed] border-purple-200 text-white shadow-purple-600/40' };
                     }
-                    if (up === '4') {
+                    if (k === 'four' || up === '4' || up.startsWith('FOUR')) {
                       return { label: 'FOUR • 4', sub: 'Boundary!', cls: 'bg-[#00b4d8] border-cyan-100 text-slate-950 shadow-cyan-500/40' };
                     }
-                    if (up === 'LB') {
+                    if (up === 'LB' || up === 'LEG BYE') {
                       return { label: 'LEG BYE', sub: 'Extra Run', cls: 'bg-slate-600 border-slate-300 text-white' };
                     }
-                    if (up === 'B') {
+                    if (up === 'B' || up === 'BYE') {
                       return { label: 'BYE', sub: 'Extra Run', cls: 'bg-slate-600 border-slate-300 text-white' };
                     }
                     if (/^[1-35]$/.test(up)) {
                       return { label: `${up} ${up === '1' ? 'RUN' : 'RUNS'}`, sub: 'Ball Over', cls: 'bg-[#0284c7] border-sky-200 text-white' };
                     }
-                    if (up === '0' || up === 'DOT') {
+                    if (/^[1-5]\s*RUNS?$/.test(up)) {
+                      return { label: up, sub: 'Ball Over', cls: 'bg-[#0284c7] border-sky-200 text-white' };
+                    }
+                    if (k === 'dot' || up === '0' || up === 'DOT' || up === 'DOT • 0') {
                       return { label: 'DOT • 0', sub: 'No Run', cls: 'bg-[#334155] border-slate-400 text-white' };
                     }
                     return { label: up, sub: 'Ball Event', cls: 'bg-[#334155] border-slate-300 text-white' };
@@ -4964,16 +5072,43 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                   };
                   const cleanStatusText = !isJunkStatusText(sc?.statusText) ? String(sc?.statusText || '').trim() : '';
 
+                  const displayOverGroups =
+                    sc?.overGroups && sc.overGroups.length > 0
+                      ? sc.overGroups
+                      : sc?.lastBalls && sc.lastBalls.length > 0
+                      ? [{ over: 'Recent', runs: undefined, balls: sc.lastBalls.slice(-6) }]
+                      : [];
+
+                  const isLiveBallRunning = Boolean(
+                    sc?.ballRunning ||
+                      (diamondMatchOverlay?.matchId === selectedMatch.id && diamondMatchOverlay.marketBallRunning)
+                  );
+                  const isThirdUmpireEvent =
+                    sc?.ballEventKind === 'third_umpire' ||
+                    /\b(THIRD\s*UMPIRE|3RD\s*UMPIRE|^3RD$)\b/i.test(String(sc?.ballEventLabel || sc?.ballDecision || ''));
+                  const newestOverGroupBall =
+                    displayOverGroups[0]?.balls && displayOverGroups[0].balls.length > 0
+                      ? displayOverGroups[0].balls[displayOverGroups[0].balls.length - 1]
+                      : undefined;
+                  const eventToken =
+                    isThirdUmpireEvent
+                      ? sc?.ballEventLabel || 'THIRD UMPIRE'
+                      : sc?.ballEventLabel ||
+                        sc?.ballDecision ||
+                        newestOverGroupBall ||
+                        (sc?.lastBalls && sc.lastBalls.length > 0 ? sc.lastBalls[sc.lastBalls.length - 1] : undefined);
+
                   const activeBallBadge = matchHasStarted
                     ? ballDecisionMeta(
-                        sc?.ballDecision || (sc?.lastBalls && sc.lastBalls.length > 0 ? sc.lastBalls[sc.lastBalls.length - 1] : undefined),
-                        Boolean(sc?.ballRunning)
+                        eventToken,
+                        !isThirdUmpireEvent && isLiveBallRunning,
+                        sc?.ballEventKind
                       ) || (selectedMatch.isLive ? {
                           label: 'BALL RUNNING',
                           sub: 'Live Delivery',
                           cls: 'bg-amber-500/90 border-amber-200 text-slate-950 font-extrabold animate-pulse shadow-sm',
                         } : {
-                          label: 'DOT BALL • 0',
+                          label: 'DOT • 0',
                           sub: 'In-Play',
                           cls: 'bg-[#1b3442] border-cyan-400/40 text-cyan-200 font-bold',
                         })
@@ -4988,13 +5123,6 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                     if (/^[1-35]$/.test(up)) return 'bg-[#3f5562] border-slate-400/70 text-white';
                     return 'bg-[#2c3f4a] border-slate-500/70 text-slate-100';
                   };
-
-                  const displayOverGroups =
-                    sc?.overGroups && sc.overGroups.length > 0
-                      ? sc.overGroups
-                      : sc?.lastBalls && sc.lastBalls.length > 0
-                      ? [{ over: 'Recent', runs: undefined, balls: sc.lastBalls.slice(-6) }]
-                      : [];
 
                   const refreshScoreNow = async () => {
                     const prefix = `dm-${selectedMatch.sport}-`;
@@ -5031,6 +5159,9 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                           miniBmTitle: prev?.matchId === selectedMatch.id ? prev.miniBmTitle : undefined,
                           tossRunners: prev?.matchId === selectedMatch.id ? prev.tossRunners : undefined,
                           fancyLines: prev?.matchId === selectedMatch.id ? prev.fancyLines : undefined,
+                          marketBallRunning: prev?.matchId === selectedMatch.id ? prev.marketBallRunning : undefined,
+                          marketStatusLabel: prev?.matchId === selectedMatch.id ? prev.marketStatusLabel : undefined,
+                          marketRemark: prev?.matchId === selectedMatch.id ? prev.marketRemark : undefined,
                         }));
                       }
                     } catch {
