@@ -15492,6 +15492,27 @@ async function startServer(): Promise<void> {
       res.status(503).json({ error: 'DIAMOND_API_KEY is not configured on server.' });
       return;
     }
+    const getRequestAppOrigin = (): string => {
+      const originHdr = String(req.headers.origin || '').trim();
+      if (/^https?:\/\/[^/\s]+$/i.test(originHdr)) return originHdr.replace(/\/+$/, '');
+      const refHdr = String(req.headers.referer || '').trim();
+      if (refHdr) {
+        try {
+          return new URL(refHdr).origin;
+        } catch {}
+      }
+      const envAppUrl = String(process.env.APP_URL || '').trim();
+      if (envAppUrl) {
+        try {
+          return new URL(envAppUrl).origin;
+        } catch {}
+      }
+      const fwdProto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
+      const fwdHost = String(req.headers['x-forwarded-host'] || req.get('host') || '').split(',')[0].trim();
+      if (fwdHost) return `${fwdProto === 'http' ? 'http' : 'https'}://${fwdHost}`;
+      return '';
+    };
+    const appOrigin = getRequestAppOrigin();
     const etId = resolveEtIdForGmid(gmid, req.query.etId);
     const proxyUrl = `/api/diamond/sports/tv-player/${encodeURIComponent(gmid)}${
       etId ? `?etId=${encodeURIComponent(etId)}` : ''
@@ -15500,35 +15521,48 @@ async function startServer(): Promise<void> {
       etId ? `&etId=${encodeURIComponent(etId)}` : ''
     }`;
     const redact = (txt: string) => (cfg.apiKey ? txt.split(cfg.apiKey).join('[REDACTED]') : txt);
-    const probeDirectEmbeddable = async (rawUrl: string): Promise<boolean> => {
+    const probeDirectEmbeddable = async (rawUrl: string): Promise<{ allowed: boolean; reason: string }> => {
       try {
         const parsed = await assertSafePublicUrl(rawUrl);
-        if (parsed.protocol !== 'https:') return false;
+        if (parsed.protocol !== 'https:') return { allowed: false, reason: 'non-https' };
         const r = await fetch(parsed.toString(), {
           method: 'GET',
           redirect: 'follow',
           headers: {
             'User-Agent':
               'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
-            Referer: `${parsed.origin}/`,
+            Referer: appOrigin ? `${appOrigin}/` : `${parsed.origin}/`,
+            ...(appOrigin ? { Origin: appOrigin } : {}),
             Accept: 'text/html,application/xhtml+xml,*/*;q=0.8',
           },
           signal: AbortSignal.timeout(3000),
         });
-        if (!r.ok) return false;
-        const xfo = String(r.headers.get('x-frame-options') || '').toUpperCase();
-        if (xfo.includes('DENY') || xfo.includes('SAMEORIGIN')) return false;
-        const csp = String(r.headers.get('content-security-policy') || '').toLowerCase();
-        if (/frame-ancestors\s+[^;]*('none'|'self')/.test(csp)) return false;
-        const ct = String(r.headers.get('content-type') || '').toLowerCase();
-        if (ct.includes('json') || ct.includes('mpegurl')) return false;
-        const sample = (await r.text()).slice(0, 2000);
-        if (/Connecting to live stream|stream\s+offline|no\s+stream|not\s+found|invalid\s+key/i.test(sample)) {
-          return false;
+        // If the server probe receives 401/403, the provider is very likely checking the browser's
+        // whitelisted domain/IP rather than our server IP — still allow direct browser iframe!
+        if (r.status === 401 || r.status === 403) {
+          return { allowed: true, reason: `server-http-${r.status}-allow-browser` };
         }
-        return true;
+        if (!r.ok) return { allowed: false, reason: `http-${r.status}` };
+        const xfo = String(r.headers.get('x-frame-options') || '').toUpperCase();
+        if (xfo.includes('DENY') || xfo.includes('SAMEORIGIN')) {
+          return { allowed: false, reason: `x-frame-options-${xfo}` };
+        }
+        const csp = String(r.headers.get('content-security-policy') || '').toLowerCase();
+        if (/frame-ancestors\s+[^;]*('none'|'self')/.test(csp)) {
+          return { allowed: false, reason: 'csp-frame-ancestors' };
+        }
+        const ct = String(r.headers.get('content-type') || '').toLowerCase();
+        if (ct.includes('json') || ct.includes('mpegurl')) {
+          return { allowed: false, reason: `content-type-${ct.split(';')[0]}` };
+        }
+        const sample = (await r.text()).slice(0, 2000);
+        if (/stream\s+offline|no\s+stream|invalid\s+key/i.test(sample)) {
+          return { allowed: false, reason: 'upstream-offline-text' };
+        }
+        return { allowed: true, reason: 'ok' };
       } catch {
-        return false;
+        // Network/timeout from datacenter IP should NOT block the user's browser from trying the whitelisted HTTPS embed directly
+        return { allowed: true, reason: 'probe-timeout-allow-browser' };
       }
     };
 
@@ -15564,7 +15598,15 @@ async function startServer(): Promise<void> {
       }
       const { urls, iframeHtml } = extractDiamondTvCandidates(result.data, cfg.baseUrl, !item.strict);
       if (urls.length > 0 || iframeHtml) {
-        for (const u of urls) registerTvStreamHost(u, cfg.baseUrl);
+        for (const u of urls) {
+          try {
+            const uh = new URL(u).hostname.toLowerCase();
+            const dHost = new URL(cfg.baseUrl).hostname.toLowerCase();
+            registerTvStreamHost(u, uh === dHost ? cfg.baseUrl : appOrigin || cfg.baseUrl);
+          } catch {
+            registerTvStreamHost(u, cfg.baseUrl);
+          }
+        }
         diamondTvCandidatesCache.set(gmid, { urls, iframeHtml, fetchedAt: Date.now() });
         const diamondHostLower = new URL(cfg.baseUrl).hostname.toLowerCase();
         const iframeInlineStream = iframeHtml
@@ -15582,7 +15624,22 @@ async function startServer(): Promise<void> {
           urls.find((u) => /\.mp4(\?|$)/i.test(u)) ||
           (normalizedInlineStream && /\.mp4(\?|$)/i.test(normalizedInlineStream) ? normalizedInlineStream : undefined);
         const rawNativeStream = directHlsUrl || directMp4Url;
-        if (rawNativeStream) registerTvStreamHost(rawNativeStream, cfg.baseUrl);
+        let isPublicDirectStream = false;
+        let sourceHost = '';
+        if (rawNativeStream) {
+          try {
+            const sp = new URL(rawNativeStream);
+            sourceHost = sp.hostname.toLowerCase();
+            const isDiaStream = sourceHost === diamondHostLower;
+            registerTvStreamHost(rawNativeStream, isDiaStream ? cfg.baseUrl : appOrigin || cfg.baseUrl);
+            isPublicDirectStream =
+              sp.protocol === 'https:' &&
+              !isDiaStream &&
+              !(cfg.apiKey && rawNativeStream.includes(cfg.apiKey));
+          } catch {
+            registerTvStreamHost(rawNativeStream, cfg.baseUrl);
+          }
+        }
         const nativeStreamType: 'hls' | 'mp4' | 'iframe' = directHlsUrl
           ? 'hls'
           : directMp4Url
@@ -15604,15 +15661,23 @@ async function startServer(): Promise<void> {
             return false;
           }
         });
-        const directAllowed = !rawNativeStream && candidateDirect
+        const probeResult = !rawNativeStream && candidateDirect
           ? await probeDirectEmbeddable(candidateDirect)
-          : false;
-        const directSafeUrl = directAllowed ? candidateDirect : undefined;
+          : { allowed: false, reason: '' };
+        const directSafeUrl = probeResult.allowed ? candidateDirect : undefined;
+        if (!sourceHost) {
+          try {
+            sourceHost = new URL(directSafeUrl || candidateDirect || urls[0] || cfg.baseUrl).hostname.toLowerCase();
+          } catch {
+            sourceHost = '';
+          }
+        }
         const tvPayload = {
           gmid,
           available: true,
           streamType: nativeStreamType,
           streamUrl: nativeStreamProxyUrl || null,
+          directStreamUrl: isPublicDirectStream ? rawNativeStream : null,
           playerUrl: directSafeUrl || proxyUrl,
           proxyUrl,
           iframeUrl: directSafeUrl || proxyUrl,
@@ -15620,6 +15685,10 @@ async function startServer(): Promise<void> {
           tvUrl: directSafeUrl || proxyUrl,
           directEmbed: Boolean(directSafeUrl),
           mode: directSafeUrl ? 'direct' : 'proxy',
+          sourceHost,
+          sourceEndpoint: item.ep,
+          diag: probeResult.reason || (isPublicDirectStream ? 'direct-stream' : 'proxy'),
+          whitelistedOrigin: appOrigin || null,
         };
         diamondTvCache.set(gmid, { data: tvPayload, fetchedAt: Date.now() });
         res.json(tvPayload);
@@ -15719,12 +15788,32 @@ async function startServer(): Promise<void> {
       target.searchParams.set('key', cfg.apiKey);
     }
     try {
-      const parentRef = getTvHostReferer(targetHost) || target.origin;
+      const reqOriginHdr = String(req.headers.origin || '').trim();
+      const reqRefHdr = String(req.headers.referer || '').trim();
+      let reqAppOrigin = '';
+      if (/^https?:\/\/[^/\s]+$/i.test(reqOriginHdr)) {
+        reqAppOrigin = reqOriginHdr.replace(/\/+$/, '');
+      } else if (reqRefHdr) {
+        try {
+          reqAppOrigin = new URL(reqRefHdr).origin;
+        } catch {}
+      }
+      if (!reqAppOrigin && process.env.APP_URL) {
+        try {
+          reqAppOrigin = new URL(process.env.APP_URL).origin;
+        } catch {}
+      }
+      const storedParent = getTvHostReferer(targetHost);
+      const effectiveRef = isDiamondTarget
+        ? reqAppOrigin || cfg.baseUrl
+        : storedParent && storedParent !== cfg.baseUrl
+        ? storedParent
+        : reqAppOrigin || target.origin;
       const fwdHeaders: Record<string, string> = {
         'User-Agent':
           'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
-        Referer: isDiamondTarget ? `${cfg.baseUrl}/` : `${parentRef}/`,
-        ...(isDiamondTarget ? {} : { Origin: parentRef }),
+        Referer: `${effectiveRef.replace(/\/+$/, '')}/`,
+        Origin: effectiveRef.replace(/\/+$/, ''),
         Accept: '*/*',
       };
       // Only attach license header when communicating directly with diamondHost
@@ -16067,12 +16156,31 @@ async function startServer(): Promise<void> {
 
       let resp: globalThis.Response;
       try {
-        const effRef = parentOrigin || target.origin;
+        const reqOriginHdr = String(req.headers.origin || '').trim();
+        const reqRefHdr = String(req.headers.referer || '').trim();
+        let reqAppOrigin = '';
+        if (/^https?:\/\/[^/\s]+$/i.test(reqOriginHdr)) {
+          reqAppOrigin = reqOriginHdr.replace(/\/+$/, '');
+        } else if (reqRefHdr) {
+          try {
+            reqAppOrigin = new URL(reqRefHdr).origin;
+          } catch {}
+        }
+        if (!reqAppOrigin && process.env.APP_URL) {
+          try {
+            reqAppOrigin = new URL(process.env.APP_URL).origin;
+          } catch {}
+        }
+        const effRef = isDiamondTarget
+          ? reqAppOrigin || cfg.baseUrl
+          : parentOrigin && parentOrigin !== cfg.baseUrl
+          ? parentOrigin
+          : reqAppOrigin || target.origin;
         const reqHeaders: Record<string, string> = {
           'User-Agent':
             'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
-          Referer: isDiamondTarget ? `${cfg.baseUrl}/` : `${effRef}/`,
-          ...(isDiamondTarget ? {} : { Origin: effRef }),
+          Referer: `${effRef.replace(/\/+$/, '')}/`,
+          Origin: effRef.replace(/\/+$/, ''),
           Accept: 'text/html,application/xhtml+xml,application/json,*/*;q=0.8',
           'Accept-Language': 'en-US,en;q=0.9',
         };

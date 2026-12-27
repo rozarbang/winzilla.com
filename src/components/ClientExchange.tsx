@@ -1309,6 +1309,9 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
   const [matchTvMode, setMatchTvMode] = useState<'direct' | 'proxy' | ''>('');
   const [matchTvStreamType, setMatchTvStreamType] = useState<'hls' | 'mp4' | 'iframe' | ''>('');
   const [matchTvStreamUrl, setMatchTvStreamUrl] = useState<string | null>(null);
+  const [matchTvProxyStreamUrl, setMatchTvProxyStreamUrl] = useState<string | null>(null);
+  const [matchTvSourceHost, setMatchTvSourceHost] = useState('');
+  const [matchTvDiag, setMatchTvDiag] = useState('');
   const [matchTvMuted, setMatchTvMuted] = useState(true);
   const [matchTvVideoReady, setMatchTvVideoReady] = useState(false);
   const [matchTvVideoError, setMatchTvVideoError] = useState('');
@@ -1316,6 +1319,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
   const [matchTvFrameReady, setMatchTvFrameReady] = useState(false);
   const [matchTvStalled, setMatchTvStalled] = useState(false);
   const matchTvAutoSwitchedRef = useRef(false);
+  const matchTvTriedProxyStreamRef = useRef(false);
   const matchTvVideoRef = useRef<HTMLVideoElement | null>(null);
   const matchTvHlsRef = useRef<Hls | null>(null);
   const [scorecardExpanded, setScorecardExpanded] = useState(false);
@@ -1454,6 +1458,9 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
     setMatchTvMode('');
     setMatchTvStreamType('');
     setMatchTvStreamUrl(null);
+    setMatchTvProxyStreamUrl(null);
+    setMatchTvSourceHost('');
+    setMatchTvDiag('');
     setMatchTvMuted(true);
     setMatchTvVideoReady(false);
     setMatchTvVideoError('');
@@ -1461,6 +1468,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
     setMatchTvLoading(false);
     setMatchTvFrameReady(false);
     setMatchTvStalled(false);
+    matchTvTriedProxyStreamRef.current = false;
     if (matchTvHlsRef.current) {
       try {
         matchTvHlsRef.current.destroy();
@@ -1495,10 +1503,27 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
     videoEl.muted = matchTvMuted;
     videoEl.playsInline = true;
 
+    const fallbackToProxyStream = (errMsg: string) => {
+      if (
+        matchTvProxyStreamUrl &&
+        matchTvStreamUrl !== matchTvProxyStreamUrl &&
+        !matchTvTriedProxyStreamRef.current
+      ) {
+        matchTvTriedProxyStreamRef.current = true;
+        setMatchTvMode('proxy');
+        setMatchTvDiag('direct-failed-switching-to-proxy');
+        setMatchTvStreamUrl(matchTvProxyStreamUrl);
+        return true;
+      }
+      window.clearTimeout(armStallTimer);
+      setMatchTvVideoError(errMsg);
+      return false;
+    };
+
     const armStallTimer = window.setTimeout(() => {
       if (videoEl.readyState < 2) {
-        setMatchTvVideoError(
-          'No video frames received yet. Match may be off-air or provider domain/referer is blocked. Try Alt Player or reload.'
+        fallbackToProxyStream(
+          'No video frames received yet. Match may be off-air or provider domain/IP blocked. Try Alt Player or reload.'
         );
       }
     }, 8500);
@@ -1509,8 +1534,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
       setMatchTvVideoError('');
     };
     const onNativeErr = () => {
-      window.clearTimeout(armStallTimer);
-      setMatchTvVideoError('Live stream failed to load. Try Alt Player or reload.');
+      fallbackToProxyStream('Live stream failed to load. Try Alt Player or reload.');
     };
 
     videoEl.addEventListener('loadeddata', onReady);
@@ -1522,9 +1546,9 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
         const hls = new Hls({
           enableWorker: true,
           lowLatencyMode: true,
-          manifestLoadingMaxRetry: 3,
-          levelLoadingMaxRetry: 3,
-          fragLoadingMaxRetry: 4,
+          manifestLoadingMaxRetry: 2,
+          levelLoadingMaxRetry: 2,
+          fragLoadingMaxRetry: 3,
         });
         matchTvHlsRef.current = hls;
         hls.loadSource(matchTvStreamUrl);
@@ -1537,12 +1561,19 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
         hls.on(Hls.Events.ERROR, (_ev, data) => {
           if (!data?.fatal) return;
           if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
-            hls.startLoad();
+            if (
+              matchTvProxyStreamUrl &&
+              matchTvStreamUrl !== matchTvProxyStreamUrl &&
+              !matchTvTriedProxyStreamRef.current
+            ) {
+              fallbackToProxyStream('HLS stream blocked or CORS error. Switching to server proxy...');
+            } else {
+              hls.startLoad();
+            }
           } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
             hls.recoverMediaError();
           } else {
-            window.clearTimeout(armStallTimer);
-            setMatchTvVideoError('HLS stream offline or blocked. Try Alt Player or reload.');
+            fallbackToProxyStream('HLS stream offline or blocked. Try Alt Player or reload.');
           }
         });
       } else if (videoEl.canPlayType('application/vnd.apple.mpegurl')) {
@@ -1575,7 +1606,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
         matchTvHlsRef.current = null;
       }
     };
-  }, [matchTvOpen, matchTvStreamType, matchTvStreamUrl]);
+  }, [matchTvOpen, matchTvStreamType, matchTvStreamUrl, matchTvProxyStreamUrl]);
 
   useEffect(() => {
     const videoEl = matchTvVideoRef.current;
@@ -4913,7 +4944,10 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                     setMatchTvVideoError('');
                     setMatchTvMuted(true);
                     setMatchTvError('');
+                    setMatchTvSourceHost('');
+                    setMatchTvDiag('');
                     matchTvAutoSwitchedRef.current = false;
+                    matchTvTriedProxyStreamRef.current = false;
                     const sportEtMap: Record<string, string> = {
                       cricket: '4',
                       football: '1',
@@ -4934,7 +4968,8 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                       const json = await res.json().catch(() => null);
                       const rawStreamType =
                         json?.streamType === 'hls' || json?.streamType === 'mp4' ? json.streamType : 'iframe';
-                      const safeStreamUrl = sanitizeExternalHref(json?.streamUrl, true);
+                      const safeProxyStreamUrl = sanitizeExternalHref(json?.streamUrl, true);
+                      const safeDirectStreamUrl = sanitizeExternalHref(json?.directStreamUrl, false);
                       const safeUrl = sanitizeExternalHref(
                         json?.playerUrl || json?.iframeUrl || json?.tvUrl,
                         true
@@ -4943,17 +4978,22 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                         json?.altPlayerUrl || (json?.proxyUrl !== safeUrl ? json?.proxyUrl : ''),
                         true
                       );
-                      if (res.ok && (safeStreamUrl || safeUrl)) {
+                      if (res.ok && (safeDirectStreamUrl || safeProxyStreamUrl || safeUrl)) {
                         const bust = (u: string) =>
                           forceReload ? `${u}${u.includes('?') ? '&' : '?'}t=${Date.now()}` : u;
-                        if ((rawStreamType === 'hls' || rawStreamType === 'mp4') && safeStreamUrl) {
+                        setMatchTvSourceHost(String(json?.sourceHost || '').trim());
+                        setMatchTvDiag(String(json?.diag || '').trim());
+                        if ((rawStreamType === 'hls' || rawStreamType === 'mp4') && (safeDirectStreamUrl || safeProxyStreamUrl)) {
+                          const preferredStream = safeDirectStreamUrl || safeProxyStreamUrl;
                           setMatchTvStreamType(rawStreamType);
-                          setMatchTvStreamUrl(bust(safeStreamUrl));
+                          setMatchTvProxyStreamUrl(safeProxyStreamUrl ? bust(safeProxyStreamUrl) : null);
+                          setMatchTvStreamUrl(preferredStream ? bust(preferredStream) : null);
                           setMatchTvUrl(safeUrl ? bust(safeUrl) : null);
                           setMatchTvAltUrl(safeAlt || safeUrl || null);
-                          setMatchTvMode('proxy');
+                          setMatchTvMode(safeDirectStreamUrl ? 'direct' : 'proxy');
                         } else {
                           setMatchTvStreamType('iframe');
+                          setMatchTvProxyStreamUrl(null);
                           setMatchTvStreamUrl(null);
                           setMatchTvUrl(safeUrl ? bust(safeUrl) : null);
                           setMatchTvAltUrl(safeAlt || null);
@@ -4961,6 +5001,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                         }
                       } else {
                         setMatchTvStreamType('');
+                        setMatchTvProxyStreamUrl(null);
                         setMatchTvStreamUrl(null);
                         setMatchTvUrl(null);
                         setMatchTvAltUrl(null);
@@ -6561,14 +6602,17 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                   </div>
                                 )}
                               </div>
-                              <div className="bg-[#0b181f] text-slate-300 px-3 py-1 flex items-center justify-between text-[10px]">
-                                <span>
-                                  Source: {matchTvStreamType === 'hls' ? 'HLS Live Stream' : 'MP4 Stream'}
+                              <div className="bg-[#0b181f] text-slate-300 px-3 py-1 flex items-center justify-between gap-2 text-[10px]">
+                                <span className="truncate">
+                                  {matchTvStreamType === 'hls' ? 'HLS' : 'MP4'}{' '}
+                                  {matchTvMode === 'direct' ? 'Direct' : 'Proxy'}
+                                  {matchTvSourceHost ? ` · ${matchTvSourceHost}` : ''}
+                                  {matchTvDiag ? ` (${matchTvDiag})` : ''}
                                 </span>
                                 <button
                                   type="button"
                                   onClick={() => void toggleMatchLiveTv(true)}
-                                  className="text-sky-300 hover:text-white font-bold uppercase"
+                                  className="text-sky-300 hover:text-white font-bold uppercase shrink-0"
                                 >
                                   Reload TV
                                 </button>
@@ -6629,8 +6673,9 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                               </div>
                               <div className="bg-[#0b181f] text-slate-300 px-3 py-1 flex items-center justify-between gap-2 text-[10px]">
                                 <span className="truncate">
-                                  Source: {matchTvMode === 'direct' ? 'Direct Stream' : 'Server Player'}
-                                  {' · '}If screen stays black, whitelist domain or tap Alt Player
+                                  {matchTvMode === 'direct' ? 'Direct' : 'Server Player'}
+                                  {matchTvSourceHost ? ` · ${matchTvSourceHost}` : ''}
+                                  {matchTvDiag ? ` (${matchTvDiag})` : ''}
                                 </span>
                                 <button
                                   type="button"
