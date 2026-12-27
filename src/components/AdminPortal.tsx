@@ -8314,7 +8314,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                       </div>
                       {cbLogs.length === 0 ? (
                         <div className="px-3 py-4 text-xs text-slate-500">
-                          No settlement callbacks received yet. When your provider posts to <span className="font-mono">/api/v1/diamond-callback</span>, payload details &amp; settled bets appear here automatically.
+                          No outbound webhook callbacks received at <span className="font-mono">/api/v1/diamond-callback</span> yet. Note: Diamond Sports feeds are pull-based and auto-checked every 25s (or immediately via <strong>Check Results Now</strong> / <strong>Clear Pending Exposures</strong>), while webhook payloads also log here whenever pushed.
                         </div>
                       ) : (
                         <div className="overflow-x-auto max-h-60 overflow-y-auto">
@@ -9760,10 +9760,19 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                 <div className="space-y-4">
                   {filteredMaMatches.map((m) => {
                     const matchBets = bets.filter((b) => b.matchId === m.id);
-                    const openBets = matchBets.filter((b) => b.status === 'MATCHED');
-                    const totalExposure = openBets.reduce((s, b) => s + b.liability, 0);
+                    const openBets = matchBets.filter((b) => b.status === 'MATCHED' || b.status === 'OPEN');
+                    const totalExposure = openBets.reduce((s, b) => s + (b.liability || 0), 0);
                     const selectedWinner = matchWinnerMap[m.id] || m.runners[0]?.name || '__VOID__';
                     const moOpen = openBets.filter((b) => b.marketType === 'MO');
+                    const bmOpen = openBets.filter((b) => b.marketType === 'BM');
+                    const fancyOpen = openBets.filter((b) => b.marketType === 'FANCY');
+                    const knownMoNames = new Set(m.runners.map((r) => r.name));
+                    const extraMoNames = Array.from(
+                      new Set(moOpen.map((b) => b.runnerName).filter((n) => !knownMoNames.has(n)))
+                    );
+                    const moRows = [...m.runners.map((r) => r.name), ...extraMoNames];
+                    const bmRunnerGroups = Array.from(new Set(bmOpen.map((b) => b.runnerName)));
+                    const fancyRunnerGroups = Array.from(new Set(fancyOpen.map((b) => b.runnerName)));
                     return (
                       <div key={m.id} className="rounded-lg bg-white border border-slate-200 overflow-hidden shadow-sm">
                         <div className="bg-[#0b0b0b] text-white px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
@@ -9782,7 +9791,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                           </button>
                         </div>
 
-                        <div className="p-3 overflow-x-auto">
+                        <div className="p-3 overflow-x-auto space-y-2.5">
                           <div className="rounded border border-slate-200 overflow-hidden">
                             <div className="bg-slate-200/80 px-3 py-1.5 text-[11px] font-bold uppercase text-slate-800">
                               Match Odds
@@ -9796,12 +9805,12 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                                 </tr>
                               </thead>
                               <tbody className="divide-y divide-slate-100">
-                                {m.runners.map((r) => {
-                                  const rBets = moOpen.filter((b) => b.runnerName === r.name);
+                                {moRows.map((runnerName) => {
+                                  const rBets = moOpen.filter((b) => b.runnerName === runnerName);
                                   const rExp = rBets.reduce((s, b) => s + (b.liability || 0), 0);
                                   return (
-                                    <tr key={r.name}>
-                                      <td className="px-3 py-1.5 font-bold text-slate-900">{r.name}</td>
+                                    <tr key={runnerName}>
+                                      <td className="px-3 py-1.5 font-bold text-slate-900">{runnerName}</td>
                                       <td className="px-3 py-1.5 text-right font-mono text-slate-700">{rExp.toFixed(2)}</td>
                                       <td className="px-3 py-1.5 text-right font-mono font-bold text-slate-900">{rBets.length}</td>
                                     </tr>
@@ -9810,6 +9819,52 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                               </tbody>
                             </table>
                           </div>
+
+                          {bmRunnerGroups.length > 0 && (
+                            <div className="rounded border border-slate-200 overflow-hidden">
+                              <div className="bg-amber-100/80 px-3 py-1.5 text-[11px] font-bold uppercase text-amber-950">
+                                Bookmaker Open Bets
+                              </div>
+                              <table className="w-full text-left text-xs">
+                                <tbody className="divide-y divide-slate-100">
+                                  {bmRunnerGroups.map((runnerName) => {
+                                    const rBets = bmOpen.filter((b) => b.runnerName === runnerName);
+                                    const rExp = rBets.reduce((s, b) => s + (b.liability || 0), 0);
+                                    return (
+                                      <tr key={runnerName}>
+                                        <td className="px-3 py-1.5 font-bold text-slate-900">{runnerName}</td>
+                                        <td className="px-3 py-1.5 text-right font-mono text-rose-700">{rExp.toFixed(2)}</td>
+                                        <td className="px-3 py-1.5 text-right font-mono font-bold text-slate-900">{rBets.length}</td>
+                                      </tr>
+                                    );
+                                  })}
+                                </tbody>
+                              </table>
+                            </div>
+                          )}
+
+                          {fancyRunnerGroups.length > 0 && (
+                            <div className="rounded border border-slate-200 overflow-hidden">
+                              <div className="bg-indigo-100/80 px-3 py-1.5 text-[11px] font-bold uppercase text-indigo-950">
+                                Fancy / Session Open Bets
+                              </div>
+                              <table className="w-full text-left text-xs">
+                                <tbody className="divide-y divide-slate-100">
+                                  {fancyRunnerGroups.map((runnerName) => {
+                                    const rBets = fancyOpen.filter((b) => b.runnerName === runnerName);
+                                    const rExp = rBets.reduce((s, b) => s + (b.liability || 0), 0);
+                                    return (
+                                      <tr key={runnerName}>
+                                        <td className="px-3 py-1.5 font-bold text-slate-900">{runnerName}</td>
+                                        <td className="px-3 py-1.5 text-right font-mono text-rose-700">{rExp.toFixed(2)}</td>
+                                        <td className="px-3 py-1.5 text-right font-mono font-bold text-slate-900">{rBets.length}</td>
+                                      </tr>
+                                    );
+                                  })}
+                                </tbody>
+                              </table>
+                            </div>
+                          )}
                         </div>
 
                         <div className="px-4 py-2 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs">
