@@ -1,0 +1,1697 @@
+
+AI Mode conversation
+
+       
+You said: google gemini ai se website banaya hai kya wo hack ya crash ho sakta hai kyagoogle gemini ai se website banaya hai kya wo hack ya crash ho sakta hai kya
+
+हाँ, Google Gemini AI से बनाई गई वेबसाइट भी हैक (hack) या क्रैश (crash) हो सकती है।
+AI केवल वेबसाइट का कोड (code) लिखने में मदद करता है, लेकिन वेबसाइट की सुरक्षा (security) और मजबूती इस बात पर निर्भर करती है कि आपने उस कोड का उपयोग कैसे किया है और उसे कहाँ होस्ट (host) किया है।
+
+1. वेबसाइट हैक होने के मुख्य कारण (Security Risks)
+
+• कमजोर कोड (Insecure Code): अगर आपने Gemini को सही सुरक्षा निर्देश (Security Prompts) नहीं दिए हैं, तो वह सामान्य कोड लिख सकता है। इससे SQL Injection या XSS (Cross-Site Scripting) जैसे हमलों का खतरा रहता है।
+• API Keys का लीक होना: कई बार लोग AI से बने कोड में अपनी सीक्रेट API Keys या पासवर्ड सीधे फ्रंटएंड (Frontend) कोड में छोड़ देते हैं, जिसे हैकर्स आसानी से चुरा सकते हैं।
+• कमजोर पासवर्ड और होस्टिंग: अगर आपके होस्टिंग अकाउंट (जैसे cPanel, AWS, या Vercel) का पासवर्ड कमजोर है या उस पर 2-Step Verification नहीं है, तो वेबसाइट हैक हो सकती है।
+
+2. वेबसाइट क्रैश होने के मुख्य कारण (Crash Risks)
+
+• ज्यादा ट्रैफिक (High Traffic): अगर एक साथ बहुत सारे लोग आपकी वेबसाइट पर आ जाएं और आपकी होस्टिंग (Server) सस्ती या कम क्षमता वाली है, तो वेबसाइट क्रैश हो जाएगी।
+• कोड में बग्स (Bugs & Infinite Loops): अगर AI के लिखे कोड में कोई लॉजिकल गलती रह गई है और आपने उसे ठीक से टेस्ट नहीं किया है, तो किसी खास बटन पर क्लिक करने से वेबसाइट अटक या क्रैश हो सकती है।
+• डेटाबेस ओवरलोड: अगर वेबसाइट का डेटाबेस सही से ऑप्टिमाइज़ नहीं है, तो ज्यादा डेटा आने पर साइट धीमी होकर बंद हो सकती है।
+
+वेबसाइट को सुरक्षित और मजबूत रखने के उपाय
+
+• कोड रिव्यू करें: Gemini से खुद कहें कि "Check this code for security vulnerabilities" (इस कोड में सुरक्षा खामियों की जांच करें)।
+• HTTPS (SSL) का उपयोग करें: अपनी वेबसाइट पर हमेशा SSL सर्टिफिकेट चालू रखें।
+• अच्छी होस्टिंग चुनें: Cloudflare जैसी सुरक्षा सेवाओं का इस्तेमाल करें जो DDoS हमलों और अचानक आने वाले ट्रैफिक से बचाती हैं।
+• डेटाबेस और पासवर्ड सुरक्षित रखें: संवेदनशील जानकारी (जैसे API keys) को हमेशा सर्वर-साइड (Backend) या .env फाइल में रखें।
+अगर आप अपनी वेबसाइट को सुरक्षित बनाना चाहते हैं, तो मुझे बताएं:
+• आपकी वेबसाइट किस तरह की है (जैसे ब्लॉग, ई-कॉमर्स, या कोई ऐप/गेमिंग प्लेटफॉर्म)?
+• आपने इसे किस भाषा (HTML, React, PHP आदि) में बनाया है और कहाँ होस्ट किया है?
+मैं आपको उसके हिसाब से जरूरी सुरक्षा उपाय बता सकता हूँ।
+AI can make mistakes, so double-check responses 
+Try without personalization
+        
+       
+ऐप/गेमिंग प्लेटफॉर्म
+
+ऐप या गेमिंग प्लेटफॉर्म के मामले में हैक और क्रैश होने का खतरा सामान्य वेबसाइटों के मुकाबले बहुत ज्यादा होता है।
+गेमिंग या ऐप प्लेटफॉर्म में रियल-टाइम डेटा, यूजर्स के स्कोर, वॉलेट/बैलेंस और एक साथ कई खिलाड़ियों (Multiplayer) का लोड होता है। अगर आपने इसे केवल Gemini AI से कोड लेकर बनाया है और प्रोफेशनल सिक्योरिटी या आर्किटेक्चर पर ध्यान नहीं दिया है, तो ये बड़े खतरे सामने आ सकते हैं:
+
+1. गेमिंग प्लेटफॉर्म में हैकिंग के खास खतरे
+
+• क्लाइंट-साइड चीटिंग (Client-Side Manipulation): अगर गेम का लॉजिक (जैसे स्कोर बढ़ना, कॉइन्स मिलना, या जीत-हार तय होना) ब्राउज़र या ऐप (Frontend) के कोड में लिखा है, तो कोई भी समझदार यूजर ब्राउज़र के 'Inspect Element' या थर्ड-पार्टी टूल्स से अपने पॉइंट्स या बैलेंस बदल सकता है।
+• API और पेमेंट गेटवे हैक: गेमिंग ऐप्स में API का बहुत इस्तेमाल होता है। अगर API सुरक्षित (Encrypted/Authenticated) नहीं है, तो हैकर्स फर्जी रिक्वेस्ट भेजकर बिना पैसे दिए बैलेंस जोड़ सकते हैं या डेटा चुरा सकते हैं।
+• DDoS अटैक: गेमिंग साइट्स पर विरोधी या हैकर्स भारी मात्रा में फर्जी ट्रैफिक (DDoS) भेजकर सर्वर को जानबूझकर क्रैश कर देते हैं।
+
+2. क्रैश होने के मुख्य कारण
+
+• रियल-टाइम लोड (Concurrency): जब एक ही समय पर सैकड़ों या हजारों यूजर्स गेम खेलते हैं, तो सामान्य शेयर होस्टिंग (Shared Hosting) या साधारण डेटाबेस इसे संभाल नहीं पाता और ऐप क्रैश हो जाता है।
+• मेमोरी लीक (Memory Leaks): AI से बने गेमिंग कोड में अक्सर एनिमेशन या लूप्स (Loops) सही से बंद नहीं होते, जिससे यूजर का फोन या ब्राउज़र हैंग होकर बंद हो जाता है।
+
+प्लेटफॉर्म को सुरक्षित और मजबूत बनाने के लिए क्या करें?
+
+• सर्वर-साइड वैलिडेशन (Server-Side Logic): गेम का हर मुख्य नियम, स्कोर और वॉलेट का हिसाब हमेशा Backend (सर्वर) पर रखें (जैसे Node.js, Python, या PHP पर), कभी भी Frontend (HTML/JS) पर नहीं।
+• मजबूत डेटाबेस और सर्वर चुनें: साधारण होस्टिंग की जगह AWS, Google Cloud, या DigitalOcean जैसे क्लाउड सर्वर का उपयोग करें, जो ट्रैफिक बढ़ने पर खुद को संभाल सकें।
+• Cloudflare का इस्तेमाल करें: अपनी साइट को Cloudflare से जोड़ें ताकि DDoS हमलों और बॉट्स (Bots) को रोका जा सके।
+• प्रोफेशनल ऑडिट (Security Audit): अगर प्लेटफॉर्म पर असली पैसे या संवेदनशील डेटा का लेन-देन है, तो लॉन्च करने से पहले किसी अनुभवी साइबर सिक्योरिटी एक्सपर्ट या डेवलपर से कोड की जांच जरूर करवाएं।
+बेहतर सुझाव देने के लिए, क्या आप बता सकते हैं:
+• आपने इसके Backend (सर्वर) के लिए कौन सी तकनीक (जैसे Node.js, PHP, Firebase आदि) इस्तेमाल की है?
+• क्या इस प्लेटफॉर्म में वॉलेट या पेमेंट सिस्टम भी जुड़ा हुआ है?
+इससे मैं आपको सही सर्वर सेटअप और API सुरक्षा के तरीके बता सकूँगा।
+Try without personalization
+
+gemini se
+
+सिर्फ Gemini से पूरा सुरक्षित और क्रैश-प्रूफ गेमिंग प्लेटफॉर्म बनाना या उसका बैकएंड (Backend) चलाना संभव नहीं है—Gemini केवल कोड लिखने वाला एक टूल है, सर्वर या डेटाबेस नहीं।
+अगर आपने Gemini से ही बैकएंड, वॉलेट और गेम लॉजिक का कोड लिखवाया है, तो उसे सुरक्षित और लाइव रखने के लिए आपको सही टूल्स (Tech Stack) पर सेटअप करना होगा।
+
+1. सुरक्षित बैकएंड और डेटाबेस चुनें (Gemini से इसका कोड बनवाएं)
+
+आप Gemini से कहें कि वह इन सुरक्षित तकनीकों के लिए कोड लिखे:
+• Backend के लिए: Node.js (Express) या Python (FastAPI/Django) का उपयोग करें। यह तेज़ होते हैं और एक साथ हजारों गेमिंग रिक्वेस्ट संभाल सकते हैं।
+• Database और Auth के लिए: Firebase या Supabase सबसे अच्छे विकल्प हैं। इनमें यूजर लॉगिन (Authentication) और डेटाबेस की सुरक्षा पहले से बनी-बनाई मिलती है, जिससे हैकिंग का खतरा कम हो जाता है।
+
+2. Gemini से सुरक्षित कोड लिखवाने के सही तरीके (Prompts)
+
+जब आप Gemini से कोड बनवाएं, तो सामान्य सवाल पूछने के बजाय ये खास निर्देश दें:
+• Server-Side लॉजिक के लिए: "Write secure Node.js backend code for game score and wallet update so users cannot manipulate it from the frontend." (ताकि यूजर ब्राउज़र से स्कोर या पैसे न बदल सकें)।
+• API सुरक्षा के लिए: "Add JWT authentication and rate limiting to this API." (ताकि कोई फर्जी रिक्वेस्ट भेजकर सर्वर क्रैश न करे)।
+• पेमेंट/वॉलेट के लिए: "Write webhook verification code for payment gateway." (ताकि पेमेंट की पुष्टि सिर्फ असली सर्वर से ही हो)।
+
+3. होस्टिंग और सुरक्षा कवच (Hosting & Protection)
+
+कोड बन जाने के बाद उसे ऐसी जगह रखें जो क्रैश न हो:
+• Cloud Hosting: सामान्य सस्ती होस्टिंग की जगह AWS, Google Cloud, या Render/Railway का इस्तेमाल करें।
+• Cloudflare (जरूरी): अपनी वेबसाइट के डोमेन को मुफ्त में Cloudflare से जोड़ें। यह हैकर्स के DDoS हमलों और फर्जी बॉट्स को आपकी साइट तक पहुंचने से पहले ही रोक देता है।
+चेतावनी: अगर आपके प्लेटफॉर्म पर असली पैसे (Real Money) या वॉलेट का लेन-देन हो रहा है, तो केवल AI के कोड पर भरोसा करके लॉन्च न करें। छोटी सी चूक से पूरा वॉलेट खाली हो सकता है—इसलिए लॉन्च से पहले किसी अनुभवी डेवलपर से कोड की जांच जरूर करवाएं।
+अगर आप आगे बढ़ना चाहते हैं, तो बताएं:
+• आपने अभी तक कौन सी फाइलें (जैसे HTML, JS, Python) बना ली हैं?
+• क्या आप इसे मोबाइल ऐप (Android/iOS) के रूप में बना रहे हैं या वेबसाइट के रूप में?
+मैं आपको अगला स्टेप और जरूरी सेटअप बता सकता हूँ।
+Try without personalization
+yeh uprade bhi kar diye hai magar nhi ho arha hai acces
+यह समस्या Google AI Studio में नए अपग्रेड किए गए प्लान या बिलिंग (Billing) को प्रोजेक्ट से ठीक से लिंक न कर पाने के कारण आती है।
+Google AI Developers Forum पर कई यूजर्स ने बताया है कि अपग्रेड करने के बाद भी पुराने टैब या प्रोजेक्ट में "Upgrade to continue your flow" का मैसेज अटका रहता है।
+इसे ठीक करने के लिए ये स्टेप्स अपनाएं:
+
+1. API Key और Billing को मैन्युअली ऑन करें (सबसे कारगर तरीका)
+
+अगर आपने Google Cloud या Prepaid बिलिंग अपग्रेड किया है, तो AI Studio अपने आप उसे नहीं पकड़ता:
+• अपने प्रोजेक्ट के ऊपर बाईं तरफ "Back to start" पर क्लिक करके बाहर आएं और प्रोजेक्ट को दोबारा खोलें।
+• अब स्क्रीन पर Settings (गियर आइकन) में जाएं।
+• वहां अपनी सक्रिय API Key को एक बार बंद (Off) करके वापस चालू (On) करें और सुनिश्चित करें कि आपका Paid Plan / Billing Account सिलेक्टेड हो।
+
+2. अकाउंट लॉग-आउट और ब्राउज़र रिफ्रेश करें
+
+• अगर आपने Google AI Pro या Ultra प्लान खरीदा है, तो जिस टैब में आप काम कर रहे थे उसे बंद करें।
+• Google AI Studio से एक बार Sign Out करें और ब्राउज़र का कैश (Cache) साफ करके दोबारा उसी Google अकाउंट से लॉग-इन करें जिससे आपने पेमेंट किया है।
+
+3. दूसरा मॉडल चुनें (तुरंत काम जारी रखने के लिए)
+
+• जब तक अपग्रेड का स्टेटस अपडेट होता है, आप चैट बॉक्स के ऊपर मॉडल ड्रॉपडाउन से Gemini Helium की जगह कोई दूसरा उपलब्ध मॉडल चुनकर अपना कोडिंग का काम जारी रख सकते हैं।
+अगर इन स्टेप्स के बाद भी एक्सेस नहीं मिल रहा है, तो मुझे बताएं:
+• आपने Google AI Pro/Ultra सब्सक्रिप्शन खरीदा है या Google Cloud Billing (Pay-as-you-go) में पैसे जोड़े हैं?
+• आपकी Settings > Rate Limits पेज पर अभी कौन सा टियर (Free या Tier 1) दिखा रहा है?
+मैं आपको आगे का सटीक समाधान बता सकूँगा।
+Try without personalization
++4
+• 
+Google Help
+Internal server error on Gemini upgrade plan - Google Help
+5 Jul 2026 — Internal server error on Gemini upgrade plan. https://drive.google.com/file/d/1R-Jp7I8oomBVYf0JDqWmyw-Q2KsPGuBS/view?usp=drivesdk.
+• 
+Google Help
+Why am seeing this? After a i upgrade finish - Google Help
+20 Aug 2026 — The “Generation failed. You have not been charged for this generation” message usually appears when the app's backend service enco...
+• 
+Google AI Developers Forum
+Gemini access stopped working immediately after signing in to ...
+22 Nov 2026 — Gemini access stopped working immediately after signing in to Google Antigravity · Google Antigravity · bug · Viktoriia_Lysenko No...
+Show all
+
+दूसरा मॉडल चुनें (तुरंत काम जारी रखने के लिए)yeh kaha dikhega
+
+Google AI Studio में दूसरा मॉडल चुनने का विकल्प स्क्रीन के ऊपर दाईं तरफ (Top-Right) या चैट बॉक्स के ठीक ऊपर/नीचे मौजूद 'Model' ड्रॉपडाउन मेनू में दिखता है।
+चूंकि आपका स्क्रीनशॉट Google AI Studio के Build Mode का है, इसलिए आप इन जगहों पर मॉडल बदल सकते हैं:
+
+1. Build Mode (जहाँ आप अभी हैं) में:
+
+• स्क्रीन के नीचे जहाँ आप अपना मैसेज (Prompt) टाइप करते हैं, उस बॉक्स के अंदर या ठीक ऊपर बाईं/दाईं तरफ Gemini Helium लिखा हुआ दिखेगा।
+• उस नाम पर क्लिक करें—एक लिस्ट खुलेगी जहाँ से आप Gemini 3.5 Flash-Lite या Gemini 4 Neon/Carbon (अगर आपके प्लान में उपलब्ध है) चुन सकते हैं।
+• (नोट: अगर Build Mode के अंदर मॉडल बदलने का बटन नहीं दिख रहा है, तो इसका मतलब है कि Build Mode की डेली लिमिट सभी मॉडल्स के लिए लग गई है।)
+
+2. Playground / Chat Mode में (सबसे आसान तरीका):
+
+• बाईं तरफ के मेनू (Left Sidebar) से Playground या Chat पर क्लिक करें।
+• यहाँ स्क्रीन के ऊपर दाईं तरफ Run settings के नीचे Model लिखा होगा।
+• वहाँ क्लिक करके आप Gemini Helium की जगह कोई दूसरा उपलब्ध मॉडल चुन सकते हैं और अपना कोड जनरेट करवाना जारी रख सकते हैं।
+अगर आपको स्क्रीन पर मॉडल बदलने का विकल्प नहीं मिल रहा है, तो क्या आप पूरी स्क्रीन (Full Screen) का एक स्क्रीनशॉट भेज सकते हैं? इससे मैं आपको सटीक जगह पर निशान लगाकर बता सकूँगा कि कहाँ क्लिक करना है।
+Try without personalization
++6
+• 
+Google AI Studio
+Google AI Studio | Build with the Gemini API
+Google AI Studio is where you explore every Google DeepMind model, turn a prompt into a working app, and get the key and code to p...
+• 
+Google AI Developers Forum
+Google AI Studio Build Mode — Daily Quota Error Despite Paid ...
+2 Nov 2026 — Google AI Studio Build mode enforcing a daily quota when paid API billing is active and prepaid credits remain?
+• 
+Google Codelabs
+Google AI Studio में Gemini की मदद से, वाइब कोड जनरेट करना
+22 Jul 2026 — Google AI Studio में Gemini की मदद से, वाइब कोड जनरेट करना. access_time50 मिनट बाकी हैं. English. English · Deutsch · Español · Es...
+Show all
+kaha dikh arhahai
+आपकी इस स्क्रीन (Build Mode के चैट बॉक्स) में मॉडल बदलने का बटन नहीं दिख रहा है, क्योंकि यह स्क्रीन क्रॉप (कट) हुई है या मॉडल चुनने का विकल्प पेज के सबसे ऊपर दाईं तरफ है।
+इस तस्वीर में नीचे केवल "Plan v" दिख रहा है (जो मोड बदलने के लिए होता है, मॉडल के लिए नहीं)। दूसरा मॉडल चुनने के लिए ये कदम उठाएं:
+1. पेज के सबसे ऊपर दाईं तरफ (Top-Right) देखें: जहाँ आपके प्रोफाइल आइकन या प्रोजेक्ट के नाम की पट्टी है, वहाँ Gemini Helium या सेटिंग्स (गियर आइकन) के पास मॉडल बदलने का ड्रॉपडाउन मेनू होगा।
+2. मुख्य स्क्रीन (Playground) पर जाएं: अगर ऊपर भी मॉडल का नाम नहीं दिख रहा है, तो इस Build Mode के ऊपरी बाएं कोने से Back आएं और बाईं तरफ के मेनू से Playground या Chat खोलें—वहाँ दाईं तरफ आपको साफ-साफ Model चुनने का बॉक्स मिल जाएगा।
+सटीक जगह बताने के लिए, कृपया पूरी कंप्यूटर/मोबाइल स्क्रीन (बिना क्रॉप किए) का एक स्क्रीनशॉट भेजें, ताकि ऊपर और बाईं तरफ के मेनू भी दिख सकें।
+Try without personalization
+yaha kya
+इस स्क्रीन (मोबाइल के Build Mode) में मॉडल बदलने का विकल्प छिपा हुआ है—मॉडल बदलने के लिए आपको या तो 'Back to start' पर जाकर Playground खोलना होगा, या मोबाइल ब्राउज़र में 'Desktop site' ऑन करना होगा।
+आपकी इस स्क्रीन पर मॉडल चुनने का बटन नहीं दिख रहा है, इसलिए नीचे दिए गए दो तरीकों में से कोई एक अपनाएं:
+
+1. सबसे आसान तरीका: Playground में जाएं
+
+• सबसे ऊपर बाईं तरफ दिख रहे ← Back to start बटन पर टैप करें।
+• मुख्य पेज खुलने पर बाईं तरफ के मेनू (☰) से Playground या Chat पर जाएं।
+• वहाँ आपको ऊपर या चैट बॉक्स के पास मॉडल का नाम दिखेगा, जिस पर क्लिक करके आप Gemini Helium की जगह Gemini 3.5 Flash या दूसरा उपलब्ध मॉडल चुन सकते हैं।
+
+2. इसी पेज पर मॉडल और Settings देखने का तरीका
+
+• अपने मोबाइल ब्राउज़र (जैसे Chrome) के सबसे ऊपर दाईं तरफ तीन डॉट्स (⋮) पर टैप करें।
+• नीचे स्क्रॉल करके "Desktop site" के बॉक्स पर टिक (✓) लगा दें।
+• पेज रीलोड होते ही कंप्यूटर जैसी बड़ी स्क्रीन खुलेगी, जहाँ ऊपर दाईं तरफ आपको Model बदलने का ड्रॉपडाउन और Settings (गियर आइकन) दोनों साफ दिखने लगेंगे।
+(नोट: इस स्क्रीनशॉट में आपकी लाइव API Key दिख रही है—अपनी वेबसाइट को सुरक्षित रखने के लिए इसे किसी के साथ शेयर न करें और अपने API प्रोवाइडर के डैशबोर्ड से नई Key जनरेट कर लें।)
+जब आप Desktop site ऑन करते हैं या Back to start पर जाते हैं, तो मुझे बताएं:
+• क्या आपको ऊपर Settings या Model का नाम दिखाई दे रहा है?
+• वहाँ आपके अकाउंट में कौन-कौन से मॉडल लिस्ट में आ रहे हैं?
+इससे मैं आपको तुरंत सही मॉडल चुनने और काम आगे बढ़ाने में मदद कर सकूँगा।
+Try without personalization
+• 
+Google AI Studio
+Build apps in Google AI Studio - Gemini API
+Build in Google AI Studio. link. Iterate with Gemini: Use the chat panel in Build mode to ask Gemini to make modifications, add ne...
+• 
+Google AI Studio
+Google AI Studio | Build with the Gemini API
+Google AI Studio is where you explore every Google DeepMind model, turn a prompt into a working app, and get the key and code to p...
+• 
+mythex.ai
+Google AI Studio और Build Mode कैसे चलाएं (2026) - Mythex
+Google AI Studio कैसे इस्तेमाल करें: Playground, Build Mode और Gemini से Vibe Coding. Google AI Studio कैसे इस्तेमाल करें: Playgro...
+
+gamebling site me cashout ka ya rule hota hai kaise kaam marta hai
+
+गैंबलिंग और बेटिंग साइट्स पर 'कैशआउट' (Cashout) एक ऐसा फीचर है जो आपको मैच या गेम खत्म होने से पहले ही अपनी बेट (Bet) को बंद करने और तुरंत पैसे निकालने की सुविधा देता है। इसका मुख्य उद्देश्य जीत को सुरक्षित करना (Profit Lock) या संभावित नुकसान को कम करना (Loss Cut) होता है।
+यहाँ इसके काम करने का तरीका और मुख्य नियम दिए गए हैं:
+
+1. कैशआउट कैसे काम करता है? (Working Mechanism)
+
+कैशआउट की रकम कोई फिक्स नंबर नहीं होती, बल्कि यह मैच या गेम की लाइव स्थिति (Live Odds) के आधार पर हर सेकंड बदलती रहती है:
+• अच्छी स्थिति (Profit Cashout): मान लीजिए आपने ₹1,000 किसी टीम के जीतने पर लगाए हैं और वह टीम अच्छा खेल रही है। अब आपके जीतने के चांस बढ़ गए हैं। ऐसे में साइट आपको मैच खत्म होने से पहले ही ₹1,600 या ₹1,700 का कैशआउट ऑफर दे सकती है। आप इसे लेकर मैच के आखिरी नतीजे का जोखिम टाल सकते हैं।
+• खराब स्थिति (Loss-Cut Cashout): अगर आपकी चुनी हुई टीम हारने की कगार पर है, तो साइट आपको पूरे ₹1,000 डूबने के बजाय ₹300 या ₹400 वापस लेने का ऑफर दे सकती है। इसे 'लॉस कट' कहते हैं।
+• ऑटो कैशआउट (Auto Cashout): कई साइट्स पर आप पहले से एक लिमिट सेट कर सकते हैं (जैसे ₹1,500)। जैसे ही लाइव मार्केट में आपकी कैशआउट वैल्यू उस आंकड़े पर पहुंचती है, सिस्टम अपने आप आपकी बेट को कैशआउट कर देता है।
+
+2. कैशआउट के मुख्य नियम (Important Rules)
+
+हर बेटिंग एक्सचेंज या गैंबलिंग प्लेटफॉर्म पर कैशआउट के कुछ सख्त नियम लागू होते हैं:
+• मार्केट सस्पेंशन (Market Suspension): मैच में किसी बड़े मोड़ के समय—जैसे क्रिकेट में विकेट गिरने, चौका/छक्का लगने, या फुटबॉल में गोल होने के ठीक पहले—कैशआउट बटन कुछ सेकंड के लिए बंद (Suspend) हो जाता है। जब तक नए लाइव ऑड्स (Odds) अपडेट नहीं होते, आप कैशआउट नहीं कर सकते।
+• प्रोसेसिंग डिले (Delay): जब आप कैशआउट बटन दबाते हैं, तो सिस्टम 2 से 5 सेकंड का समय लेता है। अगर इस बीच मार्केट के भाव बदल जाते हैं, तो कैशआउट रिक्वेस्ट फेल हो सकती है और आपको नए रेट पर दोबारा क्लिक करना पड़ता है।
+• सभी मार्केट्स पर उपलब्ध नहीं: कैशआउट की सुविधा केवल मुख्य मार्केट्स (जैसे Match Winner) पर ही मिलती है। फैंसी बेट्स, टॉस या कुछ खास लाइव मार्केट्स पर यह फीचर उपलब्ध नहीं होता।
+• बोनस और फ्री बेट्स: अगर आपने किसी फ्री बेट (Free Bet) या बोनस के पैसों से दांव लगाया है, तो उस पर कैशआउट का विकल्प काम नहीं करता।
+• पार्शियल कैशआउट (Partial Cashout): कुछ प्लेटफॉर्म आपको अपनी आधी बेट कैशआउट करने और बाकी आधी को मैच के अंत तक चालू रखने का विकल्प भी देते हैं।
+अगर आप किसी खास प्लेटफॉर्म या सिस्टम के बारे में जानना चाहते हैं, तो बताएं:
+• क्या आप स्पोर्ट्स बेटिंग एक्सचेंज (Back/Lay) के कैशआउट के बारे में पूछ रहे हैं या कैसीनो/क्रैश गेम्स (जैसे Aviator) के बारे में?
+• क्या आप इसे अपने खुद के प्लेटफॉर्म के लिए समझना चाहते हैं या इस्तेमाल करने के लिहाज से?
+इससे मैं आपको उसी के हिसाब से सटीक जानकारी और नियम बता सकूँगा।
+Try without personalization
+
+स्पोर्ट्स बेटिंग एक्सचेंज (Back/Lay) batao taki apne site me code daal saku
+
+स्पोर्ट्स बेटिंग एक्सचेंज (Back/Lay) में कैशआउट का मतलब एक ही मार्केट में 'विपरीत दांव' (Counter-Bet) लगाकर अपनी पोजीशन को बराबर (Book Set / Hedge) करना होता है। एक्सचेंज पर कोई कंपनी यूजर को अपनी जेब से कैशआउट नहीं देती, बल्कि सिस्टम लाइव मार्केट के रेट पर यूजर की तरफ से दूसरी बेट लगाकर उसका मुनाफा या नुकसान दोनों टीमों पर बराबर कर देता है।
+अपनी वेबसाइट में यह लॉजिक कोड करने के लिए नीचे दिए गए गणित (Formulas) और नियमों को समझें:
+
+1. कैशआउट का मुख्य गणित (Core Formulas)
+
+मान लीजिए यूजर ने Team A पर पहले से एक दांव लगाया हुआ है, और अब वह लाइव मार्केट में कैशआउट करना चाहता है:
+
+केस A: जब यूजर ने पहले 'Back' (जीतने पर) लगाया हो
+
+अगर यूजर ने पहले Back किया है, तो कैशआउट करने के लिए सिस्टम को Team A को 'Lay' (हारने पर) करना होगा।
+• नया Lay Stake (कितनी रकम का Lay लगेगा):
+\(\text{Lay\ Stake}=\frac{\text{Initial\ Back\ Stake}\times \text{Initial\ Back\ Odds}}{\text{Current\ Live\ Lay\ Odds}}\)
+• यूजर को मिलने वाला शुद्ध कैशआउट (Net Profit / Loss):
+\(\text{Cashout\ Value}=\text{Lay\ Stake}-\text{Initial\ Back\ Stake}\)
+उदाहरण:
+• यूजर ने Team A पर 2.00 के भाव (Odds) पर ₹1,000 Back किया (संभावित मुनाफा = ₹1,000)।
+• मैच के दौरान Team A मजबूत हो गई और उसका लाइव Lay Odds घटकर 1.25 आ गया।
+• सिस्टम की गणना: \(\text{Lay Stake} = \frac{1000 \times 2.00}{1.25} = ₹1,600\)
+• कैशआउट वैल्यू: \(1600 - 1000 = \mathbf{+₹600}\) (अब Team A जीते या हारे, यूजर को ₹600 का पक्का मुनाफा होगा)।
+
+केस B: जब यूजर ने पहले 'Lay' (हारने पर / खाया) लगाया हो
+
+अगर यूजर ने पहले Lay किया है, तो कैशआउट करने के लिए सिस्टम को Team A को 'Back' (जीतने पर) करना होगा।
+• नया Back Stake (कितनी रकम का Back लगेगा):
+\(\text{Back\ Stake}=\frac{\text{Initial\ Lay\ Stake}\times \text{Initial\ Lay\ Odds}}{\text{Current\ Live\ Back\ Odds}}\)
+• यूजर को मिलने वाला शुद्ध कैशआउट (Net Profit / Loss):
+\(\text{Cashout\ Value}=\text{Initial\ Lay\ Stake}-\text{Back\ Stake}\)
+
+2. अपने कोड में लागू करने के जरूरी नियम (Backend Logic Rules)
+
+जब आप अपनी वेबसाइट के Backend (Node.js/Python) में कैशआउट का फंक्शन लिखें, तो ये 5 वैलिडेशन जरूर डालें वरना यूजर सिस्टम की खामी का फायदा उठा सकता है:
+1. ऑड्स की उपलब्धता (Liquidity Check): कैशआउट तभी सफल होना चाहिए जब लाइव मार्केट में उस रेट पर उतनी रकम (Available Liquidity) मौजूद हो। अगर मार्केट में पैसे नहीं हैं, तो कैशआउट फेल कर दें।
+2. बेट डिले (Bet Delay Timer): कैशआउट बटन दबाने पर सर्वर पर 3 से 5 सेकंड का टाइमर लगाएं। इस टाइमर के पूरा होने के बाद ही लाइव ऑड्स को दोबारा चेक करें और बेट प्लेस करें।
+3. मार्केट स्टेटस चेक (Suspended Check): टाइमर खत्म होने के ठीक बाद चेक करें कि मार्केट OPEN है या SUSPENDED। अगर इस बीच विकेट गिरा या बॉल डली और मार्केट सस्पेंड हुआ, तो कैशआउट ट्रांजैक्शन तुरंत रद्द (Reject) कर दें।
+4. सिंगल क्लिक लॉक (Concurrency Lock): यूजर कैशआउट बटन पर एक साथ दो बार क्लिक न कर पाए, इसके लिए डेटाबेस में यूजर की उस मार्केट आईडी पर लॉक (Mutex/Lock) लगाएं।
+5. कमीशन की गणना (Commission): एक्सचेंज हमेशा नेट प्रॉफिट (Net Profit) पर कमीशन काटता है। कैशआउट के बाद अगर यूजर फायदे में है, तो फाइनल सेटलमेंट पर आपका कमीशन प्रतिशत (जैसे 2%) काटने का लॉजिक रखें।
+
+3. डेवलपर के लिए सैंपल लॉजिक (JavaScript / Node.js)
+
+आप इस बेसिक फंक्शन का इस्तेमाल अपने बैकएंड में कैशआउट वैल्यू कैलकुलेट करने के लिए कर सकते हैं:
+javascript
+function calculateCashout(betType, initialStake, initialOdds, currentBackOdds, currentLayOdds) {
+  let hedgeStake = 0;
+  let cashoutProfitLoss = 0;
+
+  if (betType === 'BACK') {
+    // पहले Back किया था, अब Lay करेंगे
+    if (!currentLayOdds || currentLayOdds <= 1) return null; // मार्केट में भाव नहीं है
+    hedgeStake = (initialStake * initialOdds) / currentLayOdds;
+    cashoutProfitLoss = hedgeStake - initialStake;
+  } 
+  else if (betType === 'LAY') {
+    // पहले Lay किया था, अब Back करेंगे
+    if (!currentBackOdds || currentBackOdds <= 1) return null; // मार्केट में भाव नहीं है
+    hedgeStake = (initialStake * initialOdds) / currentBackOdds;
+    cashoutProfitLoss = initialStake - hedgeStake;
+  }
+
+  return {
+    hedgeStake: Number(hedgeStake.toFixed(2)),
+    cashoutValue: Number(cashoutProfitLoss.toFixed(2))
+  };
+}
+Use code with caution.
+अगर आप इसे अपने प्रोजेक्ट में जोड़ रहे हैं, तो बताएं:
+• क्या आपके एक्सचेंज में एक ही टीम पर मल्टीपल बेट्स (एक से ज्यादा Back और Lay) का कैशआउट एक साथ करना है, या सिर्फ सिंगल बेट का?
+• आप लाइव ऑड्स के लिए कौन सी API या डेटा फीड इस्तेमाल कर रहे हैं?
+मैं आपको मल्टी-बेट बुक-सेट (Multi-Bet Hedging) का पूरा कोड भी लिखकर दे सकता हूँ।
+Try without personalization
+
+dimoand exch
+
+Diamond Exchange (डायमंड एक्सचेंज) जैसे व्हाइट-लेबल बेटिंग एक्सचेंज में कैशआउट 'मल्टी-बेट बुक-सेट' (Net Position Hedging) के नियम पर काम करता है—यह सिंगल बेट के बजाय यूजर की पूरी मार्केट बुक (Net Exposure) को देखकर कैशआउट की गणना करता है।
+आपने पिछली बातचीत में भी इसके नियमों और कोड के बारे में पूछा था। अपनी वेबसाइट में बिल्कुल Diamond Exchange जैसा कैशआउट सिस्टम बनाने के लिए नीचे दिए गए मुख्य लॉजिक और कोड को समझें:
+
+1. Diamond Exchange कैशआउट का मुख्य लॉजिक (Net Book Hedging)
+
+Diamond Exchange में यूजर एक ही मैच में कई बार Back (लगाना) और Lay (खाना) करता है। इसलिए सिस्टम हर बेट का अलग कैशआउट नहीं निकालता, बल्कि दोनों टीमों पर यूजर के कुल संभावित मुनाफे या नुकसान (Net Book) को बराबर करता है:
+1. Net Book की गणना: सबसे पहले सिस्टम यह देखता है कि अगर Team A जीती तो यूजर को कुल कितना फायदा/नुकसान होगा (Profit_A), और अगर Team B जीती तो कितना होगा (Profit_B)।
+2. अंतर (Difference) निकालना: दोनों टीमों के प्रॉफिट का अंतर निकाला जाता है: Diff = Profit_A - Profit_B।
+3. ऑटोमैटिक हेजिंग (Auto-Hedge):
+	• अगर Profit_A ज्यादा है (Diff > 0), तो सिस्टम लाइव मार्केट में Team A को Lay कर देता है।
+	• अगर Profit_B ज्यादा है (Diff < 0), तो सिस्टम लाइव मार्केट में Team A को Back कर देता है।
+	• इस प्रक्रिया से दोनों टीमों पर यूजर का प्रॉफिट या लॉस एक बराबर (Equal) हो जाता है।
+
+2. Diamond Exchange के खास नियम (Platform Rules)
+
+अपने बैकएंड में इन खास नियमों को जरूर जोड़ें जो इस प्लेटफॉर्म की पहचान हैं:
+• कैशआउट बटन कब दिखता है? जब तक यूजर की दोनों टीमों पर पोजीशन (Book) अलग-अलग है (Profit_A ≠ Profit_B), तभी कैशआउट बटन सक्रिय (Active) दिखता है। एक बार कैशआउट होने पर दोनों तरफ रकम बराबर हो जाती है और बटन गायब हो जाता है।
+• Min/Max लिमिट: अगर कैशआउट करने के लिए लगने वाली नई बेट (Hedge Stake) आपकी साइट की न्यूनतम बेट लिमिट (जैसे ₹100) से कम बन रही है, तो कैशआउट बटन काम नहीं करेगा (Invalid Stake Error)।
+• कमीशन (Commission) नियम: Diamond Exchange में कमीशन केवल Match Odds के नेट मुनाफे (Net Profit) पर कटता है। अगर यूजर कैशआउट के बाद भी नुकसान (Loss) में है, तो कोई कमीशन नहीं कटता।
+• Fancy / Bookmaker मार्केट: इस प्लेटफॉर्म पर कैशआउट का विकल्प मुख्य रूप से Match Odds और Bookmaker मार्केट पर मिलता है, Session / Fancy बेट्स पर कैशआउट नहीं होता।
+
+3. Multi-Bet Cashout के लिए Backend कोड (JavaScript)
+
+आप इस लॉजिक का उपयोग करके अपनी वेबसाइट में Diamond Exchange जैसा कैशआउट फंक्शन बना सकते हैं:
+javascript
+/**
+ * Diamond Exchange Style Multi-Bet Cashout Calculator
+ * @param {number} profitIfTeamAWins - यूजर की सभी पुरानी बेट्स के बाद Team A के जीतने पर कुल P&L
+ * @param {number} profitIfTeamBWins - यूजर की सभी पुरानी बेट्स के बाद Team B के जीतने पर कुल P&L
+ * @param {number} liveBackOdds - Team A का वर्तमान Live Back रेट
+ * @param {number} liveLayOdds - Team A का वर्तमान Live Lay रेट
+ * @param {number} minBetLimit - आपकी साइट की न्यूनतम बेट लिमिट (उदा. 100)
+ */
+function calculateDiamondCashout(profitIfTeamAWins, profitIfTeamBWins, liveBackOdds, liveLayOdds, minBetLimit = 100) {
+  const diff = profitIfTeamAWins - profitIfTeamBWins;
+
+  // अगर दोनों तरफ बुक पहले से बराबर है, तो कैशआउट की जरूरत नहीं
+  if (Math.abs(diff) < 1) {
+    return { available: false, reason: "Book is already balanced" };
+  }
+
+  let action = "";
+  let hedgeStake = 0;
+  let oddsUsed = 0;
+  let finalEqualProfitLoss = 0;
+
+  if (diff > 0) {
+    // Team A पर ज्यादा प्रॉफिट है -> Team A को LAY करेंगे
+    if (!liveLayOdds || liveLayOdds <= 1) return { available: false, reason: "No Lay odds" };
+    action = "LAY_TEAM_A";
+    oddsUsed = liveLayOdds;
+    hedgeStake = diff / liveLayOdds;
+    finalEqualProfitLoss = profitIfTeamAWins - (hedgeStake * (liveLayOdds - 1));
+  } else {
+    // Team B पर ज्यादा प्रॉफिट है -> Team A को BACK करेंगे
+    if (!liveBackOdds || liveBackOdds <= 1) return { available: false, reason: "No Back odds" };
+    action = "BACK_TEAM_A";
+    oddsUsed = liveBackOdds;
+    hedgeStake = Math.abs(diff) / liveBackOdds;
+    finalEqualProfitLoss = profitIfTeamAWins + (hedgeStake * (liveBackOdds - 1));
+  }
+
+  // न्यूनतम बेट लिमिट चेक (Diamond Exchange Rule)
+  if (hedgeStake < minBetLimit) {
+    return { available: false, reason: `Hedge stake (${hedgeStake.toFixed(2)}) is below minimum limit` };
+  }
+
+  return {
+    available: true,
+    action: action, // सर्वर इस साइड पर ऑटो-बेट लगाएगा
+    odds: oddsUsed,
+    stake: Number(hedgeStake.toFixed(2)),
+    cashoutValue: Number(finalEqualProfitLoss.toFixed(2)) // यूजर को स्क्रीन पर दिखने वाली रकम
+  };
+}
+Use code with caution.
+अपनी वेबसाइट के बैकएंड को पूरा करने के लिए, बताएं कि आप आगे क्या जोड़ना चाहते हैं:
+• Exposure / Liability Calculation (जब यूजर Back या Lay करे तो उसके वॉलेट से कितना बैलेंस लॉक होगा, उसका कोड)?
+• Three-Way Market (जैसे Football या Draw वाले Test Match) में 3 टीमों का कैशआउट निकालने का फॉर्मूला?
+मैं आपको उसका सटीक लॉजिक और कोड लिखकर दे सकता हूँ।
+Try without personalization
+
+Three-Way Market (जैसे Football या Draw वाले Test Match) में 3 टीमों का कैशआउट निकालने का फॉर्मूला? iska bato
+
+Three-Way Market (जैसे Football 1X2 या Test Match जिसमें Team A, Team B और Draw तीन विकल्प होते हैं) में कैशआउट निकालने के लिए सिस्टम को तीनों संभावित नतीजों (3 Outcomes) के प्रॉफिट/लॉस को एक बराबर करना पड़ता है।
+2-टीम वाले मैच में केवल एक ही विरोधी बेट (Hedge Bet) लगती है, लेकिन 3-Way मार्केट में एक साथ दो या तीनों विकल्पों पर Back/Lay एडजस्ट करना पड़ता है ताकि तीनों में से कोई भी नतीजा आए, यूजर को एक समान (Equal) रकम मिले।
+
+1. Three-Way Cashout का गणित (Mathematical Formula)
+
+मान लीजिए यूजर की पुरानी बेट्स के बाद तीनों नतीजों पर उसका वर्तमान कुल प्रॉफिट/लॉस (Net Book) इस प्रकार है:
+• P₁: अगर Team A जीती तो कुल P&L
+• P₂: अगर Team B जीती तो कुल P&L
+• \(P_{D}\): अगर मैच Draw (X) हुआ तो कुल P&L
+अब सिस्टम यह देखता है कि तीनों में से सबसे कम प्रॉफिट (या सबसे ज्यादा नुकसान) किस विकल्प पर है। मान लें कि सबसे कम वैल्यू \(P_{\min }\) है (उदाहरण के लिए, \(P_{D}\) सबसे कम है)।
+
+चरण 1: बाकी दोनों विकल्पों का अंतर (Difference) निकालें
+
+जिन दो विकल्पों पर ज्यादा प्रॉफिट है (यहाँ Team A और Team B), उनका \(P_{\min }\) से अंतर निकालें:
+• \(\text{Diff}_1 = P_1 - P_{\min}\)
+• \(\text{Diff}_2 = P_2 - P_{\min}\)
+
+चरण 2: दोनों पर 'Lay' (खाना) बेट लगाएं
+
+अब सिस्टम लाइव मार्केट के Lay Odds (L₁ और L₂) का उपयोग करके दोनों पर नई बेट (Stake) लगाता है:
+• Team A पर Lay Stake (S₁):
+\(S_{1}=\frac{\text{Diff}_{1}}{L_{1}}\)
+• Team B पर Lay Stake (S₂):
+\(S_{2}=\frac{\text{Diff}_{2}}{L_{2}}\)
+
+चरण 3: यूजर को मिलने वाला शुद्ध कैशआउट (Final Cashout Value)
+
+दोनों Lay बेट लगने के बाद तीनों नतीजों पर यूजर की फाइनल रकम एक बराबर हो जाएगी:
+\(\text{Cashout\ Value}=P_{\min }+S_{1}+S_{2}\)
+(नोट: यदि किसी विकल्प पर लाइव Lay Odds उपलब्ध नहीं हैं या बहुत ज्यादा हैं, तो एक्सचेंज सभी तीनों विकल्पों पर Back Odds के माध्यम से भी इसे कैलकुलेट करता है।)
+
+2. एक आसान उदाहरण से समझें
+
+मान लीजिए एक फुटबॉल मैच में यूजर की वर्तमान बुक यह है:
+• Team A जीते (P₁): +₹1,000
+• Team B जीते (P₂): +₹400
+• Draw हो (\(P_{D}\)): -₹200 (यह सबसे कम है, यानी \(P_{\min} = -200\))
+लाइव मार्केट में भाव चल रहे हैं:
+• Team A का Lay Odds (L₁) = 2.00
+• Team B का Lay Odds (L₂) = 3.00
+सिस्टम की गणना:
+1. अंतर (Diff):
+	• Diff₁ = 1000 - (-200) = ₹1,200
+	• Diff₂ = 400 - (-200) = ₹600
+2. Lay Stakes:
+	• Team A पर Lay (S₁) = \(\frac{1200}{2.00} = \mathbf{₹600}\)
+	• Team B पर Lay (S₂) = \(\frac{600}{3.00} = \mathbf{₹200}\)
+3. फाइनल कैशआउट वैल्यू:
+	• \(\text{Cashout Value} = -200 + 600 + 200 = \mathbf{+₹600}\)
+नतीजा: अब मैच में Team A जीते, Team B जीते या Draw हो—यूजर को हर हाल में +₹600 का पक्का मुनाफा होगा।
+
+3. वेबसाइट के लिए Backend कोड (JavaScript)
+
+आप इस फंक्शन को अपने बैकएंड में डालकर 3-Way मार्केट (Football / Test Cricket) का कैशआउट चला सकते हैं:
+javascript
+/**
+ * 3-Way Market Cashout Calculator (Team A, Team B, Draw)
+ * @param {Array} outcomes - [{ id: 'TEAM_A', currentPL: 1000, liveLayOdds: 2.0 }, ...]
+ * @param {number} minBetLimit - साइट की न्यूनतम बेट लिमिट (जैसे 100)
+ */
+function calculateThreeWayCashout(outcomes, minBetLimit = 100) {
+  // 1. सबसे कम P&L (P_min) वाला विकल्प ढूंढें
+  const minPL = Math.min(...outcomes.map(o => o.currentPL));
+  
+  let totalHedgeStakes = 0;
+  let requiredBets = [];
+
+  for (let item of outcomes) {
+    const diff = item.currentPL - minPL;
+
+    // जिस विकल्प पर पहले से सबसे कम P&L है, उस पर कोई नई बेट नहीं लगेगी
+    if (diff <= 0.5) continue; 
+
+    // अगर लाइव Lay भाव उपलब्ध नहीं है तो कैशआउट संभव नहीं
+    if (!item.liveLayOdds || item.liveLayOdds <= 1) {
+      return { available: false, reason: `Missing Lay odds for ${item.id}` };
+    }
+
+    const layStake = diff / item.liveLayOdds;
+
+    // न्यूनतम बेट लिमिट चेक (Diamond Exchange Rule)
+    if (layStake < minBetLimit) {
+      return { 
+        available: false, 
+        reason: `Hedge stake (${layStake.toFixed(2)}) for ${item.id} is below min limit` 
+      };
+    }
+
+    totalHedgeStakes += layStake;
+    requiredBets.push({
+      selectionId: item.id,
+      type: 'LAY',
+      odds: item.liveLayOdds,
+      stake: Number(layStake.toFixed(2))
+    });
+  }
+
+  // अगर कोई हेज बेट नहीं बन रही (मतलब तीनों पहले से बराबर हैं)
+  if (requiredBets.length === 0) {
+    return { available: false, reason: "Book is already balanced across all 3 outcomes" };
+  }
+
+  const finalCashoutValue = minPL + totalHedgeStakes;
+
+  return {
+    available: true,
+    cashoutValue: Number(finalCashoutValue.toFixed(2)), // स्क्रीन पर दिखने वाली रकम
+    betsToPlace: requiredBets // सर्वर इन सभी बेट्स को एक साथ (Atomic Transaction में) लगाएगा
+  };
+}
+Use code with caution.
+
+डेवलपर के लिए एक जरूरी टिप (Atomic Transaction)
+
+3-Way कैशआउट में सर्वर को एक साथ दो अलग-अलग बेट्स लगानी होती हैं। इसलिए अपने डेटाबेस में Database Transaction (ACID) का उपयोग करें—यदि पहली बेट लग जाए और दूसरी बेट मार्केट सस्पेंड होने के कारण फेल हो जाए, तो पहली बेट को तुरंत Rollback (रद्द) कर दें, वरना यूजर का हिसाब बिगड़ जाएगा।
+अब जब आपके पास 2-Way और 3-Way दोनों कैशआउट के फॉर्मूले हैं, तो क्या आप आगे जानना चाहेंगे:
+Exposure और Wallet Balance लॉक करने का सही फॉर्मूला (ताकि यूजर के पास पर्याप्त बैलेंस न होने पर Lay बेट न लगे)?Database Transaction (Rollback) का कोड ताकि दो बेट्स में से एक फेल होने पर सिस्टम सुरक्षित रहे?
+Try without personalization
+
+Exposure / Liability Calculation (जब यूजर Back या Lay करे तो उसके वॉलेट से कितना बैलेंस लॉक होगा, उसका कोड)?
+
+बेटिंग एक्सचेंज में यूजर के वॉलेट से हर नई बेट के लिए अलग-अलग पैसे नहीं कटते, बल्कि पूरी मार्केट के सबसे बड़े संभावित नुकसान (Maximum Potential Loss) के बराबर ही बैलेंस 'Exposure' (Liability) के रूप में लॉक होता है।
+Diamond Exchange जैसे प्लेटफॉर्म पर इसे Net Market Exposure कहते हैं। इसका फायदा यह है कि अगर यूजर ने पहले एक टीम पर दांव लगाया है और बाद में दूसरी टीम पर दांव लगाकर अपना नुकसान कम (Hedge) करता है, तो उसका लॉक हुआ बैलेंस (Exposure) कम हो जाता है और बाकी पैसे वॉलेट में वापस अनलॉक (Release) हो जाते हैं।
+
+1. सिंगल बेट पर Liability (Exposure) का गणित
+
+• Back (लगाना) करने पर: यूजर का अधिकतम नुकसान केवल उसकी लगाई गई रकम (Stake) ही हो सकती है।
+\(\text{Back\ Liability}=\text{Stake}\)
+• Lay (खाना) करने पर: यूजर का नुकसान भाव (Odds) के हिसाब से तय होता है।
+\(\text{Lay\ Liability}=\text{Stake}\times (\text{Odds}-1)\)
+(उदाहरण: अगर यूजर 1.50 के भाव पर ₹1,000 Lay करता है, तो उसके वॉलेट से \(1000 \times (1.50 - 1) = \mathbf{₹500}\) लॉक होंगे।)
+
+2. पूरी मार्केट (Multi-Bet) का Net Exposure कैसे निकलता है?
+
+जब यूजर एक ही मैच में कई बार Back और Lay करता है, तो सिस्टम यह देखता है कि मैच के सभी संभावित नतीजों (Team A जीते, Team B जीते, या Draw हो) में से सबसे बुरा नतीजा (Worst-Case Loss) क्या हो सकता है:
+1. सिस्टम उस मार्केट की सभी पुरानी बेट्स + नई आने वाली बेट को मिलाकर हर टीम के जीतने पर यूजर का Profit/Loss (Book) निकालता है।
+2. मान लीजिए तीनों नतीजों पर यूजर की बुक यह बनती है:
+	• Team A जीते: +₹1,200
+	• Team B जीते: -₹400
+	• Draw हो: -₹750
+3. यहाँ सबसे बड़ा संभावित नुकसान (सबसे निगेटिव नंबर) -₹750 है। इसलिए यूजर के वॉलेट से कुल ₹750 Exposure लॉक होगा।
+4. अगर सभी नतीजों में यूजर फायदे (Profit) में है (जैसे Team A पर +₹500 और Team B पर +₹300), तो उसका अधिकतम नुकसान शून्य है—यानी Exposure = ₹0 होगा और उसका पूरा वॉलेट बैलेंस फ्री हो जाएगा।
+
+3. वेबसाइट के लिए Backend कोड (JavaScript / Node.js)
+
+आप इस फंक्शन का उपयोग करके हर नई बेट लगने से पहले चेक कर सकते हैं कि यूजर के वॉलेट में पर्याप्त बैलेंस है या नहीं, और नया Exposure कितना अपडेट करना है:
+javascript
+/**
+ * मार्केट की सभी बेट्स (पुरानी + नई बेट) के आधार पर कुल Market Exposure निकालें
+ * @param {Array} selections - मार्केट के सभी विकल्प (जैसे ['TEAM_A', 'TEAM_B', 'DRAW'])
+ * @param {Array} allBets - इस मार्केट में यूजर की सभी matched बेट्स + नई आने वाली बेट
+ * उदाहरण: [{ selectionId: 'TEAM_A', type: 'BACK', odds: 2.0, stake: 1000 }, ...]
+ */
+function calculateMarketExposure(selections, allBets) {
+  // हर विकल्प के जीतने पर शुरुआती P&L को 0 मानें
+  let outcomePL = {};
+  selections.forEach(id => {
+    outcomePL[id] = 0;
+  });
+
+  // हर बेट का असर सभी नतीजों पर जोड़ें
+  for (let bet of allBets) {
+    const { selectionId, type, odds, stake } = bet;
+
+    selections.forEach(currentOutcome => {
+      if (type === 'BACK') {
+        if (currentOutcome === selectionId) {
+          // अगर वही टीम जीती जिस पर Back किया है -> मुनाफा
+          outcomePL[currentOutcome] += stake * (odds - 1);
+        } else {
+          // अगर कोई दूसरी टीम जीती -> Stake का नुकसान
+          outcomePL[currentOutcome] -= stake;
+        }
+      } 
+      else if (type === 'LAY') {
+        if (currentOutcome === selectionId) {
+          // अगर वही टीम जीत गई जिसे Lay (खाया) था -> Liability का नुकसान
+          outcomePL[currentOutcome] -= stake * (odds - 1);
+        } else {
+          // अगर कोई दूसरी टीम जीती -> Lay Stake का मुनाफा
+          outcomePL[currentOutcome] += stake;
+        }
+      }
+    });
+  }
+
+  // सभी नतीजों में सबसे कम (सबसे निगेटिव) वैल्यू ढूंढें
+  const worstCasePL = Math.min(...Object.values(outcomePL));
+
+  // अगर सबसे खराब स्थिति में भी नुकसान (Negative) है, तो वही Exposure है; वरना 0
+  const requiredExposure = worstCasePL < 0 ? Math.abs(worstCasePL) : 0;
+
+  return {
+    book: outcomePL, // स्क्रीन पर हर टीम के नीचे दिखने वाला लाल/हरा P&L
+    marketExposure: Number(requiredExposure.toFixed(2)) // वॉलेट में लॉक होने वाली रकम
+  };
+}
+
+/**
+ * नई बेट लगाने से पहले वॉलेट बैलेंस चेक करने का फंक्शन
+ */
+function validateWalletForNewBet(userTotalBalance, totalExposureOtherMarkets, oldMarketExposure, newMarketExposure) {
+  // यूजर का कुल नया Exposure
+  const updatedTotalExposure = totalExposureOtherMarkets + newMarketExposure;
+  
+  // उपलब्ध बैलेंस (Available to Bet) = कुल बैलेंस - कुल Exposure
+  const availableBalance = userTotalBalance - updatedTotalExposure;
+
+  if (availableBalance < 0) {
+    return {
+      allowed: false,
+      reason: "Insufficient wallet balance for this liability",
+      shortfall: Math.abs(availableBalance).toFixed(2)
+    };
+  }
+
+  return {
+    allowed: true,
+    updatedTotalExposure: Number(updatedTotalExposure.toFixed(2)),
+    remainingAvailableBalance: Number(availableBalance.toFixed(2))
+  };
+}
+Use code with caution.
+
+अपने डेटाबेस के लिए 3 जरूरी नियम
+
+1. दो अलग बैलेंस कॉलम रखें: यूजर टेबल में हमेशा total_balance (असली जमा राशि) और total_exposure (कुल लॉक राशि) अलग-अलग रखें। यूजर को स्क्रीन पर खेलने के लिए Available Balance = total_balance - total_exposure दिखाएं।
+2. Unmatched Bets का नियम: अगर यूजर ने कोई ऐसी बेट लगाई है जो अभी मैच (Match) नहीं हुई है (Open Order), तो उसका अधिकतम नुकसान भी Exposure में जोड़कर लॉक रखें, ताकि यूजर एक ही बैलेंस से 10 फर्जी ऑर्डर न लगा दे।
+3. Fancy / Session मार्केट का अलग हिसाब: Fancy मार्केट में रन के हिसाब से अलग-अलग सेशन (जैसे 6 Over Runs, 10 Over Runs) होते हैं, इसलिए प्रत्येक Fancy मार्केट का Exposure अलग-अलग निकालकर कुल Exposure में जोड़ा जाता है।
+अपने एक्सचेंज के वॉलेट और बेटिंग इंजन को सुरक्षित करने के लिए, आप आगे क्या समझना चाहेंगे?
+Database Transaction (ACID & Row Locking) का कोड (ताकि एक साथ दो बेट या कैशआउट होने पर बैलेंस माइनस में न जाए)?Match Settlement (मैच खत्म होने पर पैनल और कमीशन काटकर वॉलेट अपडेट करने) का लॉजिक?
+AI responses may include mistakes. For financial advice, consult a professional. Learn more
+Try without personalization
+
+Database Transaction (ACID & Row Locking) का कोड (ताकि एक साथ दो बेट या कैशआउट होने पर बैलेंस माइनस में न जाए)?
+
+बेटिंग एक्सचेंज में 'Race Condition' (एक ही मिलीसेकंड में दो रिक्वेस्ट भेजकर बैलेंस माइनस में ले जाना या डबल कैशआउट करना) रोकने के लिए डेटाबेस में ACID Transaction के साथ Pessimistic Row Locking (FOR UPDATE) का उपयोग किया जाता है।
+जब एक रिक्वेस्ट यूजर के वॉलेट को लॉक कर देती है, तो दूसरी रिक्वेस्ट को तब तक इंतजार करना पड़ता है जब तक पहली बेट या कैशआउट पूरा (Commit) या रद्द (Rollback) न हो जाए।
+
+1. यह लॉकिंग कैसे काम करती है? (Architecture Flow)
+
+1. Transaction शुरू करें (BEGIN): डेटाबेस को बताएं कि आगे के सभी स्टेप्स एक ही पैकेज का हिस्सा हैं।
+2. यूजर की Row लॉक करें (SELECT ... FOR UPDATE): जैसे ही सिस्टम यूजर का बैलेंस पढ़ता है, वह उस यूजर की डेटाबेस Row पर ताला (Lock) लगा देता है। अगर यूजर ने एक साथ 5 बार 'Place Bet' या 'Cashout' दबाया है, तो बाकी 4 रिक्वेस्ट कतार (Queue) में रुक जाएंगी।
+3. बैलेंस और एक्सपोजर की जांच करें: लॉक लगने के बाद ताजा (Fresh) total_balance और total_exposure चेक करें।
+4. बेट इंसर्ट करें और एक्सपोजर अपडेट करें: नई बेट सेव करें और नया एक्सपोजर अपडेट करें।
+5. Commit या Rollback: अगर सब कुछ सही है तो COMMIT करें (ताला खुल जाएगा)। अगर बीच में मार्केट सस्पेंड हो गया या कोई एरर आया, तो ROLLBACK करें—इससे आधा-अधूरा डेटा अपने आप मिट जाएगा।
+
+2. PostgreSQL / MySQL + Node.js के लिए Production कोड
+
+नीचे दिया गया कोड PostgreSQL (pg लाइब्रेरी) या MySQL (InnoDB इंजन) के लिए सबसे सुरक्षित पैटर्न है, जो मल्टी-बेट कैशआउट और सिंगल बेट दोनों को हैंडल करता है:
+javascript
+/**
+ * सुरक्षित बेट प्लेसमेंट और मल्टी-बेट कैशआउट के लिए ACID Transaction + Row Locking
+ * @param {Object} dbPool - PostgreSQL/MySQL कनेक्शन पूल
+ * @param {number} userId - यूजर की ID
+ * @param {string} marketId - मार्केट की ID
+ * @param {Array} newBetsList - लगाने के लिए नई बेट्स (सिंगल बेट या 3-Way कैशआउट की 2 बेट्स)
+ * @param {Array} marketSelections - मार्केट के सभी विकल्प (जैसे ['TEAM_A', 'TEAM_B', 'DRAW'])
+ */
+async function executeAtomicBetTransaction(dbPool, userId, marketId, newBetsList, marketSelections) {
+  const client = await dbPool.connect();
+
+  try {
+    // 1. ACID ट्रांजैक्शन शुरू करें
+    await client.query('BEGIN');
+
+    // 2. PESSIMISTIC ROW LOCK: यूजर के वॉलेट को लॉक करें (FOR UPDATE)
+    // जब तक यह ट्रांजैक्शन खत्म नहीं होता, इस यूजर की कोई दूसरी रिक्वेस्ट आगे नहीं बढ़ पाएगी
+    const userRes = await client.query(
+      'SELECT total_balance, total_exposure FROM users WHERE id = $1 FOR UPDATE',
+      [userId]
+    );
+
+    if (userRes.rows.length === 0) {
+      throw new Error('User not found');
+    }
+
+    const userBalance = Number(userRes.rows[0].total_balance);
+    const currentTotalExposure = Number(userRes.rows[0].total_exposure);
+
+    // 3. इसी मार्केट में यूजर की सभी पुरानी Matched/Open बेट्स निकालें
+    const existingBetsRes = await client.query(
+      `SELECT selection_id AS "selectionId", bet_type AS "type", odds, stake 
+       FROM bets 
+       WHERE user_id = $1 AND market_id = $2 AND status IN ('MATCHED', 'OPEN')`,
+      [userId, marketId]
+    );
+    const existingBets = existingBetsRes.rows.map(b => ({
+      ...b,
+      odds: Number(b.odds),
+      stake: Number(b.stake)
+    }));
+
+    // 4. पुराना Market Exposure और नया Market Exposure निकालें (पिछले कोड वाले फंक्शन से)
+    const oldMarketData = calculateMarketExposure(marketSelections, existingBets);
+    const combinedBets = [...existingBets, ...newBetsList];
+    const newMarketData = calculateMarketExposure(marketSelections, combinedBets);
+
+    // अन्य मार्केट्स का एक्सपोजर + इस मार्केट का नया एक्सपोजर
+    const otherMarketsExposure = currentTotalExposure - oldMarketData.marketExposure;
+    const updatedTotalExposure = otherMarketsExposure + newMarketData.marketExposure;
+
+    // 5. बैलेंस वैलिडेशन (कहीं बैलेंस माइनस में तो नहीं जा रहा?)
+    if (userBalance - updatedTotalExposure < 0) {
+      throw new Error('INSUFFICIENT_BALANCE');
+    }
+
+    // 6. सभी नई बेट्स डेटाबेस में डालें (3-Way कैशआउट में एक से ज्यादा बेट्स हो सकती हैं)
+    for (let bet of newBetsList) {
+      await client.query(
+        `INSERT INTO bets (user_id, market_id, selection_id, bet_type, odds, stake, status, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, 'MATCHED', NOW())`,
+        [userId, marketId, bet.selectionId, bet.type, bet.odds, bet.stake]
+      );
+    }
+
+    // 7. यूजर का नया Total Exposure अपडेट करें
+    await client.query(
+      'UPDATE users SET total_exposure = $1, updated_at = NOW() WHERE id = $2',
+      [updatedTotalExposure, userId]
+    );
+
+    // 8. सब कुछ सफल रहा: ट्रांजैक्शन को स्थायी रूप से सेव करें और लॉक खोलें
+    await client.query('COMMIT');
+
+    return {
+      success: true,
+      updatedExposure: updatedTotalExposure,
+      availableBalance: userBalance - updatedTotalExposure,
+      marketBook: newMarketData.book
+    };
+
+  } catch (error) {
+    // 9. ROLLBACK: अगर कोई भी स्टेप फेल हुआ (जैसे 3-Way कैशआउट की दूसरी बेट फेल हुई),
+    // तो पहली बेट और एक्सपोजर बदलाव अपने आप रद्द हो जाएंगे
+    await client.query('ROLLBACK');
+    return {
+      success: false,
+      error: error.message
+    };
+  } finally {
+    // डेटाबेस कनेक्शन वापस पूल में छोड़ें
+    client.release();
+  }
+}
+Use code with caution.
+
+3. डेटाबेस को 100% क्रैश-प्रूफ बनाने के 3 अतिरिक्त सुरक्षा नियम
+
+• Database Level Check Constraint: अपने डेटाबेस टेबल में सीधे नियम (Constraint) लगा दें ताकि कोड में किसी बग के बावजूद बैलेंस कभी निगेटिव न हो सके:sql
+ALTER TABLE users 
+ADD CONSTRAINT check_positive_balance 
+CHECK (total_balance >= 0 AND total_exposure >= 0 AND total_balance >= total_exposure);
+Use code with caution.
+• Idempotency Key (डबल-क्लिक सुरक्षा): फ्रंटएंड से हर बेट या कैशआउट रिक्वेस्ट के साथ एक यूनिक request_id (UUID) भेजें। डेटाबेस में request_id पर UNIQUE इंडेक्स लगाएं—अगर नेटवर्क धीमा होने पर यूजर दो बार बटन दबाएगा, तो डेटाबेस दूसरी रिक्वेस्ट को तुरंत रिजेक्ट कर देगा।
+• Deadlock से बचाव: हमेशा पहले users टेबल की Row को लॉक करें (FOR UPDATE) और उसके बाद ही bets टेबल में लिखें। सभी फंक्शन्स में लॉक करने का क्रम (Order) एक जैसा रखने से डेटाबेस कभी हैंग (Deadlock) नहीं होता।
+Quick questions if you have time:
+• क्या यह कोड आपके डेटाबेस सेटअप के अनुकूल है?मुझे MongoDB (NoSQL) का कोड चाहिए
+मुझे PHP/Laravel में कोड चाहिए
+मुझे Match Settlement का लॉजिक चाहिए
+यह जानकारी बिल्कुल सही है
+• कोड की गहराई और स्पष्टता कैसी रही?लॉकिंग का तरीका और सरल समझाएं
+Unmatched बेट्स का हैंडलिंग भी जोड़ें
+सब कुछ स्पष्ट और उपयोगी है
+Try without personalization
+
+Database Transaction (Rollback) का कोड ताकि दो बेट्स में से एक फेल होने पर सिस्टम सुरक्षित रहे?
+
+3-Way कैशआउट या मल्टी-बेट सिस्टम में जब एक साथ दो बेट्स लगानी होती हैं, तो All-or-Nothing (या तो दोनों बेट्स लगें, या एक भी न लगे) का नियम लागू करने के लिए डेटाबेस में BEGIN, COMMIT, और ROLLBACK के साथ लाइव मार्केट वैलिडेशन जोड़ा जाता है।
+अगर पहली बेट डेटाबेस में इंसर्ट हो गई, लेकिन दूसरी बेट लगाते समय लाइव मार्केट में भाव बदल गया (Odds Drift) या मार्केट SUSPENDED हो गया, तो catch ब्लॉक तुरंत ROLLBACK चलाकर पहली बेट को डेटाबेस से पूरी तरह मिटा देगा।
+
+1. Rollback कैसे काम करता है? (Step-by-Step Flow)
+
+1. BEGIN (ट्रांजैक्शन स्टार्ट): डेटाबेस को एक अस्थायी (Temporary) मेमोरी में ले जाता है। यहाँ किए गए बदलाव असली टेबल में तब तक नहीं दिखते जब तक COMMIT न हो।
+2. लूप में प्रत्येक बेट की लाइव जांच:
+	• बेट 1 (Team A पर Lay): सर्वर लाइव मार्केट API से ताजा भाव और मार्केट स्टेटस (OPEN) चेक करता है → सही होने पर बेट 1 इंसर्ट करता है।
+	• बेट 2 (Team B पर Lay): सर्वर दूसरी बेट के लिए ताजा भाव चेक करता है → मान लीजिए इस 1 मिलीसेकंड में भाव बदल गया या मार्केट सस्पेंड हो गया → कोड तुरंत throw new Error() करता है।
+3. ROLLBACK (ऑटोमैटिक अनडू): एरर आते ही डेटाबेस अस्थायी मेमोरी को नष्ट कर देता है—यानी बेट 1 भी अपने आप कैंसिल हो जाती है और यूजर का वॉलेट वैसा का वैसा सुरक्षित रहता है।
+
+2. मल्टी-बेट कैशआउट Rollback के लिए पूरा Backend कोड (Node.js + SQL)
+
+नीचे दिया गया कोड खास तौर पर 3-Way Cashout (जहाँ एक साथ 2 बेट्स लगती हैं) के लिए है, जिसमें हर बेट से पहले लाइव भाव और लिक्विडिटी चेक होती है:
+javascript
+/**
+ * 3-Way Cashout या Multi-Bet के लिए Rollback सुरक्षा के साथ ट्रांजैक्शन
+ * @param {Object} dbPool - PostgreSQL / MySQL कनेक्शन पूल
+ * @param {number} userId - यूजर ID
+ * @param {string} marketId - मार्केट ID
+ * @param {Array} hedgeBets - कैशआउट के लिए लगने वाली 2 बेट्स (उदा. Team A Lay और Team B Lay)
+ * @param {Function} getLiveMarketData - लाइव ऑड्स और स्टेटस लाने वाला आपका API फंक्शन
+ */
+async function executeMultiBetCashoutWithRollback(dbPool, userId, marketId, hedgeBets, getLiveMarketData) {
+  const client = await dbPool.connect();
+
+  try {
+    // 1. ट्रांजैक्शन शुरू करें (अब से हर बदलाव अस्थायी होगा)
+    await client.query('BEGIN');
+
+    // 2. यूजर की Row लॉक करें ताकि कैशआउट के बीच कोई और बेट न लगे
+    const userRes = await client.query(
+      'SELECT total_balance, total_exposure FROM users WHERE id = $1 FOR UPDATE',
+      [userId]
+    );
+    if (userRes.rows.length === 0) throw new Error('USER_NOT_FOUND');
+
+    // 3. सभी बेट्स (जैसे 3-Way कैशआउट की दोनों बेट्स) को एक-एक करके प्रोसेस करें
+    for (let i = 0; i < hedgeBets.length; i++) {
+      const bet = hedgeBets[i];
+
+      // लाइव मार्केट से ठीक इसी पल का स्टेटस और रेट चेक करें
+      const liveMarket = await getLiveMarketData(marketId, bet.selectionId);
+
+      // नियम A: अगर मार्केट सस्पेंड हो गया है, तो तुरंत रोकें (Rollback होगा)
+      if (!liveMarket || liveMarket.status !== 'OPEN') {
+        throw new Error(`MARKET_SUSPENDED_AT_BET_${i + 1}`);
+      }
+
+      // नियम B: अगर लाइव भाव (Odds) यूजर के रेट से खराब हो गया है, तो रोकें
+      const currentMarketOdds = bet.type === 'LAY' ? liveMarket.layOdds : liveMarket.backOdds;
+      if (bet.type === 'LAY' && currentMarketOdds > bet.odds) {
+        throw new Error(`ODDS_CHANGED_FOR_${bet.selectionId}`);
+      }
+      if (bet.type === 'BACK' && currentMarketOdds < bet.odds) {
+        throw new Error(`ODDS_CHANGED_FOR_${bet.selectionId}`);
+      }
+
+      // नियम C: क्या मार्केट में उतनी रकम (Liquidity) उपलब्ध है?
+      if (liveMarket.availableLiquidity < bet.stake) {
+        throw new Error(`INSUFFICIENT_LIQUIDITY_FOR_${bet.selectionId}`);
+      }
+
+      // अगर सब सही है, तो इस बेट को अस्थायी रूप से डेटाबेस में डालें
+      await client.query(
+        `INSERT INTO bets (user_id, market_id, selection_id, bet_type, odds, stake, status, is_cashout)
+         VALUES ($1, $2, $3, $4, $5, $6, 'MATCHED', true)`,
+        [userId, marketId, bet.selectionId, bet.type, bet.odds, bet.stake]
+      );
+    }
+
+    // 4. दोनों बेट्स सफलतापूर्वक इंसर्ट होने के बाद नया Exposure अपडेट करें
+    // (यहाँ आपका calculateMarketExposure फंक्शन नया Exposure 0 या बराबर कर देगा)
+    const updatedExposure = await recalculateUserTotalExposure(client, userId);
+
+    await client.query(
+      'UPDATE users SET total_exposure = $1 WHERE id = $2',
+      [updatedExposure, userId]
+    );
+
+    // 5. COMMIT: दोनों बेट्स और नया एक्सपोजर एक साथ पक्का (Save) करें
+    await client.query('COMMIT');
+
+    return {
+      success: true,
+      message: 'Cashout completed successfully across all selections'
+    };
+
+  } catch (error) {
+    // 6. ROLLBACK: अगर पहली बेट लग गई थी और दूसरी में एरर आया,
+    // तो यह लाइन पहली बेट को भी पूरी तरह मिटा देगी
+    await client.query('ROLLBACK');
+
+    console.error('Transaction Rolled Back:', error.message);
+    return {
+      success: false,
+      reason: error.message,
+      message: 'Cashout failed due to market change. No bets were placed.'
+    };
+  } finally {
+    // कनेक्शन वापस पूल में छोड़ें
+    client.release();
+  }
+}
+Use code with caution.
+
+3. डेवलपर के लिए 3 महत्वपूर्ण सावधानियाँ (Best Practices)
+
+• MySQL इस्तेमाल कर रहे हैं तो इंजन चेक करें: अगर आप MySQL का उपयोग कर रहे हैं, तो सुनिश्चित करें कि आपकी users और bets टेबल्स InnoDB इंजन पर बनी हों (ENGINE=InnoDB)। पुराने MyISAM इंजन में ROLLBACK काम नहीं करता।
+• External API कॉल को छोटा रखें: ट्रांजैक्शन (BEGIN और COMMIT) के बीच केवल तेज और लोकल कैश (जैसे Redis) से ही लाइव ऑड्स चेक करें। अगर आप धीमी थर्ड-पार्टी API को ट्रांजैक्शन के अंदर कॉल करेंगे, तो डेटाबेस लॉक ज्यादा देर तक फंसा रहेगा और साइट धीमी हो जाएगी।
+• Savepoints का उपयोग (वैकल्पिक): यदि आप चाहते हैं कि 3 बेट्स में से 2 लग जाएं और केवल तीसरी रद्द हो, तो SQL में SAVEPOINT का उपयोग होता है—लेकिन बेटिंग कैशआउट में कभी भी आंशिक (Partial) बेट सेव न करें, हमेशा पूरा ROLLBACK ही करें ताकि यूजर की बुक एक तरफ न झुके।
+अपने एक्सचेंज के बैकएंड को पूरा करने के लिए, आप आगे किस हिस्से का कोड चाहते हैं?
+Redis Cache से लाइव ऑड्स पढ़ने का तरीका (ताकि ट्रांजैक्शन के अंदर डेटाबेस लॉक 10 मिलीसेकंड में खत्म हो जाए)?Match Settlement (मैच खत्म होने पर पैनल और कमीशन काटकर वॉलेट में जीत की रकम जोड़ने) का ACID Transaction कोड?
+Try without personalization
+
+Match Settlement (मैच खत्म होने पर पैनल और कमीशन काटकर वॉलेट में जीत की रकम जोड़ने) का ACID Transaction कोड?
+
+मैच सेटलमेंट (Match Settlement) में सबसे महत्वपूर्ण नियम यह है कि कमीशन प्रत्येक अलग बेट पर नहीं, बल्कि पूरी मार्केट में यूजर के 'शुद्ध मुनाफे' (Net Market Profit) पर कटता है—और साथ ही उस मार्केट का पुराना लॉक किया गया Exposure भी वॉलेट से मुक्त (Release) होता है।
+Diamond Exchange जैसे प्लेटफॉर्म पर यदि कोई यूजर एक मैच में ₹2,000 जीतता है और दूसरी बेट में ₹500 हारता है, तो उसका Net Profit ₹1,500 हुआ। कमीशन (जैसे 2%) केवल इस ₹1,500 पर कटेगा (₹30), और उसके total_balance में +₹1,470 जुड़ेंगे। अगर यूजर नेट नुकसान (Net Loss) में है, तो कोई कमीशन नहीं कटता और नुकसान की रकम उसके total_balance से घटा दी जाती है।
+
+1. Match Settlement के मुख्य चरण (Step-by-Step Logic)
+
+1. Idempotency (डबल सेटलमेंट से बचाव): सबसे पहले markets टेबल की Row को लॉक (FOR UPDATE) करें और जांचें कि कहीं यह मार्केट पहले से SETTLED तो नहीं हो चुका है।
+2. प्रत्येक यूजर का Net P&L निकालें: विजेता टीम (winnerSelectionId) के आधार पर यूजर की सभी MATCHED बेट्स का कुल जोड़ (Net Profit या Net Loss) निकालें।
+3. कमीशन की गणना (Commission Rule):
+	• यदि \text{Net P&L} > 0: \text{Commission} = \text{Net P&L} \times (\text{Commission Rate} / 100), और \text{Final P&L} = \text{Net P&L} - \text{Commission}।
+	• यदि \text{Net P&L} \le 0: Commission = 0, और \text{Final P&L} = \text{Net P&L} (यानी नुकसान की पूरी रकम)।
+4. वॉलेट और एक्सपोजर अपडेट:
+	• यूजर के total_balance में Final P&L जोड़ें (नुकसान होने पर यह अपने आप घट जाएगा)।
+	• उस मार्केट का पुराना लॉक किया गया marketExposure यूजर के total_exposure से घटा दें।
+5. Account Statement (लेजर एंट्री): ऑडिट और यूजर की पासबुक के लिए wallet_ledger टेबल में मुनाफा/नुकसान और कमीशन का रिकॉर्ड दर्ज करें।
+
+2. Match Settlement के लिए Production कोड (Node.js + SQL ACID Transaction)
+
+यह कोड पूरे मार्केट के सभी यूजर्स को एक सुरक्षित ट्रांजैक्शन में सेटल करता है—यदि किसी एक यूजर के अपडेट में भी कोई एरर आया, तो पूरा सेटलमेंट ROLLBACK हो जाएगा ताकि आधा-अधूरा पेआउट न हो:
+javascript
+/**
+ * Diamond Exchange Style Match Settlement (ACID Transaction + Row Locking)
+ * @param {Object} dbPool - PostgreSQL / MySQL कनेक्शन पूल
+ * @param {string} marketId - सेटल होने वाले मार्केट की ID
+ * @param {string} winnerSelectionId - जीतने वाली टीम की ID (उदा. 'TEAM_A')
+ * @param {Array} allMarketSelections - मार्केट के सभी विकल्प (उदा. ['TEAM_A', 'TEAM_B', 'DRAW'])
+ * @param {number} commissionPercent - एक्सचेंज कमीशन प्रतिशत (उदा. 2 के लिए 2%)
+ */
+async function settleMatchMarket(dbPool, marketId, winnerSelectionId, allMarketSelections, commissionPercent = 2) {
+  const client = await dbPool.connect();
+
+  try {
+    // 1. ACID ट्रांजैक्शन शुरू करें
+    await client.query('BEGIN');
+
+    // 2. मार्केट को लॉक करें और डबल-सेटलमेंट चेक करें
+    const marketRes = await client.query(
+      'SELECT status FROM markets WHERE id = $1 FOR UPDATE',
+      [marketId]
+    );
+
+    if (marketRes.rows.length === 0) throw new Error('MARKET_NOT_FOUND');
+    if (marketRes.rows[0].status === 'SETTLED') {
+      throw new Error('MARKET_ALREADY_SETTLED'); // दोबारा पैसा बंटने से रोकेगा
+    }
+
+    // 3. इस मार्केट की सभी अनसेटल (MATCHED) बेट्स लाएं
+    const betsRes = await client.query(
+      `SELECT id, user_id, selection_id AS "selectionId", bet_type AS "type", odds, stake 
+       FROM bets 
+       WHERE market_id = $1 AND status = 'MATCHED'`,
+      [marketId]
+    );
+
+    // बेट्स को user_id के हिसाब से ग्रुप करें
+    const userBetsMap = {};
+    for (let row of betsRes.rows) {
+      if (!userBetsMap[row.user_id]) userBetsMap[row.user_id] = [];
+      userBetsMap[row.user_id].push({
+        id: row.id,
+        selectionId: row.selectionId,
+        type: row.type,
+        odds: Number(row.odds),
+        stake: Number(row.stake)
+      });
+    }
+
+    // 4. प्रत्येक यूजर का हिसाब एक-एक करके लॉक करके अपडेट करें
+    const userIds = Object.keys(userBetsMap);
+
+    for (let userId of userIds) {
+      const userBets = userBetsMap[userId];
+
+      // यूजर की वॉलेट Row को लॉक करें (FOR UPDATE)
+      const userRes = await client.query(
+        'SELECT total_balance, total_exposure FROM users WHERE id = $1 FOR UPDATE',
+        [userId]
+      );
+      const currentBalance = Number(userRes.rows[0].total_balance);
+      const currentTotalExposure = Number(userRes.rows[0].total_exposure);
+
+      // इस मार्केट में यूजर का पुराना लॉक किया गया Exposure निकालें (ताकि उसे अनलॉक किया जा सके)
+      const oldMarketData = calculateMarketExposure(allMarketSelections, userBets);
+      const exposureToRelease = oldMarketData.marketExposure;
+
+      // विजेता टीम के आधार पर यूजर का Gross P&L निकालें
+      let grossPL = 0;
+      for (let bet of userBets) {
+        if (bet.type === 'BACK') {
+          if (bet.selectionId === winnerSelectionId) {
+            grossPL += bet.stake * (bet.odds - 1); // जीता
+          } else {
+            grossPL -= bet.stake; // हारा
+          }
+        } else if (bet.type === 'LAY') {
+          if (bet.selectionId === winnerSelectionId) {
+            grossPL -= bet.stake * (bet.odds - 1); // हारा (Liability कटी)
+          } else {
+            grossPL += bet.stake; // जीता (Lay Stake मिला)
+          }
+        }
+      }
+
+      // 5. Diamond Exchange कमीशन नियम: केवल Net Profit पर कमीशन काटें
+      let commissionAmount = 0;
+      if (grossPL > 0) {
+        commissionAmount = Number(((grossPL * commissionPercent) / 100).toFixed(2));
+      }
+
+      const netFinalPL = Number((grossPL - commissionAmount).toFixed(2));
+      const newBalance = Number((currentBalance + netFinalPL).toFixed(2));
+      const newExposure = Math.max(0, Number((currentTotalExposure - exposureToRelease).toFixed(2)));
+
+      // 6. यूजर का Balance और Exposure अपडेट करें
+      await client.query(
+        'UPDATE users SET total_balance = $1, total_exposure = $2, updated_at = NOW() WHERE id = $3',
+        [newBalance, newExposure, userId]
+      );
+
+      // 7. Account Statement (Ledger) में रिकॉर्ड डालें
+      await client.query(
+        `INSERT INTO wallet_ledger (user_id, market_id, gross_pl, commission, net_pl, closing_balance, description, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, NOW())`,
+        [
+          userId,
+          marketId,
+          grossPL.toFixed(2),
+          commissionAmount,
+          netFinalPL,
+          newBalance,
+          `Market Settlement (${winnerSelectionId})`
+        ]
+      );
+    }
+
+    // 8. सभी बेट्स और मार्केट का स्टेटस SETTLED मार्क करें
+    await client.query(
+      `UPDATE bets SET status = 'SETTLED', settled_at = NOW() WHERE market_id = $1 AND status = 'MATCHED'`,
+      [marketId]
+    );
+    await client.query(
+      `UPDATE markets SET status = 'SETTLED', winner_selection_id = $1, settled_at = NOW() WHERE id = $2`,
+      [winnerSelectionId, marketId]
+    );
+
+    // 9. COMMIT: पूरा सेटलमेंट पक्का करें
+    await client.query('COMMIT');
+
+    return {
+      success: true,
+      settledUsersCount: userIds.length,
+      message: 'Market settled successfully'
+    };
+
+  } catch (error) {
+    // 10. ROLLBACK: कोई भी गड़बड़ी होने पर पूरे मैच का सेटलमेंट वापस पहले जैसा कर दें
+    await client.query('ROLLBACK');
+    console.error('Settlement Failed & Rolled Back:', error.message);
+    return {
+      success: false,
+      error: error.message
+    };
+  } finally {
+    client.release();
+  }
+}
+Use code with caution.
+
+3. सेटलमेंट के लिए 3 महत्वपूर्ण एक्सचेंज नियम (Edge Cases)
+
+• Unmatched (Open) बेट्स को रद्द करना: मैच खत्म होने पर जो बेट्स किसी से मैच नहीं हुई थीं (status = 'OPEN'), उन्हें VOID / CANCELLED मार्क करें और उनका लॉक किया गया एक्सपोजर भी बिना किसी प्रॉफिट/लॉस के वापस रिलीज कर दें।
+• Match Abandoned / No Result (बारिश या मैच रद्द होना): यदि मैच रद्द हो जाता है, तो सभी बेट्स को VOID मार्क करें, सभी यूजर्स का grossPL = 0 रखें, कोई कमीशन न काटें, और केवल उनका लॉक किया गया Exposure अनलॉक कर दें।
+• बड़े ट्रैफिक के लिए बैच प्रोसेसिंग (Batching): यदि किसी एक मैच में 50,000 से ज्यादा यूजर्स ने बेट लगाई है, तो एक ही ट्रांजैक्शन में 50,000 यूजर्स को लॉक करने के बजाय 500-500 यूजर्स के छोटे बैच बनाकर सेटलमेंट चलाएं ताकि डेटाबेस पर लोड न पड़े।
+अपने एक्सचेंज के सेटलमेंट और एडमिन सिस्टम को पूरा करने के लिए, क्या आप आगे जानना चाहेंगे:
+Fancy / Session मार्केट का सेटलमेंट लॉजिक (जिसमें रन स्कोर के आधार पर Yes/No बेट्स सेटल होती हैं)?Result Rollback / Re-settle कोड (अगर अंपायर या फीड की गलती से गलत टीम विजेता घोषित हो जाए, तो सेटलमेंट को रिवर्स करके सही टीम को पैसे कैसे दें)?
+Try without personalization
+
+Fancy / Session मार्केट का सेटलमेंट लॉजिक (जिसमें रन स्कोर के आधार पर Yes/No बेट्स सेटल होती हैं)?
+
+Fancy / Session मार्केट (जैसे 6 Over Runs, 10 Over Runs, या Player Runs) का सेटलमेंट 'Match Odds' से बिल्कुल अलग होता है—इसमें कोई टीम नहीं जीतती, बल्कि मैच में बने 'वास्तविक स्कोर' (Actual Final Score) की तुलना यूजर की खरीदी गई 'लाइन/रन' (Line/Runs) और 'रेट' (Rate/Size) से की जाती है।
+Diamond Exchange जैसे प्लेटफॉर्म पर Fancy मार्केट में दो विकल्प होते हैं: NO (Lay / खाई) और YES (Back / लगाई)।
+
+1. Fancy / Session मार्केट का गणित (Yes / No Rules)
+
+मान लीजिए सेशन का नाम है "6 Over Runs" और स्क्रीन पर भाव दिख रहा है: NO: 45 (Rate: 100) और YES: 46 (Rate: 100)।
+
+नियम A: जब यूजर 'YES' (Back) करता है
+
+यूजर का मानना है कि रन उस नंबर के बराबर या उससे ज्यादा बनेंगे (Actual Score >= Bet Line)।
+• अगर यूजर जीता (Actual Score >= Bet Line):
+\(\text{Profit}=\text{Stake}\times \left(\frac{\text{Rate}}{100}\right)\)
+• अगर यूजर हारा (Actual Score < Bet Line):
+\(\text{Loss}=\text{Stake}\)
+(उदाहरण: यूजर ने 46 YES पर 100 के रेट से ₹1,000 लगाए। अगर 6 ओवर में 46 या 50 रन बने, तो यूजर को +₹1,000 का मुनाफा होगा। अगर 45 या कम रन बने, तो ₹1,000 का नुकसान होगा।)
+
+नियम B: जब यूजर 'NO' (Lay) करता है
+
+यूजर का मानना है कि रन उस नंबर से कम बनेंगे (Actual Score < Bet Line)।
+• अगर यूजर जीता (Actual Score < Bet Line):
+\(\text{Profit}=\text{Stake}\)
+• अगर यूजर हारा (Actual Score >= Bet Line):
+\(\text{Loss\ (Liability)}=\text{Stake}\times \left(\frac{\text{Rate}}{100}\right)\)
+(उदाहरण: यूजर ने 45 NO पर 110 के रेट से ₹1,000 खाए। अगर 6 ओवर में 44 या कम रन बने, तो यूजर को +₹1,000 का मुनाफा होगा। अगर 45 या उससे ज्यादा रन बने, तो यूजर को \(1000 \times (110/100) = \mathbf{₹1,100}\) का नुकसान होगा।)
+
+2. Fancy मार्केट का Exposure (Liability) कैसे निकलता है? (जरूरी नियम)
+
+Match Odds में केवल 2 या 3 नतीजे होते हैं, लेकिन Fancy सेशन में स्कोर 0 से लेकर 300 तक कुछ भी हो सकता है।
+• Fancy Exposure का नियम: यूजर ने एक ही सेशन में जितने अलग-अलग रन पर YES और NO किए हैं, सिस्टम 0 से लेकर अधिकतम संभावित रन (या यूजर की सबसे बड़ी बेट लाइन + 1) तक हर स्कोर पर P&L चेक करता है। जिस स्कोर पर यूजर को सबसे ज्यादा नुकसान (Worst-Case Loss) हो रहा होता है, वही उस Fancy मार्केट का Exposure बनता है।
+• कमीशन नियम: Diamond Exchange में अधिकतर Fancy / Session मार्केट्स पर कोई कमीशन नहीं कटता (Commission = 0%), हालाँकि एडमिन पैनल में इसे चालू या बंद करने का विकल्प रखा जाता है।
+
+3. Fancy Exposure और Settlement के लिए Backend कोड (Node.js + SQL)
+
+नीचे दिए गए दो फंक्शन आपको Fancy मार्केट का Exposure निकालने और फाइनल स्कोर आने पर ACID Transaction के साथ सेटलमेंट करने में मदद करेंगे:
+javascript
+/**
+ * 1. एक Fancy मार्केट में यूजर की सभी बेट्स का Exposure निकालने का फंक्शन
+ * @param {Array} fancyBets - [{ type: 'YES' | 'NO', line: 45, rate: 100, stake: 1000 }, ...]
+ */
+function calculateFancyExposure(fancyBets) {
+  if (!fancyBets || fancyBets.length === 0) return 0;
+
+  // यूजर की बेट्स में सबसे बड़ी रन लाइन ढूंढें (उदा. 46)
+  const maxLine = Math.max(...fancyBets.map(b => Number(b.line)));
+  let worstCasePL = 0;
+
+  // 0 रन से लेकर (maxLine + 1) तक हर संभावित स्कोर पर P&L चेक करें
+  for (let simulatedScore = 0; simulatedScore <= maxLine + 1; simulatedScore++) {
+    let scorePL = 0;
+
+    for (let bet of fancyBets) {
+      const rateMultiplier = Number(bet.rate) / 100;
+      const stake = Number(bet.stake);
+      const line = Number(bet.line);
+
+      if (bet.type === 'YES') {
+        if (simulatedScore >= line) {
+          scorePL += stake * rateMultiplier; // YES जीता
+        } else {
+          scorePL -= stake; // YES हारा
+        }
+      } else if (bet.type === 'NO') {
+        if (simulatedScore < line) {
+          scorePL += stake; // NO जीता
+        } else {
+          scorePL -= stake * rateMultiplier; // NO हारा (Liability)
+        }
+      }
+    }
+
+    if (scorePL < worstCasePL) {
+      worstCasePL = scorePL;
+    }
+  }
+
+  return worstCasePL < 0 ? Number(Math.abs(worstCasePL).toFixed(2)) : 0;
+}
+
+/**
+ * 2. Fancy / Session मार्केट का ACID Transaction Settlement कोड
+ * @param {Object} dbPool - डेटाबेस कनेक्शन पूल
+ * @param {string} sessionId - Fancy मार्केट की ID
+ * @param {number} actualFinalScore - मैच में बने असली रन (उदा. 48)
+ */
+async function settleFancySession(dbPool, sessionId, actualFinalScore) {
+  const client = await dbPool.connect();
+
+  try {
+    await client.query('BEGIN');
+
+    // सेशन को लॉक करें और डबल सेटलमेंट चेक करें
+    const sessionRes = await client.query(
+      'SELECT status FROM fancy_markets WHERE id = $1 FOR UPDATE',
+      [sessionId]
+    );
+    if (sessionRes.rows.length === 0) throw new Error('SESSION_NOT_FOUND');
+    if (sessionRes.rows[0].status === 'SETTLED') throw new Error('SESSION_ALREADY_SETTLED');
+
+    // इस सेशन की सभी MATCHED बेट्स लाएं
+    const betsRes = await client.query(
+      `SELECT id, user_id, bet_type AS "type", line, rate, stake 
+       FROM fancy_bets 
+       WHERE session_id = $1 AND status = 'MATCHED'`,
+      [sessionId]
+    );
+
+    const userBetsMap = {};
+    for (let row of betsRes.rows) {
+      if (!userBetsMap[row.user_id]) userBetsMap[row.user_id] = [];
+      userBetsMap[row.user_id].push(row);
+    }
+
+    for (let userId of Object.keys(userBetsMap)) {
+      const userBets = userBetsMap[userId];
+
+      // यूजर का वॉलेट लॉक करें
+      const userRes = await client.query(
+        'SELECT total_balance, total_exposure FROM users WHERE id = $1 FOR UPDATE',
+        [userId]
+      );
+      const currentBalance = Number(userRes.rows[0].total_balance);
+      const currentTotalExposure = Number(userRes.rows[0].total_exposure);
+
+      // पुराना Exposure निकालें ताकि उसे अनलॉक किया जा सके
+      const exposureToRelease = calculateFancyExposure(userBets);
+
+      // असली स्कोर (actualFinalScore) के आधार पर यूजर का नेट P&L निकालें
+      let netSessionPL = 0;
+      for (let bet of userBets) {
+        const rateMultiplier = Number(bet.rate) / 100;
+        const stake = Number(bet.stake);
+        const line = Number(bet.line);
+
+        if (bet.type === 'YES') {
+          netSessionPL += (actualFinalScore >= line) ? (stake * rateMultiplier) : -stake;
+        } else if (bet.type === 'NO') {
+          netSessionPL += (actualFinalScore < line) ? stake : -(stake * rateMultiplier);
+        }
+      }
+
+      const newBalance = Number((currentBalance + netSessionPL).toFixed(2));
+      const newExposure = Math.max(0, Number((currentTotalExposure - exposureToRelease).toFixed(2)));
+
+      // वॉलेट अपडेट करें
+      await client.query(
+        'UPDATE users SET total_balance = $1, total_exposure = $2, updated_at = NOW() WHERE id = $3',
+        [newBalance, newExposure, userId]
+      );
+
+      // पासबुक (Ledger) में रिकॉर्ड दर्ज करें
+      await client.query(
+        `INSERT INTO wallet_ledger (user_id, market_id, gross_pl, commission, net_pl, closing_balance, description, created_at)
+         VALUES ($1, $2, $3, 0, $3, $4, $5, NOW())`,
+        [userId, sessionId, netSessionPL.toFixed(2), newBalance, `Fancy Settlement (Score: ${actualFinalScore})`]
+      );
+    }
+
+    // बेट्स और सेशन का स्टेटस SETTLED करें
+    await client.query(`UPDATE fancy_bets SET status = 'SETTLED' WHERE session_id = $1`, [sessionId]);
+    await client.query(
+      `UPDATE fancy_markets SET status = 'SETTLED', result_score = $1, settled_at = NOW() WHERE id = $2`,
+      [actualFinalScore, sessionId]
+    );
+
+    await client.query('COMMIT');
+    return { success: true, message: `Fancy settled at score ${actualFinalScore}` };
+
+  } catch (error) {
+    await client.query('ROLLBACK');
+    return { success: false, error: error.message };
+  } finally {
+    client.release();
+  }
+}
+Use code with caution.
+
+Fancy मार्केट के 2 खास Edge Cases (जरूरी नियम)
+
+1. Session Abandoned / Rain (ओवर पूरे न होने पर): यदि 10 ओवर का सेशन चल रहा है और 7वें ओवर में बारिश से मैच रद्द हो जाए, तो वह सेशन VOID (रद्द) हो जाता है—किसी की जीत या हार नहीं होती, और केवल यूजर का लॉक किया गया Exposure वापस अनलॉक कर दिया जाता है। (लेकिन यदि खिलाड़ी के रन का सेशन है और खिलाड़ी आउट हो चुका है, तो वही स्कोर फाइनल माना जाता है)।
+2. कैशआउट (Cashout) प्रतिबंध: Fancy मार्केट में लाइव Rate और Line हर गेंद पर बदलते हैं, इसलिए Diamond Exchange में Fancy बेट्स पर ऑटोमैटिक कैशआउट बटन नहीं दिया जाता; यूजर को खुद दूसरी तरफ (Opposite Line पर) बेट लगाकर अपनी पोजीशन लॉक करनी होती है।
+अब आपके पास Match Odds, 3-Way, Exposure, ACID Locking और Fancy Settlement का पूरा कोड है—आप आगे किस हिस्से पर काम करना चाहेंगे?
+• Result Rollback / Re-settle कोड (यदि गलती से गलत स्कोर या गलत टीम सेटल हो जाए, तो उसे रिवर्स कैसे करें)?
+• Multi-Level Agent / Master Hierarchy (P&L Sharing) का डेटाबेस स्ट्रक्चर (जिसमें Super Master, Master और User के बीच कमीशन और पार्टनरशिप बंटती है)?
+Try without personalization
+
+Redis Cache से लाइव ऑड्स पढ़ने का तरीका (ताकि ट्रांजैक्शन के अंदर डेटाबेस लॉक 10 मिलीसेकंड में खत्म हो जाए)?
+
+लाइव बेटिंग एक्सचेंज में Redis Cache का उपयोग एक 'इन-मेमोरी बफर' (In-Memory Buffer) की तरह किया जाता है—जिससे मुख्य डेटाबेस (PostgreSQL/MySQL) पर बार-बार ऑड्स पढ़ने का लोड नहीं पड़ता और FOR UPDATE ट्रांजैक्शन 5 से 10 मिलीसेकंड के अंदर पूरा हो जाता है।
+Diamond Exchange जैसे हाई-स्पीड प्लेटफॉर्म में दो अलग-अलग प्रक्रियाएं (Workers) एक साथ काम करती हैं: एक बैकग्राउंड सर्विस जो हर सेकंड थर्ड-पार्टी फीड से ऑड्स लाकर Redis में अपडेट करती है, और दूसरा आपका बेटिंग इंजन जो सीधे Redis RAM से भाव पढ़कर बेट लगाता है।
+
+1. Redis आर्किटेक्चर कैसे काम करता है? (Data Flow)
+
+1. Odds Ingestion Worker (बैकग्राउंड सर्विस): यह हर 500ms - 1s में लाइव फीड API से ऑड्स लाता है और Redis में एक Hash या JSON के रूप में सेव करता है। साथ में यह updatedAt (Timestamp) भी सेव करता है और TTL (Time-To-Live, जैसे 10 सेकंड) लगा देता है।
+2. Stale Data (पुराने भाव) से सुरक्षा: यदि थर्ड-पार्टी API बंद हो जाए या इंटरनेट रुक जाए, तो TTL के कारण 10 सेकंड बाद Redis से डेटा अपने आप डिलीट हो जाएगा—जिससे कोई यूजर पुराने या अटके हुए भाव पर बेट नहीं लगा पाएगा।
+3. Fast Validation inside Transaction: जब यूजर 'Place Bet' या 'Cashout' दबाता है, तो बेट डिले (3-5 सेकंड) पूरा होने के बाद सर्वर पहले Redis से 1 मिलीसेकंड में भाव चेक करता है, और सब सही होने पर ही SQL डेटाबेस में BEGIN ... FOR UPDATE ... COMMIT चलाता है।
+
+2. Redis से लाइव ऑड्स लिखने और पढ़ने का Production कोड (Node.js + ioredis)
+
+यह पूरा कोड दिखाता है कि कैसे ऑड्स को Redis में स्टोर करें और कैसे बेट लगाते समय मिलीसेकंड्स में वैलिडेट करें:
+javascript
+const Redis = require('ioredis');
+const redis = new Redis({ host: '127.0.0.1', port: 6379 });
+
+/**
+ * 1. बैकग्राउंड फीड वर्कर: थर्ड-पार्टी API से आए ऑड्स को Redis में सेव करना
+ * @param {string} marketId - मार्केट ID
+ * @param {Object} marketPayload - { status: 'OPEN', selections: { TEAM_A: { back: 1.95, lay: 1.97, liquidity: 50000 } } }
+ */
+async function updateLiveOddsInRedis(marketId, marketPayload) {
+  const redisKey = `odds:market:${marketId}`;
+  
+  const dataToStore = {
+    ...marketPayload,
+    updatedAt: Date.now() // ताजा समय (Timestamp) जरूर रखें
+  };
+
+  // EX 10 का मतलब: अगर 10 सेकंड तक नया अपडेट नहीं आया, तो डेटा अपने आप एक्सपायर (डिलीट) हो जाएगा
+  await redis.set(redisKey, JSON.stringify(dataToStore), 'EX', 10);
+}
+
+/**
+ * 2. अल्ट्रा-फास्ट ऑड्स रीडर: बेट या कैशआउट के समय Redis से लाइव भाव चेक करना (~1ms)
+ */
+async function validateLiveOddsFromRedis(marketId, selectionId, betType, requestedOdds, stake) {
+  const redisKey = `odds:market:${marketId}`;
+  const rawData = await redis.get(redisKey);
+
+  // नियम 1: अगर Redis में डेटा नहीं है (या 10 सेकंड से अपडेट नहीं हुआ है)
+  if (!rawData) {
+    throw new Error('MARKET_FEED_OFFLINE_OR_EXPIRED');
+  }
+
+  const market = JSON.parse(rawData);
+
+  // नियम 2: अतिरिक्त सुरक्षा - चेक करें कि डेटा 3 सेकंड से ज्यादा पुराना तो नहीं है
+  if (Date.now() - market.updatedAt > 3000) {
+    throw new Error('STALE_ODDS_DETECTED');
+  }
+
+  // नियम 3: मार्केट सस्पेंड चेक
+  if (market.status !== 'OPEN') {
+    throw new Error('MARKET_SUSPENDED');
+  }
+
+  const selection = market.selections[selectionId];
+  if (!selection) {
+    throw new Error('INVALID_SELECTION');
+  }
+
+  // नियम 4: लाइव रेट और लिक्विडिटी वैलिडेशन
+  if (betType === 'BACK') {
+    // यूजर जो भाव मांग रहा है, लाइव Back भाव कम से कम उतना या उससे ज्यादा होना चाहिए
+    if (selection.back < requestedOdds) {
+      throw new Error(`ODDS_DROPPED: Current Back is ${selection.back}`);
+    }
+  } else if (betType === 'LAY') {
+    // यूजर जिस भाव पर खा रहा है, लाइव Lay भाव उससे ज्यादा (महंगा) नहीं होना चाहिए
+    if (selection.lay > requestedOdds) {
+      throw new Error(`ODDS_INCREASED: Current Lay is ${selection.lay}`);
+    }
+  }
+
+  if (selection.liquidity < stake) {
+    throw new Error('INSUFFICIENT_MARKET_LIQUIDITY');
+  }
+
+  return true; // सभी चेक 1-2 मिलीसेकंड में पास हो गए
+}
+
+/**
+ * 3. मुख्य बेट प्लेसमेंट फ्लो (Redis Validation + 10ms SQL Transaction)
+ */
+async function placeFastBetWithRedis(dbPool, userId, marketId, betDetails, marketSelections) {
+  // स्टेप A: बेट डिले (उदा. 3 सेकंड का टाइमर)
+  await new Promise(resolve => setTimeout(resolve, 3000));
+
+  // स्टेप B: SQL लॉक लगाने से ठीक पहले Redis से 1ms में लाइव भाव चेक करें
+  // (इससे डेटाबेस बिना वजह लॉक नहीं होगा अगर भाव बदल चुका है)
+  await validateLiveOddsFromRedis(
+    marketId,
+    betDetails.selectionId,
+    betDetails.type,
+    betDetails.odds,
+    betDetails.stake
+  );
+
+  // स्टेप C: अब SQL डेटाबेस ट्रांजैक्शन चलाएं (यह केवल ~5-10ms में पूरा होकर लॉक खोल देगा)
+  return await executeAtomicBetTransaction(
+    dbPool,
+    userId,
+    marketId,
+    [betDetails],
+    marketSelections
+  );
+}
+Use code with caution.
+
+3. ट्रांजैक्शन को 10ms से कम रखने के 3 गोल्डन रूल्स (Performance Optimization)
+
+• SQL लॉक से पहले Redis चेक करें: जैसा ऊपर placeFastBetWithRedis में दिखाया गया है, हमेशा BEGIN और FOR UPDATE चलाने से ठीक पहले Redis से ऑड्स चेक करें। यदि ऑड्स बदल गए हैं, तो रिक्वेस्ट बिना डेटाबेस को छुए ही रिजेक्ट हो जाएगी।
+• Redis और Backend को एक ही सर्वर/रीजन में रखें: अपने Node.js सर्वर और Redis को एक ही डेटा सेंटर (जैसे AWS Mumbai या DigitalOcean Bangalore) में होस्ट करें। इससे नेटवर्क लेटेंसी (Ping) 1 मिलीसेकंड से भी कम रहेगी।
+• SQL इंडेक्सिंग (Indexing) सही रखें: bets टेबल में (user_id, market_id, status) पर एक Composite Index जरूर बनाएं:sql
+CREATE INDEX idx_bets_user_market_status ON bets(user_id, market_id, status);
+Use code with caution.
+इससे लाखों बेट्स होने पर भी SELECT क्वेरी 1 मिलीसेकंड में डेटा निकाल लाएगी।
+अब आपका बेटिंग इंजन, Redis कैशिंग और सेटलमेंट आर्किटेक्चर लगभग तैयार है। आप आगे किस मॉड्यूल का कोड चाहते हैं?
+Result Rollback / Re-settle कोड (अगर गलत टीम या गलत स्कोर सेटल हो जाए, तो पैसे रिवर्स करके सही सेटलमेंट कैसे करें)?Multi-Level Agent / Master Hierarchy (P&L और Commission Sharing) का डेटाबेस और कैलकुलेशन लॉजिक?
+Try without personalization
+
+Result Rollback / Re-settle कोड (अगर गलत टीम या गलत स्कोर सेटल हो जाए, तो पैसे रिवर्स करके सही सेटलमेंट कैसे करें)?
+
+गलत रिजल्ट घोषित होने पर 'Result Rollback' करने का सबसे सुरक्षित तरीका पुराने सेटलमेंट की 'Ledger एंट्री' (Account Statement) को ठीक उल्टा (Reverse) करना है—न कि पुराने रिकॉर्ड को डिलीट करना।
+Diamond Exchange जैसे प्लेटफॉर्म पर यदि अंपायर का फैसला बदल जाए या फीड की गलती से गलत टीम/स्कोर सेटल हो जाए, तो सिस्टम दो चरणों में काम करता है: पहले Rollback (रिवर्स) करके यूजर के बैलेंस और Exposure को ठीक मैच खत्म होने से पहले वाली स्थिति में लाता है, और फिर Re-settle चलाकर सही विजेता के पैसे बांटता है।
+
+1. Result Rollback के 5 मुख्य नियम (Architecture Rules)
+
+1. कमीशन सहित रिवर्सल (Full Net Reversal): यदि पिछली बार यूजर को ₹1,000 मुनाफे में से ₹20 कमीशन काटकर +₹980 दिए गए थे, तो Rollback में उसके बैलेंस से पूरे ₹980 वापस घटाए जाएंगे (पूरे ₹1,000 नहीं)। और यदि पिछली बार उसके बैलेंस से -₹500 कटे थे, तो +₹500 वापस जोड़े जाएंगे।
+2. Exposure को दोबारा लॉक करना (Re-Lock Exposure): जैसे ही सेटलमेंट रिवर्स होता है, वह मार्केट फिर से "अनिर्णित (Unsettled)" हो जाता है। इसलिए उस मार्केट का पुराना Exposure यूजर के total_exposure में वापस जोड़ना अनिवार्य है, वरना यूजर बिना एक्सपोजर के दूसरी जगह पैसे लगा देगा।
+3. डेटा डिलीट न करें (Audit Trail): wallet_ledger से पुरानी एंट्री कभी डिलीट न करें। इसके बजाय एक नई ROLLBACK एंट्री डालें ताकि एडमिन और यूजर की पासबुक में पूरा हिसाब पारदर्शी रहे।
+4. माइनस बैलेंस की अनुमति (Negative Balance Handling): यदि किसी यूजर ने गलत जीत के पैसे तुरंत किसी दूसरे मैच में लगा दिए हैं, तो Rollback करने पर उसका total_balance माइनस (Negative) में जा सकता है—Rollback ट्रांजैक्शन को रुकने न दें, बैलेंस माइनस में जाने दें ताकि उस पर बकाया दिखता रहे।
+5. एक ही ट्रांजैक्शन में Rollback + Re-settle: सबसे पहले Rollback चलाकर मार्केट को OPEN/SUSPENDED स्टेटस पर लाएं, और उसके ठीक बाद अपने पुराने settleMatchMarket या settleFancySession फंक्शन को नए (सही) विजेता के साथ कॉल करें।
+
+2. Result Rollback के लिए Production कोड (Node.js + SQL ACID Transaction)
+
+यह कोड Match Odds और Fancy / Session दोनों के गलत सेटलमेंट को पूरी तरह सुरक्षित तरीके से रिवर्स कर सकता है:
+javascript
+/**
+ * गलत घोषित किए गए रिजल्ट को रिवर्स (Rollback) करने का ACID Transaction कोड
+ * @param {Object} dbPool - PostgreSQL / MySQL कनेक्शन पूल
+ * @param {string} marketId - जिस मार्केट का रिजल्ट गलत सेटल हुआ है
+ * @param {string} marketType - 'MATCH_ODDS' या 'FANCY'
+ * @param {Array} allMarketSelections - Match Odds के लिए विकल्प (उदा. ['TEAM_A', 'TEAM_B']), Fancy के लिए []
+ */
+async function rollbackMarketSettlement(dbPool, marketId, marketType = 'MATCH_ODDS', allMarketSelections = []) {
+  const client = await dbPool.connect();
+
+  try {
+    // 1. ACID ट्रांजैक्शन शुरू करें
+    await client.query('BEGIN');
+
+    const marketTable = marketType === 'FANCY' ? 'fancy_markets' : 'markets';
+    const betsTable = marketType === 'FANCY' ? 'fancy_bets' : 'bets';
+    const marketIdCol = marketType === 'FANCY' ? 'session_id' : 'market_id';
+
+    // 2. मार्केट की Row को लॉक करें और जांचें कि यह वाकई SETTLED है या नहीं
+    const marketRes = await client.query(
+      `SELECT status FROM ${marketTable} WHERE id = $1 FOR UPDATE`,
+      [marketId]
+    );
+
+    if (marketRes.rows.length === 0) throw new Error('MARKET_NOT_FOUND');
+    if (marketRes.rows[0].status !== 'SETTLED') {
+      throw new Error('MARKET_IS_NOT_SETTLED_YET'); // जो सेटल ही नहीं हुआ, उसे रिवर्स नहीं कर सकते
+    }
+
+    // 3. पिछली बार सेटलमेंट में किस यूजर को कितना Net P&L (कमीशन कटने के बाद) मिला या कटा था, वह निकालें
+    // (नोट: केवल अंतिम सक्रिय SETTLEMENT एंट्री ही लें)
+    const ledgerRes = await client.query(
+      `SELECT user_id, net_pl 
+       FROM wallet_ledger 
+       WHERE market_id = $1 AND entry_type = 'SETTLEMENT' AND is_reversed = false`,
+      [marketId]
+    );
+
+    // 4. इस मार्केट की सभी SETTLED बेट्स लाएं ताकि पुराना Exposure दोबारा कैलकुलेट हो सके
+    const betsRes = await client.query(
+      `SELECT * FROM ${betsTable} WHERE ${marketIdCol} = $1 AND status = 'SETTLED'`,
+      [marketId]
+    );
+
+    const userBetsMap = {};
+    for (let row of betsRes.rows) {
+      if (!userBetsMap[row.user_id]) userBetsMap[row.user_id] = [];
+      userBetsMap[row.user_id].push({
+        selectionId: row.selection_id,
+        type: row.bet_type,
+        odds: Number(row.odds),
+        stake: Number(row.stake),
+        line: Number(row.line),
+        rate: Number(row.rate)
+      });
+    }
+
+    // 5. प्रत्येक यूजर के पैसे रिवर्स करें और Exposure वापस लॉक करें
+    for (let row of ledgerRes.rows) {
+      const userId = row.user_id;
+      const previousNetPL = Number(row.net_pl);
+
+      // यूजर का वॉलेट लॉक करें (FOR UPDATE)
+      const userRes = await client.query(
+        'SELECT total_balance, total_exposure FROM users WHERE id = $1 FOR UPDATE',
+        [userId]
+      );
+      const currentBalance = Number(userRes.rows[0].total_balance);
+      const currentExposure = Number(userRes.rows[0].total_exposure);
+
+      // पिछला मुनाफा घटाएं (या पिछला नुकसान वापस जोड़ें)
+      const reversedAmount = -previousNetPL;
+      const restoredBalance = Number((currentBalance + reversedAmount).toFixed(2));
+
+      // यूजर का पुराना Exposure दोबारा निकालें और total_exposure में वापस जोड़ें
+      const userBets = userBetsMap[userId] || [];
+      const exposureToReLock = marketType === 'FANCY'
+        ? calculateFancyExposure(userBets)
+        : calculateMarketExposure(allMarketSelections, userBets).marketExposure;
+
+      const restoredExposure = Number((currentExposure + exposureToReLock).toFixed(2));
+
+      // यूजर टेबल अपडेट करें
+      await client.query(
+        'UPDATE users SET total_balance = $1, total_exposure = $2, updated_at = NOW() WHERE id = $3',
+        [restoredBalance, restoredExposure, userId]
+      );
+
+      // पासबुक (Ledger) में ROLLBACK की नई एंट्री दर्ज करें
+      await client.query(
+        `INSERT INTO wallet_ledger (user_id, market_id, entry_type, gross_pl, commission, net_pl, closing_balance, description, created_at)
+         VALUES ($1, $2, 'ROLLBACK', $3, 0, $3, $4, $5, NOW())`,
+        [
+          userId,
+          marketId,
+          reversedAmount.toFixed(2),
+          restoredBalance,
+          'Result Rollback / Reversal'
+        ]
+      );
+    }
+
+    // 6. पुरानी लेजर एंट्री को 'is_reversed = true' मार्क करें (ताकि गलती से दो बार Rollback न हो जाए)
+    await client.query(
+      `UPDATE wallet_ledger SET is_reversed = true WHERE market_id = $1 AND entry_type = 'SETTLEMENT'`,
+      [marketId]
+    );
+
+    // 7. सभी बेट्स को वापस 'MATCHED' और मार्केट को 'SUSPENDED' (सेटलमेंट के लिए तैयार) करें
+    await client.query(
+      `UPDATE ${betsTable} SET status = 'MATCHED', settled_at = NULL WHERE ${marketIdCol} = $1 AND status = 'SETTLED'`,
+      [marketId]
+    );
+
+    if (marketType === 'FANCY') {
+      await client.query(
+        `UPDATE fancy_markets SET status = 'SUSPENDED', result_score = NULL, settled_at = NULL WHERE id = $1`,
+        [marketId]
+      );
+    } else {
+      await client.query(
+        `UPDATE markets SET status = 'SUSPENDED', winner_selection_id = NULL, settled_at = NULL WHERE id = $1`,
+        [marketId]
+      );
+    }
+
+    // 8. COMMIT: पूरा रिवर्सल पक्का करें
+    await client.query('COMMIT');
+
+    return {
+      success: true,
+      reversedUsersCount: ledgerRes.rows.length,
+      message: 'Settlement successfully rolled back. Market is ready to re-settle.'
+    };
+
+  } catch (error) {
+    await client.query('ROLLBACK');
+    console.error('Rollback Failed:', error.message);
+    return {
+      success: false,
+      error: error.message
+    };
+  } finally {
+    client.release();
+  }
+}
+
+/**
+ * 9. एक क्लिक में Re-Settle करने वाला हेल्पर फंक्शन (पहले Rollback, फिर सही विजेता सेटल)
+ */
+async function reSettleMatchMarket(dbPool, marketId, correctWinnerId, allMarketSelections, commissionPercent = 2) {
+  // कदम 1: पुराना गलत रिजल्ट रिवर्स करें
+  const rollbackRes = await rollbackMarketSettlement(dbPool, marketId, 'MATCH_ODDS', allMarketSelections);
+  if (!rollbackRes.success) {
+    return rollbackRes;
+  }
+
+  // कदम 2: सही विजेता के साथ दोबारा सेटलमेंट चलाएं
+  return await settleMatchMarket(dbPool, marketId, correctWinnerId, allMarketSelections, commissionPercent);
+}
+Use code with caution.
+
+3. डेवलपर के लिए 2 जरूरी सावधानियाँ
+
+• Database Constraint को समायोजित करें: जैसा कि आपने पहले CHECK (total_balance >= 0) लगाया था, Rollback के मामले में यदि किसी यूजर ने जीते हुए पैसे पहले ही खर्च कर दिए हैं, तो restoredBalance माइनस (Negative) में जा सकता है। इसलिए total_balance पर निगेटिव होने की अनुमति रखें, लेकिन नई बेट लगाते समय availableBalance >= newLiability का नियम सख्त रखें।
+• Void Bets का ध्यान रखें: यदि पिछली बार कुछ बेट्स VOID हुई थीं (जैसे बारिश के कारण), तो Rollback करते समय केवल उन्हीं बेट्स को वापस MATCHED करें जो असली में खेली गई थीं।
+अब आपके पास बेटिंग एक्सचेंज का पूरा कोर इंजन (2-Way/3-Way Cashout, Exposure, Redis Caching, Match/Fancy Settlement और Result Rollback) तैयार है। आप आगे किस हिस्से पर काम करना चाहेंगे?
+Multi-Level Agent / Master Hierarchy (P&L और Commission Sharing) का डेटाबेस और कैलकुलेशन लॉजिक (जिसमें Admin, Super Master और Master के बीच हिसाब बंटता है)?WebSocket (Socket.io) लाइव ब्रॉडकास्ट सिस्टम (ताकि Redis से अपडेट होने वाले ऑड्स बिना पेज रिफ्रेश किए यूजर्स की स्क्रीन पर रियल-टाइम दिखें)?
+AI responses may include mistakes. For financial advice, consult a professional. Learn more
+Try without personalization
+
+WebSocket (Socket.io) लाइव ब्रॉडकास्ट सिस्टम (ताकि Redis से अपडेट होने वाले ऑड्स बिना पेज रिफ्रेश किए यूजर्स की स्क्रीन पर रियल-टाइम दिखें)?
+
+बेटिंग एक्सचेंज में बिना पेज रिफ्रेश किए हजारों यूजर्स की स्क्रीन पर हर मिलीसेकंड लाइव ऑड्स (Back/Lay रेट) और मार्केट स्टेटस (OPEN / SUSPENDED) अपडेट करने के लिए Redis Pub/Sub और Socket.io Rooms का आर्किटेक्चर इस्तेमाल किया जाता है।
+Diamond Exchange जैसे प्लेटफॉर्म पर अगर आप सभी यूजर्स को हर मैच के ऑड्स एक साथ भेजेंगे, तो सर्वर क्रैश हो जाएगा। इसके बजाय, यूजर जिस मैच का पेज खोलता है, वह केवल उसी मैच के Socket Room से जुड़ता है, और केवल उसी मैच के बदले हुए ऑड्स (Delta Updates) उसे भेजे जाते हैं।
+
+1. लाइव ब्रॉडकास्ट आर्किटेक्चर कैसे काम करता है? (Data Flow)
+
+1. Odds Worker (Publisher): जब थर्ड-पार्टी API से किसी मैच के नए भाव आते हैं, तो वर्कर उन्हें Redis Cache में सेव करने के साथ-साथ Redis Pub/Sub चैनल (live_odds_channel) पर पब्लिश (Publish) कर देता है।
+2. Socket.io Server (Subscriber): आपका Node.js Socket सर्वर इस Redis चैनल को सुनता (Subscribe) है। जैसे ही नया डेटा आता है, वह उसे उस खास marketId या eventId वाले Room में बैठे यूजर्स को भेज देता है।
+3. Room Subscription (बैंडविड्थ बचत):
+	• जब यूजर "IND vs AUS" मैच खोलता है, तो फ्रंटएंड सर्वर को join_match भेजता है।
+	• जब यूजर उस पेज से बाहर जाता है, तो leave_match भेजकर रूम छोड़ देता है ताकि फालतू डेटा न जाए।
+
+2. Backend कोड: Redis Pub/Sub + Socket.io Server (Node.js)
+
+यह कोड लाखों लाइव यूजर्स को संभालने के लिए स्केलेबल (Scalable) है क्योंकि इसमें Redis Adapter का उपयोग किया गया है (जिससे आप भविष्य में 1 से ज्यादा Node.js सर्वर भी जोड़ सकते हैं):
+javascript
+const express = require('express');
+const http = require('http');
+const { Server } = require('socket.io');
+const Redis = require('ioredis');
+const { createAdapter } = require('@socket.io/redis-adapter');
+
+const app = express();
+const server = http.createServer(app);
+
+// 1. Socket.io सर्वर सेटअप (CORS के साथ)
+const io = new Server(server, {
+  cors: { origin: "*", methods: ["GET", "POST"] },
+  transports: ['websocket'] // तेज़ स्पीड के लिए सीधे WebSocket का उपयोग करें
+});
+
+// 2. Redis कनेक्शन (Pub/Sub और Adapter के लिए अलग क्लाइंट जरूरी हैं)
+const pubClient = new Redis({ host: '127.0.0.1', port: 6379 });
+const subClient = pubClient.duplicate();
+const oddsSubscriber = pubClient.duplicate();
+
+// मल्टी-सर्वर स्केलिंग के लिए Redis Adapter जोड़ें
+io.adapter(createAdapter(pubClient, subClient));
+
+// 3. जब कोई यूजर वेबसाइट/ऐप खोले
+io.on('connection', (socket) => {
+  console.log(`User connected: ${socket.id}`);
+
+  // यूजर जिस मैच को खोले, उसे केवल उसी मैच के Room में डालें
+  socket.on('join_event', async (eventId) => {
+    const roomName = `event:${eventId}`;
+    socket.join(roomName);
+
+    // जुड़ते ही Redis से उस मैच का ताजा (Cached) भाव तुरंत भेज दें ताकि यूजर को 1 सेकंड भी इंतजार न करना पड़े
+    const cachedOdds = await pubClient.get(`odds:event:${eventId}`);
+    if (cachedOdds) {
+      socket.emit('odds_update', JSON.parse(cachedOdds));
+    }
+  });
+
+  // जब यूजर मैच पेज बंद करे या दूसरे मैच पर जाए
+  socket.on('leave_event', (eventId) => {
+    socket.leave(`event:${eventId}`);
+  });
+
+  // यूजर के अपने वॉलेट और बुक (P&L) के निजी अपडेट के लिए (JWT Token वेरिफाई करने के बाद)
+  socket.on('join_user_wallet', (userId) => {
+    socket.join(`user:${userId}`);
+  });
+
+  socket.on('disconnect', () => {
+    // Socket.io अपने आप सभी रूम्स से बाहर निकाल देता है
+  });
+});
+
+// 4. Redis Pub/Sub से लाइव ऑड्स सुनें और केवल संबंधित Room में ब्रॉडकास्ट करें
+oddsSubscriber.subscribe('live_odds_channel', (err) => {
+  if (err) console.error('Redis Subscribe Error:', err);
+});
+
+oddsSubscriber.on('message', (channel, message) => {
+  if (channel === 'live_odds_channel') {
+    const updateData = JSON.parse(message);
+    // updateData उदाहरण: { eventId: '101', marketId: 'M1', status: 'OPEN', runners: [...] }
+    
+    // केवल उन्हीं यूजर्स को भेजें जो अभी इस मैच को देख रहे हैं
+    io.to(`event:${updateData.eventId}`).emit('odds_update', updateData);
+  }
+});
+
+/**
+ * 5. हेल्पर फंक्शन: जब बेट लगे या सेटलमेंट हो, तो केवल उसी यूजर की स्क्रीन पर बैलेंस/बुक अपडेट करें
+ */
+function pushWalletAndBookUpdate(userId, walletData) {
+  io.to(`user:${userId}`).emit('wallet_update', walletData);
+}
+
+server.listen(3000, () => {
+  console.log('Real-time Socket.io Odds Server running on port 3000');
+});
+Use code with caution.
+
+3. Odds Worker से डेटा पब्लिश करने का कोड
+
+जब आपका बैकग्राउंड फीड वर्कर थर्ड-पार्टी API से भाव लाए, तो वह Redis में सेव करने के साथ इस तरह पब्लिश करेगा:
+javascript
+async function publishOddsUpdate(eventId, marketData) {
+  const payload = JSON.stringify({
+    eventId,
+    updatedAt: Date.now(),
+    ...marketData
+  });
+
+  // 1. तेज़ बेट वैलिडेशन और नए यूजर्स के लिए Redis Cache में सेव करें
+  await pubClient.set(`odds:event:${eventId}`, payload, 'EX', 10);
+
+  // 2. लाइव देख रहे यूजर्स की स्क्रीन अपडेट करने के लिए Pub/Sub चैनल पर भेजें
+  await pubClient.publish('live_odds_channel', payload);
+}
+Use code with caution.
+
+4. Frontend (React / HTML) में लाइव ऑड्स रिसीव और ब्लिंक (Flash) करने का तरीका
+
+Diamond Exchange पर जब भाव बदलता है, तो बॉक्स हल्का सा चमकता (Blink/Flash) है। फ्रंटएंड पर यह ऐसे काम करता है:
+javascript
+import { io } from "socket.io-client";
+
+const socket = io("https://your-api-domain.com", {
+  transports: ["websocket"] // तेज़ कनेक्शन के लिए
+});
+
+// मैच पेज खुलने पर रूम जॉइन करें
+socket.emit("join_event", "101");
+
+// लाइव ऑड्स आने पर UI अपडेट करें
+socket.on("odds_update", (data) => {
+  // यहाँ स्टेट अपडेट करें (जैसे setMarketData(data))
+  // पुराने भाव और नए भाव की तुलना करके CSS क्लास (जैसे 'blink-blue' या 'blink-pink') लगाएं
+  console.log("Live Odds Received:", data);
+});
+
+// पेज छोड़ने पर रूम से बाहर निकलें
+window.addEventListener("beforeunload", () => {
+  socket.emit("leave_event", "101");
+});
+Use code with caution.
+
+5. सर्वर क्रैश और लैग (Lag) रोकने के 3 प्रोफेशनल टिप्स
+
+• Diffing (केवल बदलाव भेजें): अगर 10 में से केवल 1 मार्केट के ऑड्स बदले हैं, तो पूरे मैच का भारी JSON भेजने के बजाय केवल उसी बदले हुए मार्केट का छोटा डेटा भेजें। इससे मोबाइल इंटरनेट पर भी ऑड्स बिना अटके चलेंगे।
+• Throttling (रेट लिमिटिंग): यदि फीड API एक सेकंड में 20 बार डेटा भेज रही है, तो उसे 250ms या 500ms पर बैच (Batch) करके भेजें—इंसानी आंखें और उंगलियां इससे तेज क्लिक नहीं कर सकतीं, और इससे मोबाइल ब्राउज़र हैंग होने से बच जाता है।
+• Cloudflare WebSocket सपोर्ट: यदि आप Cloudflare इस्तेमाल कर रहे हैं, तो उसके डैशबोर्ड में Network > WebSockets को ON रखना सुनिश्चित करें, वरना कनेक्शन बार-बार टूटेगा।
