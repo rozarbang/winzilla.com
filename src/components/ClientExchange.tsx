@@ -6527,7 +6527,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                     setMatchTvUrl(next);
                                     setMatchTvFrameReady(false);
                                     setMatchTvStalled(false);
-                                    setMatchTvMode((m) => (m === 'direct' ? 'proxy' : 'direct'));
+                                    setMatchTvMode(next.startsWith('/api/') ? 'proxy' : 'direct');
                                   }}
                                   className="px-1.5 py-0.5 rounded bg-white/20 hover:bg-white/30 text-[10px] font-extrabold uppercase whitespace-nowrap"
                                   title="Switch Player Source"
@@ -6671,6 +6671,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                               setMatchTvUrl(next);
                                               setMatchTvFrameReady(false);
                                               setMatchTvStalled(false);
+                                              setMatchTvMode(next.startsWith('/api/') ? 'proxy' : 'direct');
                                             }}
                                             className="px-2.5 py-1 rounded bg-white/20 text-white text-[10.5px] font-extrabold uppercase"
                                           >

@@ -15915,7 +15915,7 @@ async function startServer(): Promise<void> {
         const cleaned = htmlBody
           .replace(/<meta[^>]+http-equiv=["']?(?:Content-Security-Policy|X-Frame-Options)["']?[^>]*>/gi, '')
           .replace(/<base[^>]*>/gi, '')
-          .replace(/\s+integrity=(["'])[^"']*\1/gi, '')
+          .replace(/\s+(?:integrity|crossorigin)=(["'])[^"']*\1/gi, '')
           .replace(/(src|href|poster)=(["'])([^"']+)\2/gi, (_m, attr, q, val) => {
             if (/^\s*javascript:/i.test(val)) return `${attr}=${q}#${q}`;
             if (/^(?:data:|blob:|mailto:|#|\/api\/diamond\/sports\/tv-asset)/i.test(val)) {
@@ -15926,7 +15926,17 @@ async function startServer(): Promise<void> {
               if (abs.protocol !== 'http:' && abs.protocol !== 'https:') return `${attr}=${q}#${q}`;
               // Let public CDN player libraries load directly for full speed
               const hLow = abs.hostname.toLowerCase();
-              if (hLow === 'cdn.jsdelivr.net' || hLow === 'cdnjs.cloudflare.com' || hLow === 'unpkg.com' || hLow === 'fonts.googleapis.com' || hLow === 'fonts.gstatic.com') {
+              if (
+                hLow === 'cdn.jsdelivr.net' ||
+                hLow === 'cdnjs.cloudflare.com' ||
+                hLow === 'unpkg.com' ||
+                hLow === 'fonts.googleapis.com' ||
+                hLow === 'fonts.gstatic.com' ||
+                hLow === 'vjs.zencdn.net' ||
+                hLow === 'cdn.plyr.io' ||
+                hLow === 'ajax.googleapis.com' ||
+                hLow === 'code.jquery.com'
+              ) {
                 return `${attr}=${q}${abs.toString()}${q}`;
               }
               registerTvStreamHost(abs.toString(), resolvedUrlObj.origin);
@@ -15946,7 +15956,7 @@ async function startServer(): Promise<void> {
             if (!/\bautoplay\b/i.test(a)) a += ' autoplay';
             return `<video${a}>`;
           });
-        const shim = `<script>(function(){var B=${JSON.stringify(resolvedBase)};function rw(u){try{if(!u||typeof u!=='string')return u;if(/^\\s*(?:data:|blob:|javascript:|mailto:|#)/i.test(u))return u;if(u.indexOf('/api/diamond/sports/tv-asset')===0)return u;var p=new URL(u,B);if(p.protocol!=='http:'&&p.protocol!=='https:')return u;p.searchParams.delete('key');p.searchParams.delete('api_key');return '/api/diamond/sports/tv-asset?u='+encodeURIComponent(p.toString());}catch(e){return u;}}var of=window.fetch;if(of){window.fetch=function(i,init){if(typeof i==='string')i=rw(i);else if(i&&typeof URL!=='undefined'&&i instanceof URL)i=rw(i.toString());else if(i&&typeof Request!=='undefined'&&i instanceof Request){var nu=rw(i.url);if(nu!==i.url)i=new Request(nu,i);}return of.call(this,i,init);};}var ox=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u){arguments[1]=typeof u==='string'?rw(u):u;return ox.apply(this,arguments);};['HTMLScriptElement','HTMLImageElement','HTMLIFrameElement','HTMLMediaElement','HTMLSourceElement'].forEach(function(cls){try{var pr=window[cls]&&window[cls].prototype;if(!pr)return;var d=Object.getOwnPropertyDescriptor(pr,'src');if(d&&d.set){Object.defineProperty(pr,'src',{configurable:true,enumerable:true,get:d.get,set:function(v){return d.set.call(this,rw(v));}});}}catch(e){}});function patchVid(v){try{if(!v||v.dataset._wzP)return;v.dataset._wzP='1';v.muted=true;v.defaultMuted=true;v.playsInline=true;v.autoplay=true;v.setAttribute('muted','');v.setAttribute('playsinline','');v.setAttribute('webkit-playsinline','');v.setAttribute('autoplay','');var tp=function(){try{var pr=v.play();if(pr&&pr.catch)pr.catch(function(){});}catch(e){}};v.addEventListener('loadedmetadata',tp,{once:true});v.addEventListener('canplay',tp,{once:true});if(v.readyState>=2)tp();}catch(e){}}function scanVids(){try{document.querySelectorAll('video').forEach(patchVid);}catch(e){}}document.addEventListener('DOMContentLoaded',scanVids);if(window.MutationObserver){try{new MutationObserver(scanVids).observe(document.documentElement,{childList:true,subtree:true});}catch(e){}}setTimeout(scanVids,400);setTimeout(scanVids,1800);})();</script>`;
+        const shim = `<script>(function(){var B=${JSON.stringify(resolvedBase)};var PUB=['cdn.jsdelivr.net','cdnjs.cloudflare.com','unpkg.com','fonts.googleapis.com','fonts.gstatic.com','vjs.zencdn.net','cdn.plyr.io','ajax.googleapis.com','code.jquery.com'];function rw(u){try{if(!u||typeof u!=='string')return u;if(/^\\s*(?:data:|blob:|javascript:|mailto:|#)/i.test(u))return u;if(u.indexOf('/api/diamond/sports/tv-asset')===0)return u;var p=new URL(u,B);if(p.protocol!=='http:'&&p.protocol!=='https:')return u;if(PUB.indexOf(p.hostname.toLowerCase())>=0)return p.toString();p.searchParams.delete('key');p.searchParams.delete('api_key');return '/api/diamond/sports/tv-asset?u='+encodeURIComponent(p.toString());}catch(e){return u;}}var of=window.fetch;if(of){window.fetch=function(i,init){if(typeof i==='string')i=rw(i);else if(i&&typeof URL!=='undefined'&&i instanceof URL)i=rw(i.toString());else if(i&&typeof Request!=='undefined'&&i instanceof Request){var nu=rw(i.url);if(nu!==i.url)i=new Request(nu,i);}return of.call(this,i,init);};}var ox=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u){arguments[1]=typeof u==='string'?rw(u):u;return ox.apply(this,arguments);};['HTMLScriptElement','HTMLImageElement','HTMLIFrameElement','HTMLMediaElement','HTMLSourceElement'].forEach(function(cls){try{var pr=window[cls]&&window[cls].prototype;if(!pr)return;var d=Object.getOwnPropertyDescriptor(pr,'src');if(d&&d.set){Object.defineProperty(pr,'src',{configurable:true,enumerable:true,get:d.get,set:function(v){return d.set.call(this,rw(v));}});}}catch(e){}});function patchVid(v){try{if(!v||v.dataset._wzP)return;v.dataset._wzP='1';v.muted=true;v.defaultMuted=true;v.playsInline=true;v.autoplay=true;v.setAttribute('muted','');v.setAttribute('playsinline','');v.setAttribute('webkit-playsinline','');v.setAttribute('autoplay','');var tp=function(){try{var pr=v.play();if(pr&&pr.catch)pr.catch(function(){});}catch(e){}};v.addEventListener('loadedmetadata',tp,{once:true});v.addEventListener('canplay',tp,{once:true});if(v.readyState>=2)tp();}catch(e){}}function scanVids(){try{document.querySelectorAll('video').forEach(patchVid);}catch(e){}}document.addEventListener('DOMContentLoaded',scanVids);if(window.MutationObserver){try{new MutationObserver(scanVids).observe(document.documentElement,{childList:true,subtree:true});}catch(e){}}setTimeout(scanVids,400);setTimeout(scanVids,1800);})();</script>`;
         const outHtml = /<head([^>]*)>/i.test(cleaned)
           ? cleaned.replace(/<head([^>]*)>/i, `<head$1>${shim}`)
           : `${shim}${cleaned}`;
@@ -16023,9 +16033,21 @@ async function startServer(): Promise<void> {
 
     const rewriteDiamondHtmlForProxy = (rawHtml: string, origin: string) => {
       registerTvStreamHost(origin);
+      const PUBLIC_CDNS = new Set([
+        'cdn.jsdelivr.net',
+        'cdnjs.cloudflare.com',
+        'unpkg.com',
+        'fonts.googleapis.com',
+        'fonts.gstatic.com',
+        'vjs.zencdn.net',
+        'cdn.plyr.io',
+        'ajax.googleapis.com',
+        'code.jquery.com',
+      ]);
       let cleaned = rawHtml
         .replace(/<meta[^>]+http-equiv=["']?(?:Content-Security-Policy|X-Frame-Options)["']?[^>]*>/gi, '')
-        .replace(/<base[^>]*>/gi, '');
+        .replace(/<base[^>]*>/gi, '')
+        .replace(/\s+(?:integrity|crossorigin)=(["'])[^"']*\1/gi, '');
       const toProxy = (absOrRel: string) => {
         try {
           const full = absOrRel.startsWith('//')
@@ -16035,8 +16057,10 @@ async function startServer(): Promise<void> {
             : absOrRel;
           const u = new URL(full);
           if (u.protocol !== 'http:' && u.protocol !== 'https:') return '#';
+          const hLow = u.hostname.toLowerCase();
+          if (PUBLIC_CDNS.has(hLow)) return u.toString();
           registerTvStreamHost(u.toString(), origin);
-          if (u.hostname.toLowerCase() === diamondHost) {
+          if (hLow === diamondHost) {
             u.searchParams.delete('key');
             u.searchParams.delete('api_key');
           }
@@ -16062,7 +16086,14 @@ async function startServer(): Promise<void> {
         if (!/\bautoplay\b/i.test(a)) a += ' autoplay';
         return `<video${a}>`;
       });
-      const shim = `<script>(function(){var O=${JSON.stringify(origin)};function rw(u){try{if(!u||typeof u!=='string')return u;if(/^\\s*(?:data:|blob:|javascript:|mailto:|#)/i.test(u))return u;if(u.indexOf('/api/diamond/sports/tv-asset')===0)return u;var p=new URL(u,O+'/');if(p.protocol!=='http:'&&p.protocol!=='https:')return u;p.searchParams.delete('key');p.searchParams.delete('api_key');return '/api/diamond/sports/tv-asset?u='+encodeURIComponent(p.toString());}catch(e){return u;}}var of=window.fetch;if(of){window.fetch=function(i,init){if(typeof i==='string')i=rw(i);else if(i&&typeof URL!=='undefined'&&i instanceof URL)i=rw(i.toString());else if(i&&typeof Request!=='undefined'&&i instanceof Request){var nu=rw(i.url);if(nu!==i.url)i=new Request(nu,i);}return of.call(this,i,init);};}var ox=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u){arguments[1]=typeof u==='string'?rw(u):u;return ox.apply(this,arguments);};['HTMLScriptElement','HTMLImageElement','HTMLIFrameElement','HTMLMediaElement','HTMLSourceElement'].forEach(function(cls){try{var pr=window[cls]&&window[cls].prototype;if(!pr)return;var d=Object.getOwnPropertyDescriptor(pr,'src');if(d&&d.set){Object.defineProperty(pr,'src',{configurable:true,enumerable:true,get:d.get,set:function(v){return d.set.call(this,rw(v));}});}}catch(e){}});function patchVid(v){try{if(!v||v.dataset._wzP)return;v.dataset._wzP='1';v.muted=true;v.defaultMuted=true;v.playsInline=true;v.autoplay=true;v.setAttribute('muted','');v.setAttribute('playsinline','');v.setAttribute('webkit-playsinline','');v.setAttribute('autoplay','');var tp=function(){try{var pr=v.play();if(pr&&pr.catch)pr.catch(function(){});}catch(e){}};v.addEventListener('loadedmetadata',tp,{once:true});v.addEventListener('canplay',tp,{once:true});if(v.readyState>=2)tp();}catch(e){}}function scanVids(){try{document.querySelectorAll('video').forEach(patchVid);}catch(e){}}document.addEventListener('DOMContentLoaded',scanVids);if(window.MutationObserver){try{new MutationObserver(scanVids).observe(document.documentElement,{childList:true,subtree:true});}catch(e){}}setTimeout(scanVids,400);setTimeout(scanVids,1800);})();</script>`;
+      const safeOriginLabel = (() => {
+        try {
+          return new URL(origin).hostname;
+        } catch {
+          return 'upstream';
+        }
+      })();
+      const shim = `<script>(function(){var O=${JSON.stringify(origin)};var H=${JSON.stringify(safeOriginLabel)};var PUB=['cdn.jsdelivr.net','cdnjs.cloudflare.com','unpkg.com','fonts.googleapis.com','fonts.gstatic.com','vjs.zencdn.net','cdn.plyr.io','ajax.googleapis.com','code.jquery.com'];var errs=[];function logE(t){try{t=String(t||'').replace(/key=[^&\\s]+/gi,'key=[x]').slice(0,120);if(t&&errs.indexOf(t)<0&&errs.length<5)errs.push(t);}catch(e){}}function rw(u){try{if(!u||typeof u!=='string')return u;if(/^\\s*(?:data:|blob:|javascript:|mailto:|#)/i.test(u))return u;if(u.indexOf('/api/diamond/sports/tv-asset')===0)return u;var p=new URL(u,O+'/');if(p.protocol!=='http:'&&p.protocol!=='https:')return u;if(PUB.indexOf(p.hostname.toLowerCase())>=0)return p.toString();p.searchParams.delete('key');p.searchParams.delete('api_key');return '/api/diamond/sports/tv-asset?u='+encodeURIComponent(p.toString());}catch(e){return u;}}window.addEventListener('error',function(ev){logE(ev.message||(ev.target&&(ev.target.src||ev.target.href)?('load fail: '+String(ev.target.src||ev.target.href).split('?')[0].slice(-60)):'script error'));},true);window.addEventListener('unhandledrejection',function(ev){logE(ev.reason&&ev.reason.message?ev.reason.message:'promise error');});var of=window.fetch;if(of){window.fetch=function(i,init){var origUrl=typeof i==='string'?i:(i&&i.url?i.url:'');if(typeof i==='string')i=rw(i);else if(i&&typeof URL!=='undefined'&&i instanceof URL)i=rw(i.toString());else if(i&&typeof Request!=='undefined'&&i instanceof Request){var nu=rw(i.url);if(nu!==i.url)i=new Request(nu,i);}return of.call(this,i,init).then(function(r){if(!r.ok)logE('HTTP '+r.status+' '+String(origUrl).split('?')[0].slice(-48));return r;},function(e){logE('fetch fail '+String(origUrl).split('?')[0].slice(-48));throw e;});};}var ox=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u){var ou=typeof u==='string'?u:'';arguments[1]=typeof u==='string'?rw(u):u;try{this.addEventListener('load',function(){if(this.status>=400)logE('XHR '+this.status+' '+ou.split('?')[0].slice(-48));});}catch(e){}return ox.apply(this,arguments);};['HTMLScriptElement','HTMLImageElement','HTMLIFrameElement','HTMLMediaElement','HTMLSourceElement'].forEach(function(cls){try{var pr=window[cls]&&window[cls].prototype;if(!pr)return;var d=Object.getOwnPropertyDescriptor(pr,'src');if(d&&d.set){Object.defineProperty(pr,'src',{configurable:true,enumerable:true,get:d.get,set:function(v){return d.set.call(this,rw(v));}});}}catch(e){}});function patchVid(v){try{if(!v||v.dataset._wzP)return;v.dataset._wzP='1';v.muted=true;v.defaultMuted=true;v.playsInline=true;v.autoplay=true;v.setAttribute('muted','');v.setAttribute('playsinline','');v.setAttribute('webkit-playsinline','');v.setAttribute('autoplay','');var tp=function(){try{var pr=v.play();if(pr&&pr.catch)pr.catch(function(){});}catch(e){}};v.addEventListener('loadedmetadata',tp,{once:true});v.addEventListener('canplay',tp,{once:true});v.addEventListener('playing',hideDiag);if(v.readyState>=2){hideDiag();tp();}}catch(e){}}function scanVids(){try{document.querySelectorAll('video').forEach(patchVid);}catch(e){}}function hideDiag(){var el=document.getElementById('wz-tv-diag');if(el)el.style.display='none';}function showDiag(){try{var vids=document.querySelectorAll('video');for(var i=0;i<vids.length;i++){if(vids[i].readyState>=2){hideDiag();return;}}var ifs=document.querySelectorAll('iframe');if(ifs.length>0&&errs.length===0)return;var el=document.getElementById('wz-tv-diag');if(!el){el=document.createElement('div');el.id='wz-tv-diag';el.style.cssText='position:fixed;inset:0;z-index:99999;background:#07131a;color:#e2e8f0;font-family:system-ui,sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:18px;text-align:center;';(document.body||document.documentElement).appendChild(el);}var bodyText=String((document.body&&document.body.innerText)||'').replace(/\\s+/g,' ').trim().slice(0,180);var detail=errs.length>0?errs.join(' · '):(bodyText&&bodyText.indexOf('Player loaded from')<0?bodyText:'No active video stream returned (match may be off-air or player blocked).');el.innerHTML='<div style="font-size:12.5px;font-weight:800;color:#fde68a;">Player loaded from '+H+', no video frames yet</div><div style="font-size:11px;color:#94a3b8;max-width:360px;word-break:break-word;">'+detail.replace(/</g,'&lt;')+'</div><div style="display:flex;gap:8px;margin-top:6px;"><button onclick="window.location.reload()" style="background:#10b981;color:#052e16;border:0;border-radius:6px;padding:6px 12px;font-size:11px;font-weight:800;cursor:pointer;">Retry</button><button onclick="var u=new URL(location.href);u.searchParams.set(\\'alt\\',u.searchParams.get(\\'alt\\')===\\'1\\'?\\'0\\':\\'1\\');location.href=u.toString();" style="background:#1e293b;color:#fff;border:1px solid rgba(255,255,255,.2);border-radius:6px;padding:6px 12px;font-size:11px;font-weight:800;cursor:pointer;">Alt Source</button></div>';}catch(e){}}document.addEventListener('DOMContentLoaded',scanVids);if(window.MutationObserver){try{new MutationObserver(scanVids).observe(document.documentElement,{childList:true,subtree:true});}catch(e){}}setTimeout(scanVids,400);setTimeout(scanVids,1600);setTimeout(showDiag,4500);})();</script>`;
       if (/<head([^>]*)>/i.test(cleaned)) {
         cleaned = cleaned.replace(/<head([^>]*)>/i, `<head$1>${shim}`);
       } else {
@@ -16076,6 +16107,13 @@ async function startServer(): Promise<void> {
         .replace(/\\u002[fF]/g, '/')
         .replace(/\\\//g, '/')
         .replace(/&amp;/g, '&');
+      if (/%3A%2F%2F/i.test(unescaped)) {
+        try {
+          unescaped += `\n${decodeURIComponent(unescaped.replace(/%(?![0-9A-Fa-f]{2})/g, '%25'))}`;
+        } catch {
+          // Ignore malformed percent sequences
+        }
+      }
       const atobMatches = [...unescaped.matchAll(/atob\(\s*['"]([A-Za-z0-9+/=]{20,})['"]\s*\)/g)];
       for (const m of atobMatches) {
         try {
@@ -16093,7 +16131,7 @@ async function startServer(): Promise<void> {
       };
       const hlsMatch = unescaped.match(/(?:https?:)?\/\/[^"'\\\s<>]+\.m3u8[^"'\\\s<>]*/i);
       if (hlsMatch?.[0]) return { hls: normalizeFoundUrl(hlsMatch[0]) };
-      const jsHlsMatch = unescaped.match(/(?:file|source|src|url)\s*[:=]\s*['"]([^'"]+\.m3u8[^'"]*)['"]/i);
+      const jsHlsMatch = unescaped.match(/(?:file|source|src|url|hls|playlist|stream|streamUrl)\s*[:=]\s*['"]([^'"]+\.m3u8[^'"]*)['"]/i);
       if (jsHlsMatch?.[1]) return { hls: normalizeFoundUrl(jsHlsMatch[1]) };
       const mp4Match = unescaped.match(/(?:https?:)?\/\/[^"'\\\s<>]+\.mp4[^"'\\\s<>]*/i);
       if (mp4Match?.[0]) return { mp4: normalizeFoundUrl(mp4Match[0]) };
