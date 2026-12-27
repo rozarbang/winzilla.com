@@ -15664,7 +15664,26 @@ async function startServer(): Promise<void> {
         const probeResult = !rawNativeStream && candidateDirect
           ? await probeDirectEmbeddable(candidateDirect)
           : { allowed: false, reason: '' };
-        const directSafeUrl = probeResult.allowed ? candidateDirect : undefined;
+        let diamondDirectIframe: string | undefined;
+        for (const u of urls) {
+          try {
+            const p = new URL(u);
+            if (
+              p.protocol === 'https:' &&
+              p.hostname.toLowerCase() === diamondHostLower &&
+              p.pathname.toLowerCase().startsWith('/mediaplayer/')
+            ) {
+              p.searchParams.delete('key');
+              p.searchParams.delete('api_key');
+              const clean = p.toString();
+              if (!(cfg.apiKey && clean.includes(cfg.apiKey))) {
+                diamondDirectIframe = clean;
+                break;
+              }
+            }
+          } catch {}
+        }
+        const directSafeUrl = probeResult.allowed ? candidateDirect : diamondDirectIframe;
         if (!sourceHost) {
           try {
             sourceHost = new URL(directSafeUrl || candidateDirect || urls[0] || cfg.baseUrl).hostname.toLowerCase();
@@ -15687,7 +15706,7 @@ async function startServer(): Promise<void> {
           mode: directSafeUrl ? 'direct' : 'proxy',
           sourceHost,
           sourceEndpoint: item.ep,
-          diag: probeResult.reason || (isPublicDirectStream ? 'direct-stream' : 'proxy'),
+          diag: probeResult.reason || (diamondDirectIframe ? 'direct-keyfree-iframe' : isPublicDirectStream ? 'direct-stream' : 'proxy'),
           whitelistedOrigin: appOrigin || null,
         };
         diamondTvCache.set(gmid, { data: tvPayload, fetchedAt: Date.now() });
@@ -15707,14 +15726,14 @@ async function startServer(): Promise<void> {
         const mpUrl = new URL(`${cfg.baseUrl}${mpPath}`);
         mpUrl.searchParams.set('key', cfg.apiKey);
         const mpRes = await fetch(mpUrl.toString(), {
+          signal: AbortSignal.timeout(3500),
           headers: {
             'x-client-license-key': cfg.apiKey,
             'User-Agent':
               'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
             Referer: `${cfg.baseUrl}/`,
-            Accept: 'text/html,application/xhtml+xml,*/*;q=0.8',
+            Accept: 'text/html,application/xhtml+xml,application/json,*/*;q=0.8',
           },
-          signal: AbortSignal.timeout(5000),
         });
         const bodyTxt = mpRes.ok ? await mpRes.text() : '';
         return { mpPath, status: mpRes.status, ok: mpRes.ok, bodyTxt, finalUrl: mpRes.url };
@@ -15735,15 +15754,28 @@ async function startServer(): Promise<void> {
         !/not\s+found|stream\s+offline|no\s+stream/i.test(bodyTxt.slice(0, 400))
       ) {
         if (finalUrl) registerTvStreamHost(finalUrl);
+        let directMpUrl: string | undefined;
+        try {
+          const parsedMp = new URL(`${cfg.baseUrl}${mpPath}`);
+          parsedMp.searchParams.delete('key');
+          parsedMp.searchParams.delete('api_key');
+          const cleanMp = parsedMp.toString();
+          if (parsedMp.protocol === 'https:' && !(cfg.apiKey && cleanMp.includes(cfg.apiKey))) {
+            directMpUrl = cleanMp;
+          }
+        } catch {}
         const tvPayload = {
           gmid,
           available: true,
-          playerUrl: proxyUrl,
+          playerUrl: directMpUrl || proxyUrl,
           proxyUrl,
-          iframeUrl: proxyUrl,
-          altPlayerUrl: altProxyUrl,
-          tvUrl: proxyUrl,
-          mode: 'proxy',
+          iframeUrl: directMpUrl || proxyUrl,
+          altPlayerUrl: directMpUrl ? proxyUrl : altProxyUrl,
+          tvUrl: directMpUrl || proxyUrl,
+          directEmbed: Boolean(directMpUrl),
+          mode: directMpUrl ? 'direct' : 'proxy',
+          sourceHost: new URL(cfg.baseUrl).hostname.toLowerCase(),
+          diag: directMpUrl ? 'direct-keyfree-iframe' : 'proxy',
         };
         diamondTvCache.set(gmid, { data: tvPayload, fetchedAt: Date.now() });
         res.json(tvPayload);
@@ -16528,13 +16560,49 @@ async function startServer(): Promise<void> {
         try {
           const j = JSON.parse(body);
           const nested = extractDiamondTvCandidates(j, cfg.baseUrl, true);
+          // Prefer any third-party HLS/MP4/iframe URLs first
           for (const nu of nested.urls) {
-            if (await resolveAndServeUrl(nu, depth + 1)) return true;
+            try {
+              const pu = new URL(nu);
+              if (pu.hostname.toLowerCase() !== diamondHost || /\.(m3u8|mp4)(\?|$)/i.test(pu.pathname + pu.search)) {
+                if (await resolveAndServeUrl(nu, depth + 1)) return true;
+              }
+            } catch {}
           }
           if (nested.iframeHtml) {
             const extracted = extractStreamOrNestedFromHtml(nested.iframeHtml, cfg.baseUrl);
             if (extracted.hls && (await resolveAndServeUrl(extracted.hls, depth + 1))) return true;
-            if (extracted.iframe && (await resolveAndServeUrl(extracted.iframe, depth + 1))) return true;
+            if (extracted.mp4 && (await resolveAndServeUrl(extracted.mp4, depth + 1))) return true;
+            if (extracted.iframe) {
+              try {
+                const iu = new URL(extracted.iframe);
+                if (iu.hostname.toLowerCase() !== diamondHost) {
+                  if (await resolveAndServeUrl(extracted.iframe, depth + 1)) return true;
+                }
+              } catch {}
+            }
+          }
+          // Key-free Diamond mediaplayer iframe URL (load directly in browser using whitelisted domain + real IP)
+          for (const nu of nested.urls) {
+            try {
+              const pu = new URL(nu);
+              if (
+                pu.protocol === 'https:' &&
+                pu.hostname.toLowerCase() === diamondHost &&
+                pu.pathname.toLowerCase().startsWith('/mediaplayer/')
+              ) {
+                pu.searchParams.delete('key');
+                pu.searchParams.delete('api_key');
+                const cleanUrl = pu.toString();
+                if (!(cfg.apiKey && cleanUrl.includes(cfg.apiKey))) {
+                  sendHtml(renderWrapperHtml(cleanUrl));
+                  return true;
+                }
+              }
+            } catch {}
+          }
+          for (const nu of nested.urls) {
+            if (await resolveAndServeUrl(nu, depth + 1)) return true;
           }
         } catch {
           // Malformed JSON
@@ -16631,7 +16699,7 @@ async function startServer(): Promise<void> {
         const extractFocusSnippet = (txt: string) => {
           const bodyM = txt.match(/<body[^>]*>([\s\S]*?)<\/body>/i);
           const focus = bodyM?.[1] ? bodyM[1] : txt;
-          return redactSafe(focus.replace(/\s+/g, ' ').trim().slice(0, 180));
+          return redactSafe(focus.replace(/\s+/g, ' ').trim().slice(0, 700));
         };
         const inspectProbe = async (label: string, rawUrl: string, refBase?: string): Promise<Record<string, any>> => {
           const t0 = Date.now();
