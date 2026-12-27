@@ -1307,6 +1307,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
   const [matchTvError, setMatchTvError] = useState('');
   const [matchTvFrameReady, setMatchTvFrameReady] = useState(false);
   const [matchTvStalled, setMatchTvStalled] = useState(false);
+  const matchTvAutoSwitchedRef = useRef(false);
   const [scorecardExpanded, setScorecardExpanded] = useState(false);
   const scorecardUserToggledRef = useRef(false);
   const inlineMatchPanelRef = useRef<HTMLElement | null>(null);
@@ -1367,7 +1368,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
       extras?: string;
       partnership?: string;
       lastWicket?: string;
-      overGroups?: Array<{ over: string; runs?: number; balls: string[] }>;
+      overGroups?: Array<{ over: string; runs?: number; balls: string[]; completed?: boolean }>;
       lastBalls?: string[];
       batsmen?: Array<{
         name: string;
@@ -1461,9 +1462,22 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
       setMatchTvStalled(false);
       return;
     }
-    const timer = window.setTimeout(() => setMatchTvStalled(true), 8000);
+    const timer = window.setTimeout(() => {
+      // Auto-switch from direct embed to server proxy once if direct framing stalled/blocked
+      if (matchTvMode === 'direct' && matchTvAltUrl && !matchTvAutoSwitchedRef.current) {
+        matchTvAutoSwitchedRef.current = true;
+        const next = matchTvAltUrl;
+        setMatchTvAltUrl(matchTvUrl);
+        setMatchTvUrl(next);
+        setMatchTvMode('proxy');
+        setMatchTvFrameReady(false);
+        setMatchTvStalled(false);
+        return;
+      }
+      setMatchTvStalled(true);
+    }, 8000);
     return () => window.clearTimeout(timer);
-  }, [matchTvOpen, matchTvUrl, matchTvFrameReady]);
+  }, [matchTvOpen, matchTvUrl, matchTvFrameReady, matchTvMode, matchTvAltUrl]);
 
   useEffect(() => {
     if (!selectedMatchId) return;
@@ -1913,6 +1927,12 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
           !cancelled &&
           (runners || bmRunners || miniBmRunners || tossRunners || fancyLines.length > 0 || marketBallRunning || marketStatusLabel)
         ) {
+          const prevBallRun = prevMarketBallRunningRef;
+          const ballJustEnded = prevBallRun && !marketBallRunning;
+          prevMarketBallRunningRef = marketBallRunning;
+          if (ballJustEnded) {
+            void fetchLiveScore();
+          }
           const changed = new Set<string>();
           const track = (group: string, list?: OddsRunner[]) => {
             if (!list) return;
@@ -1962,12 +1982,15 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
       }
     };
 
+    let prevMarketBallRunningRef = false;
     let scoreInFlight = false;
     let scoreReqSeq = 0;
     const fetchLiveScore = async (force = false) => {
       if (scoreInFlight && !force) return;
       scoreInFlight = true;
       const mySeq = ++scoreReqSeq;
+      const abortCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const abortTimer = abortCtrl ? window.setTimeout(() => abortCtrl.abort(), 3500) : null;
       try {
         const scQs = new URLSearchParams();
         if (force) scQs.set('refresh', '1');
@@ -1975,7 +1998,8 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
         if (baseSelectedMatch.runners?.[0]?.name) scQs.set('t1', baseSelectedMatch.runners[0].name);
         if (baseSelectedMatch.runners?.[1]?.name) scQs.set('t2', baseSelectedMatch.runners[1].name);
         const res = await fetch(
-          `/api/diamond/sports/scoreboard/${encodeURIComponent(gmid)}${scQs.toString() ? `?${scQs.toString()}` : ''}`
+          `/api/diamond/sports/scoreboard/${encodeURIComponent(gmid)}${scQs.toString() ? `?${scQs.toString()}` : ''}`,
+          abortCtrl ? { signal: abortCtrl.signal } : undefined
         );
         if (!res.ok || cancelled || mySeq !== scoreReqSeq) return;
         const json = await res.json();
@@ -2103,6 +2127,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
       } catch {
         // Ignore transient scoreboard polling failures
       } finally {
+        if (abortTimer !== null) window.clearTimeout(abortTimer);
         if (mySeq === scoreReqSeq) scoreInFlight = false;
       }
     };
@@ -2110,7 +2135,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
     void fetchLiveOdds();
     void fetchLiveScore();
     const oddsTimer = setInterval(() => void fetchLiveOdds(), 500);
-    const scoreTimer = setInterval(() => void fetchLiveScore(), 700);
+    const scoreTimer = setInterval(() => void fetchLiveScore(), 500);
     return () => {
       cancelled = true;
       clearInterval(oddsTimer);
@@ -4757,6 +4782,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                     setMatchTvFrameReady(false);
                     setMatchTvStalled(false);
                     setMatchTvError('');
+                    matchTvAutoSwitchedRef.current = false;
                     const sportEtMap: Record<string, string> = {
                       cricket: '4',
                       football: '1',
@@ -4768,10 +4794,11 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                     };
                     const tvEtId = sportEtMap[selectedMatch.sport] || '';
                     try {
+                      const tvQs = new URLSearchParams();
+                      if (forceReload) tvQs.set('refresh', '1');
+                      if (tvEtId) tvQs.set('etId', tvEtId);
                       const res = await fetch(
-                        `/api/diamond/sports/tv/${encodeURIComponent(gmid)}?refresh=1${
-                          tvEtId ? `&etId=${encodeURIComponent(tvEtId)}` : ''
-                        }`
+                        `/api/diamond/sports/tv/${encodeURIComponent(gmid)}${tvQs.toString() ? `?${tvQs.toString()}` : ''}`
                       );
                       const json = await res.json().catch(() => null);
                       const safeUrl = sanitizeExternalHref(
@@ -5354,9 +5381,19 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                   <React.Fragment key={`${grp.over}-${gIdx}`}>
                                     {gIdx > 0 && <span className="h-5 w-px bg-white/25 shrink-0" />}
                                     <div className="flex items-center gap-1.5 shrink-0">
-                                      <span className="text-[11.5px] font-bold text-slate-100 whitespace-nowrap tabular-nums">
-                                        {grp.over}
-                                        {grp.runs !== undefined ? ` (${grp.runs})` : ''}
+                                      <span className="text-[11.5px] font-bold text-slate-100 whitespace-nowrap tabular-nums flex items-center gap-1">
+                                        <span>
+                                          {grp.over}
+                                          {grp.runs !== undefined ? ` (${grp.runs})` : ''}
+                                        </span>
+                                        {(grp as any).completed && gIdx === 0 && (
+                                          <span
+                                            className="px-1 py-px rounded bg-emerald-500/25 border border-emerald-400/50 text-[8.5px] font-extrabold text-emerald-200 uppercase leading-none"
+                                            title="Over Complete"
+                                          >
+                                            END
+                                          </span>
+                                        )}
                                       </span>
                                       {grp.balls.map((b, bIdx) => (
                                         <span
@@ -5366,7 +5403,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                           {b}
                                         </span>
                                       ))}
-                                      {gIdx === 0 && sc?.ballRunning && (
+                                      {gIdx === 0 && isLiveBallRunning && (
                                         <span
                                           className="w-6 h-6 rounded-full bg-amber-400 border border-amber-100 text-slate-950 text-[9px] font-extrabold flex items-center justify-center shrink-0 animate-pulse"
                                           title="Ball Running"
@@ -6276,6 +6313,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                 title={`${selectedMatch.title} TV`}
                                 className="w-full h-[250px] sm:h-[340px] border-0 block bg-[#061016]"
                                 allowFullScreen
+                                referrerPolicy={matchTvMode === 'direct' ? 'no-referrer' : 'strict-origin-when-cross-origin'}
                                 allow="autoplay; encrypted-media; fullscreen; picture-in-picture"
                               />
                               <div className="bg-[#0b181f] text-slate-300 px-3 py-1 flex items-center justify-between text-[10px]">
