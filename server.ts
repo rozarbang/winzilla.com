@@ -18693,17 +18693,6 @@ async function startServer(): Promise<void> {
         let effectiveDecision = decision;
         let moSettleReason = 'Auto-Settled';
         let moSettleActor = 'AUTO_RESULT_CALLBACK';
-        if (!effectiveDecision.decided && isMatchDeadForMo && openMoBmBets.length > 0) {
-          const deadSince = diamondMatchDeadSince.get(autoSettleKey);
-          const nowMsPre = Date.now();
-          const oldestMoPlacedMs = Math.min(...openMoBmBets.map((b) => Date.parse(b.placedAt) || nowMsPre));
-          const deadWaitMs = isVirtualMatchPre ? 45_000 : 2 * 60_000;
-          if (deadSince && nowMsPre - deadSince >= deadWaitMs && nowMsPre - oldestMoPlacedMs >= 30_000) {
-            effectiveDecision = { decided: true, isVoid: true, rawWinnerCandidates: [] };
-            moSettleReason = 'Match Ended · Exposure Auto-Cleared (VOID)';
-            moSettleActor = 'AUTO_EXPOSURE_RECONCILE';
-          }
-        }
 
         if (
           effectiveDecision.decided &&
@@ -18833,34 +18822,7 @@ async function startServer(): Promise<void> {
               }
             }
 
-            // Auto-clear ended/archived match Fancy OR completed over-session that left live feed & has no upstream score
             let settleReason = 'Fancy Auto-Settled';
-            const nowMs = Date.now();
-            const oldestPlacedMs = Math.min(
-              ...sBets.map((b) => Date.parse(b.placedAt) || nowMs)
-            );
-            if (!fRes.decided && isMatchArchivedOrOver && !gdStillHasActiveOdds) {
-              if (nowMs - oldestPlacedMs >= minStaleAgeMs) {
-                fRes = { decided: true, isVoid: true };
-                settleReason = 'Match Over · Fancy Auto-Cleared (VOID)';
-              }
-            } else if (!fRes.decided && (!liveGdFancy || liveGdFancy.locked)) {
-              const missingSince = diamondFancyMissingSince.get(fSettleKey);
-              const overMatch = sKey.match(/(?:^|\b)(?:ONLY\s*)?(\d{1,2})\s*OVER/i);
-              const targetOver = overMatch ? Number(overMatch[1]) : null;
-              const overPassed = Boolean(
-                targetOver !== null && liveOverNum !== null && liveOverNum >= targetOver + 1
-              );
-              const missingWaitMs = overPassed
-                ? (isVirtualMatch ? 2 * 60_000 : 3 * 60_000)
-                : (isVirtualMatch ? 4 * 60_000 : 8 * 60_000);
-              if (missingSince && nowMs - missingSince >= missingWaitMs && nowMs - oldestPlacedMs >= 2 * 60_000) {
-                fRes = { decided: true, isVoid: true };
-                settleReason = overPassed
-                  ? `Over ${targetOver} Completed · Fancy Auto-Cleared (VOID)`
-                  : 'Session Closed · Fancy Auto-Cleared (VOID)';
-              }
-            }
 
             if (!fRes.decided) continue;
             diamondFancyMissingSince.delete(fSettleKey);
