@@ -1617,10 +1617,31 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
   }, [matchTvMuted]);
 
   useEffect(() => {
+    if (!matchTvOpen) return;
+    const onTvMsg = (ev: MessageEvent) => {
+      if (ev?.data && ev.data.type === 'wz-tv-ready') {
+        setMatchTvFrameReady(true);
+        setMatchTvStalled(false);
+      }
+    };
+    window.addEventListener('message', onTvMsg);
+    return () => window.removeEventListener('message', onTvMsg);
+  }, [matchTvOpen]);
+
+  useEffect(() => {
     if (!matchTvOpen || matchTvStreamType === 'hls' || matchTvStreamType === 'mp4' || !matchTvUrl || matchTvFrameReady) {
       setMatchTvStalled(false);
       return;
     }
+    // Same-origin proxy player handles its own loading/notice UI; reveal it promptly so slow nested
+    // third-party assets can never keep the black React spinner covering the actual video/diagnostic card.
+    const revealTimer =
+      matchTvMode === 'proxy'
+        ? window.setTimeout(() => {
+            setMatchTvFrameReady(true);
+            setMatchTvStalled(false);
+          }, 2500)
+        : null;
     const timer = window.setTimeout(() => {
       // Auto-switch from direct embed to server proxy once if direct framing stalled/blocked
       if (matchTvMode === 'direct' && matchTvAltUrl && !matchTvAutoSwitchedRef.current) {
@@ -1635,7 +1656,10 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
       }
       setMatchTvStalled(true);
     }, 8000);
-    return () => window.clearTimeout(timer);
+    return () => {
+      if (revealTimer) window.clearTimeout(revealTimer);
+      window.clearTimeout(timer);
+    };
   }, [matchTvOpen, matchTvStreamType, matchTvUrl, matchTvFrameReady, matchTvMode, matchTvAltUrl]);
 
   useEffect(() => {

@@ -15992,9 +15992,14 @@ async function startServer(): Promise<void> {
 
     const sendHtml = (html: string, status = 200) => {
       res.removeHeader('X-Frame-Options');
+      res.removeHeader('Content-Security-Policy');
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
       res.setHeader('Cache-Control', 'no-store');
-      res.status(status).send(html);
+      const readyPing = `<script>try{window.parent&&window.parent.postMessage({type:'wz-tv-ready'},'*');}catch(e){}</script>`;
+      const patched = /<head([^>]*)>/i.test(html)
+        ? html.replace(/<head([^>]*)>/i, `<head$1>${readyPing}`)
+        : `${readyPing}${html}`;
+      res.status(status).send(patched);
     };
 
     const renderWrapperHtml = (embedUrl: string) => {
@@ -16243,9 +16248,29 @@ async function startServer(): Promise<void> {
         return true;
       }
 
-      const body = await resp.text();
-      if (!body || body.trim().length < 15) return false;
-      if (/"success"\s*:\s*false/i.test(body.slice(0, 300))) return false;
+      let body = '';
+      try {
+        const remMs = Math.max(800, deadlineAt - Date.now());
+        body = await Promise.race([
+          resp.text(),
+          new Promise<string>((_, rej) => setTimeout(() => rej(new Error('body-timeout')), remMs)),
+        ]);
+      } catch {
+        attemptLogs.push(`${target.hostname}:body-timeout`);
+        if (!isDiamondTarget && target.protocol === 'https:') {
+          sendHtml(renderWrapperHtml(target.toString()));
+          return true;
+        }
+        return false;
+      }
+      if (!body || body.trim().length < 15) {
+        attemptLogs.push(`${target.hostname}:empty`);
+        return false;
+      }
+      if (/"success"\s*:\s*false/i.test(body.slice(0, 300))) {
+        attemptLogs.push(`${target.hostname}:success-false`);
+        return false;
+      }
 
       if (ct.includes('json')) {
         try {
