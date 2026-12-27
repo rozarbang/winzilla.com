@@ -16069,12 +16069,59 @@ async function startServer(): Promise<void> {
           return absOrRel;
         }
       };
+      cleaned = cleaned.replace(/<iframe\b([^>]*)>/gi, (_m, attrs) => {
+        let a = attrs || '';
+        if (!/\breferrerpolicy=/i.test(a)) a += ' referrerpolicy="origin"';
+        if (!/\ballow=/i.test(a)) a += ' allow="autoplay; encrypted-media; fullscreen; picture-in-picture"';
+        return `<iframe${a}>`;
+      });
+      cleaned = cleaned.replace(
+        /<iframe\b([^>]*?)\bsrc=(["'])([^"']+)\2/gi,
+        (fullMatch, attrs, q, val) => {
+          try {
+            const abs = val.startsWith('//')
+              ? `https:${val}`
+              : val.startsWith('/')
+              ? `${origin}${val}`
+              : val;
+            const u = new URL(abs);
+            if (
+              u.protocol === 'https:' &&
+              u.hostname.toLowerCase() !== diamondHost &&
+              !(cfg.apiKey && abs.includes(cfg.apiKey)) &&
+              !/[?&](?:key|api_key)=/i.test(u.search)
+            ) {
+              return `<iframe${attrs}src=${q}${u.toString()}${q}`;
+            }
+          } catch {}
+          return fullMatch;
+        }
+      );
       cleaned = cleaned.replace(
         /(src|href|poster)=(["'])([^"']+)\2/gi,
         (_m, attr, q, val) => {
           if (/^\s*javascript:/i.test(val)) return `${attr}=${q}#${q}`;
           if (/^(?:data:|blob:|mailto:|#|\/api\/diamond\/sports\/tv-asset)/i.test(val)) {
             return `${attr}=${q}${val}${q}`;
+          }
+          // Preserve direct non-Diamond HTTPS iframe URLs already kept above
+          if (attr.toLowerCase() === 'src') {
+            try {
+              const u = new URL(val);
+              if (
+                u.protocol === 'https:' &&
+                u.hostname.toLowerCase() !== diamondHost &&
+                !(cfg.apiKey && val.includes(cfg.apiKey)) &&
+                !/[?&](?:key|api_key)=/i.test(u.search) &&
+                !PUBLIC_CDNS.has(u.hostname.toLowerCase())
+              ) {
+                const idx = cleaned.indexOf(_m);
+                const before = idx >= 0 ? cleaned.slice(Math.max(0, idx - 80), idx) : '';
+                if (/<iframe\b[^>]*$/i.test(before)) {
+                  return `${attr}=${q}${u.toString()}${q}`;
+                }
+              }
+            } catch {}
           }
           return `${attr}=${q}${toProxy(val)}${q}`;
         }
@@ -16093,7 +16140,7 @@ async function startServer(): Promise<void> {
           return 'upstream';
         }
       })();
-      const shim = `<script>(function(){var O=${JSON.stringify(origin)};var H=${JSON.stringify(safeOriginLabel)};var PUB=['cdn.jsdelivr.net','cdnjs.cloudflare.com','unpkg.com','fonts.googleapis.com','fonts.gstatic.com','vjs.zencdn.net','cdn.plyr.io','ajax.googleapis.com','code.jquery.com'];var errs=[];function logE(t){try{t=String(t||'').replace(/key=[^&\\s]+/gi,'key=[x]').slice(0,120);if(t&&errs.indexOf(t)<0&&errs.length<5)errs.push(t);}catch(e){}}function rw(u){try{if(!u||typeof u!=='string')return u;if(/^\\s*(?:data:|blob:|javascript:|mailto:|#)/i.test(u))return u;if(u.indexOf('/api/diamond/sports/tv-asset')===0)return u;var p=new URL(u,O+'/');if(p.protocol!=='http:'&&p.protocol!=='https:')return u;if(PUB.indexOf(p.hostname.toLowerCase())>=0)return p.toString();p.searchParams.delete('key');p.searchParams.delete('api_key');return '/api/diamond/sports/tv-asset?u='+encodeURIComponent(p.toString());}catch(e){return u;}}window.addEventListener('error',function(ev){logE(ev.message||(ev.target&&(ev.target.src||ev.target.href)?('load fail: '+String(ev.target.src||ev.target.href).split('?')[0].slice(-60)):'script error'));},true);window.addEventListener('unhandledrejection',function(ev){logE(ev.reason&&ev.reason.message?ev.reason.message:'promise error');});var of=window.fetch;if(of){window.fetch=function(i,init){var origUrl=typeof i==='string'?i:(i&&i.url?i.url:'');if(typeof i==='string')i=rw(i);else if(i&&typeof URL!=='undefined'&&i instanceof URL)i=rw(i.toString());else if(i&&typeof Request!=='undefined'&&i instanceof Request){var nu=rw(i.url);if(nu!==i.url)i=new Request(nu,i);}return of.call(this,i,init).then(function(r){if(!r.ok)logE('HTTP '+r.status+' '+String(origUrl).split('?')[0].slice(-48));return r;},function(e){logE('fetch fail '+String(origUrl).split('?')[0].slice(-48));throw e;});};}var ox=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u){var ou=typeof u==='string'?u:'';arguments[1]=typeof u==='string'?rw(u):u;try{this.addEventListener('load',function(){if(this.status>=400)logE('XHR '+this.status+' '+ou.split('?')[0].slice(-48));});}catch(e){}return ox.apply(this,arguments);};['HTMLScriptElement','HTMLImageElement','HTMLIFrameElement','HTMLMediaElement','HTMLSourceElement'].forEach(function(cls){try{var pr=window[cls]&&window[cls].prototype;if(!pr)return;var d=Object.getOwnPropertyDescriptor(pr,'src');if(d&&d.set){Object.defineProperty(pr,'src',{configurable:true,enumerable:true,get:d.get,set:function(v){return d.set.call(this,rw(v));}});}}catch(e){}});function patchVid(v){try{if(!v||v.dataset._wzP)return;v.dataset._wzP='1';v.muted=true;v.defaultMuted=true;v.playsInline=true;v.autoplay=true;v.setAttribute('muted','');v.setAttribute('playsinline','');v.setAttribute('webkit-playsinline','');v.setAttribute('autoplay','');var tp=function(){try{var pr=v.play();if(pr&&pr.catch)pr.catch(function(){});}catch(e){}};v.addEventListener('loadedmetadata',tp,{once:true});v.addEventListener('canplay',tp,{once:true});v.addEventListener('playing',hideDiag);if(v.readyState>=2){hideDiag();tp();}}catch(e){}}function scanVids(){try{document.querySelectorAll('video').forEach(patchVid);}catch(e){}}function hideDiag(){var el=document.getElementById('wz-tv-diag');if(el)el.style.display='none';}function showDiag(){try{var vids=document.querySelectorAll('video');for(var i=0;i<vids.length;i++){if(vids[i].readyState>=2){hideDiag();return;}}var ifs=document.querySelectorAll('iframe');if(ifs.length>0&&errs.length===0)return;var el=document.getElementById('wz-tv-diag');if(!el){el=document.createElement('div');el.id='wz-tv-diag';el.style.cssText='position:fixed;inset:0;z-index:99999;background:#07131a;color:#e2e8f0;font-family:system-ui,sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:18px;text-align:center;';(document.body||document.documentElement).appendChild(el);}var bodyText=String((document.body&&document.body.innerText)||'').replace(/\\s+/g,' ').trim().slice(0,180);var detail=errs.length>0?errs.join(' · '):(bodyText&&bodyText.indexOf('Player loaded from')<0?bodyText:'No active video stream returned (match may be off-air or player blocked).');el.innerHTML='<div style="font-size:12.5px;font-weight:800;color:#fde68a;">Player loaded from '+H+', no video frames yet</div><div style="font-size:11px;color:#94a3b8;max-width:360px;word-break:break-word;">'+detail.replace(/</g,'&lt;')+'</div><div style="display:flex;gap:8px;margin-top:6px;"><button onclick="window.location.reload()" style="background:#10b981;color:#052e16;border:0;border-radius:6px;padding:6px 12px;font-size:11px;font-weight:800;cursor:pointer;">Retry</button><button onclick="var u=new URL(location.href);u.searchParams.set(\\'alt\\',u.searchParams.get(\\'alt\\')===\\'1\\'?\\'0\\':\\'1\\');location.href=u.toString();" style="background:#1e293b;color:#fff;border:1px solid rgba(255,255,255,.2);border-radius:6px;padding:6px 12px;font-size:11px;font-weight:800;cursor:pointer;">Alt Source</button></div>';}catch(e){}}document.addEventListener('DOMContentLoaded',scanVids);if(window.MutationObserver){try{new MutationObserver(scanVids).observe(document.documentElement,{childList:true,subtree:true});}catch(e){}}setTimeout(scanVids,400);setTimeout(scanVids,1600);setTimeout(showDiag,4500);})();</script>`;
+      const shim = `<script>(function(){var O=${JSON.stringify(origin)};var H=${JSON.stringify(safeOriginLabel)};var DH=${JSON.stringify(diamondHost)};var PUB=['cdn.jsdelivr.net','cdnjs.cloudflare.com','unpkg.com','fonts.googleapis.com','fonts.gstatic.com','vjs.zencdn.net','cdn.plyr.io','ajax.googleapis.com','code.jquery.com'];var errs=[];function logE(t){try{t=String(t||'').replace(/key=[^&\\s]+/gi,'key=[x]').slice(0,120);if(t&&errs.indexOf(t)<0&&errs.length<5)errs.push(t);}catch(e){}}function rw(u,keepDirectIframe){try{if(!u||typeof u!=='string')return u;if(/^\\s*(?:data:|blob:|javascript:|mailto:|#)/i.test(u))return u;if(u.indexOf('/api/diamond/sports/tv-asset')===0)return u;var p=new URL(u,O+'/');if(p.protocol!=='http:'&&p.protocol!=='https:')return u;var hl=p.hostname.toLowerCase();if(PUB.indexOf(hl)>=0)return p.toString();if(keepDirectIframe&&p.protocol==='https:'&&hl!==DH&&!/[?&](?:key|api_key)=/i.test(p.search))return p.toString();p.searchParams.delete('key');p.searchParams.delete('api_key');return '/api/diamond/sports/tv-asset?u='+encodeURIComponent(p.toString());}catch(e){return u;}}window.addEventListener('error',function(ev){logE(ev.message||(ev.target&&(ev.target.src||ev.target.href)?('load fail: '+String(ev.target.src||ev.target.href).split('?')[0].slice(-60)):'script error'));},true);window.addEventListener('unhandledrejection',function(ev){logE(ev.reason&&ev.reason.message?ev.reason.message:'promise error');});var of=window.fetch;if(of){window.fetch=function(i,init){var origUrl=typeof i==='string'?i:(i&&i.url?i.url:'');if(typeof i==='string')i=rw(i,false);else if(i&&typeof URL!=='undefined'&&i instanceof URL)i=rw(i.toString(),false);else if(i&&typeof Request!=='undefined'&&i instanceof Request){var nu=rw(i.url,false);if(nu!==i.url)i=new Request(nu,i);}return of.call(this,i,init).then(function(r){if(!r.ok)logE('HTTP '+r.status+' '+String(origUrl).split('?')[0].slice(-48));return r;},function(e){logE('fetch fail '+String(origUrl).split('?')[0].slice(-48));throw e;});};}var ox=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u){var ou=typeof u==='string'?u:'';arguments[1]=typeof u==='string'?rw(u,false):u;try{this.addEventListener('load',function(){if(this.status>=400)logE('XHR '+this.status+' '+ou.split('?')[0].slice(-48));});}catch(e){}return ox.apply(this,arguments);};['HTMLScriptElement','HTMLImageElement','HTMLIFrameElement','HTMLMediaElement','HTMLSourceElement'].forEach(function(cls){try{var pr=window[cls]&&window[cls].prototype;if(!pr)return;var isIf=cls==='HTMLIFrameElement';var d=Object.getOwnPropertyDescriptor(pr,'src');if(d&&d.set){Object.defineProperty(pr,'src',{configurable:true,enumerable:true,get:d.get,set:function(v){if(isIf){try{this.setAttribute('referrerpolicy','origin');}catch(e){}}return d.set.call(this,rw(v,isIf));}});}}catch(e){}});function patchVid(v){try{if(!v||v.dataset._wzP)return;v.dataset._wzP='1';v.muted=true;v.defaultMuted=true;v.playsInline=true;v.autoplay=true;v.setAttribute('muted','');v.setAttribute('playsinline','');v.setAttribute('webkit-playsinline','');v.setAttribute('autoplay','');var tp=function(){try{var pr=v.play();if(pr&&pr.catch)pr.catch(function(){});}catch(e){}};v.addEventListener('loadedmetadata',tp,{once:true});v.addEventListener('canplay',tp,{once:true});v.addEventListener('playing',hideDiag);if(v.readyState>=2){hideDiag();tp();}}catch(e){}}function scanVids(){try{document.querySelectorAll('video').forEach(patchVid);}catch(e){}}function hideDiag(){var el=document.getElementById('wz-tv-diag');if(el)el.style.display='none';}function showDiag(){try{var vids=document.querySelectorAll('video');for(var i=0;i<vids.length;i++){if(vids[i].readyState>=2){hideDiag();return;}}var ifs=document.querySelectorAll('iframe');if(ifs.length>0&&errs.length===0){var bar=document.getElementById('wz-if-bar');if(!bar){bar=document.createElement('div');bar.id='wz-if-bar';bar.style.cssText='position:fixed;left:8px;right:8px;bottom:8px;z-index:99998;background:rgba(7,19,26,.82);color:#e2e8f0;font-family:system-ui,sans-serif;font-size:10px;padding:4px 8px;border-radius:4px;border:1px solid rgba(255,255,255,.15);display:flex;align-items:center;justify-content:space-between;gap:8px;';var fHost='nested-frame';try{var fs=ifs[0].getAttribute('src')||'';if(fs.indexOf('u=')>=0){var uu=new URLSearchParams(fs.split('?')[1]).get('u');if(uu)fHost=new URL(uu).hostname;}else if(/^https?:/i.test(fs)){fHost=new URL(fs).hostname;}}catch(e){}bar.innerHTML='<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">Frame: '+fHost+' (if black, provider may block embed/domain)</span><button onclick="var u=new URL(location.href);u.searchParams.set(\\'alt\\',u.searchParams.get(\\'alt\\')===\\'1\\'?\\'0\\':\\'1\\');location.href=u.toString();" style="background:#10b981;color:#052e16;border:0;border-radius:3px;padding:2px 6px;font-size:9.5px;font-weight:800;cursor:pointer;flex-shrink:0;">Alt</button>';(document.body||document.documentElement).appendChild(bar);}return;}var el=document.getElementById('wz-tv-diag');if(!el){el=document.createElement('div');el.id='wz-tv-diag';el.style.cssText='position:fixed;inset:0;z-index:99999;background:#07131a;color:#e2e8f0;font-family:system-ui,sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:18px;text-align:center;';(document.body||document.documentElement).appendChild(el);}var bodyText=String((document.body&&document.body.innerText)||'').replace(/\\s+/g,' ').trim().slice(0,180);var detail=errs.length>0?errs.join(' · '):(bodyText&&bodyText.indexOf('Player loaded from')<0?bodyText:'No active video stream returned (match may be off-air or player blocked).');el.innerHTML='<div style="font-size:12.5px;font-weight:800;color:#fde68a;">Player loaded from '+H+', no video frames yet</div><div style="font-size:11px;color:#94a3b8;max-width:360px;word-break:break-word;">'+detail.replace(/</g,'&lt;')+'</div><div style="display:flex;gap:8px;margin-top:6px;"><button onclick="window.location.reload()" style="background:#10b981;color:#052e16;border:0;border-radius:6px;padding:6px 12px;font-size:11px;font-weight:800;cursor:pointer;">Retry</button><button onclick="var u=new URL(location.href);u.searchParams.set(\\'alt\\',u.searchParams.get(\\'alt\\')===\\'1\\'?\\'0\\':\\'1\\');location.href=u.toString();" style="background:#1e293b;color:#fff;border:1px solid rgba(255,255,255,.2);border-radius:6px;padding:6px 12px;font-size:11px;font-weight:800;cursor:pointer;">Alt Source</button></div>';}catch(e){}}document.addEventListener('DOMContentLoaded',scanVids);if(window.MutationObserver){try{new MutationObserver(scanVids).observe(document.documentElement,{childList:true,subtree:true});}catch(e){}}setTimeout(scanVids,400);setTimeout(scanVids,1600);setTimeout(showDiag,4500);})();</script>`;
       if (/<head([^>]*)>/i.test(cleaned)) {
         cleaned = cleaned.replace(/<head([^>]*)>/i, `<head$1>${shim}`);
       } else {
@@ -16402,6 +16449,65 @@ async function startServer(): Promise<void> {
         preferAlt && candidateUrls.length > 1
           ? [...candidateUrls.slice(1), candidateUrls[0]]
           : candidateUrls;
+
+      if (req.query.inspect === '1') {
+        const redactSafe = (txt: string) => {
+          let out = cfg.apiKey ? txt.split(cfg.apiKey).join('[REDACTED]') : txt;
+          out = out.replace(/([?&](?:key|api_key|token|sign|sig)=)[^&"'\\\s<>]+/gi, '$1[REDACTED]');
+          return out;
+        };
+        const reports = await Promise.all(
+          orderedCandidates.slice(0, 5).map(async (rawUrl) => {
+            try {
+              const u = await assertSafePublicUrl(rawUrl);
+              const isDia = u.hostname.toLowerCase() === diamondHost;
+              if (isDia && !u.searchParams.get('key')) u.searchParams.set('key', cfg.apiKey);
+              const r = await fetch(u.toString(), {
+                redirect: 'follow',
+                headers: {
+                  'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36',
+                  Referer: isDia ? `${cfg.baseUrl}/` : `${u.origin}/`,
+                  ...(isDia ? { 'x-client-license-key': cfg.apiKey } : {}),
+                },
+                signal: AbortSignal.timeout(3500),
+              });
+              const txt = await r.text().catch(() => '');
+              const xfo = r.headers.get('x-frame-options') || '';
+              const csp = r.headers.get('content-security-policy') || '';
+              const ifM = txt.match(/<iframe[^>]+src=["']([^"']+)["']/i);
+              let iframeHost = '';
+              if (ifM?.[1]) {
+                try {
+                  iframeHost = new URL(ifM[1].startsWith('//') ? `https:${ifM[1]}` : ifM[1], u.origin).hostname;
+                } catch {}
+              }
+              return {
+                host: u.hostname,
+                path: u.pathname,
+                status: r.status,
+                ct: String(r.headers.get('content-type') || '').split(';')[0],
+                xfo: xfo || null,
+                hasCsp: Boolean(csp),
+                bodyLen: txt.length,
+                hasVideo: /<video/i.test(txt),
+                hasIframe: /<iframe/i.test(txt),
+                iframeHost: iframeHost || null,
+                hasM3u8: /\.m3u8/i.test(txt),
+                hasMp4: /\.mp4/i.test(txt),
+                snippet: redactSafe(txt.replace(/\s+/g, ' ').trim().slice(0, 140)),
+              };
+            } catch (e: any) {
+              let host = 'unknown';
+              try {
+                host = new URL(rawUrl).hostname;
+              } catch {}
+              return { host, error: redactSafe(String(e?.message || 'fetch-failed')).slice(0, 80) };
+            }
+          })
+        );
+        res.json({ gmid, ok: true, count: orderedCandidates.length, reports });
+        return;
+      }
 
       for (const rawTarget of orderedCandidates) {
         if (await resolveAndServeUrl(rawTarget, 0)) return;

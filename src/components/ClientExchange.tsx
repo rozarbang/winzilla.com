@@ -1312,6 +1312,8 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
   const [matchTvProxyStreamUrl, setMatchTvProxyStreamUrl] = useState<string | null>(null);
   const [matchTvSourceHost, setMatchTvSourceHost] = useState('');
   const [matchTvDiag, setMatchTvDiag] = useState('');
+  const [matchTvInspectText, setMatchTvInspectText] = useState('');
+  const [matchTvInspectLoading, setMatchTvInspectLoading] = useState(false);
   const [matchTvMuted, setMatchTvMuted] = useState(true);
   const [matchTvVideoReady, setMatchTvVideoReady] = useState(false);
   const [matchTvVideoError, setMatchTvVideoError] = useState('');
@@ -1461,6 +1463,8 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
     setMatchTvProxyStreamUrl(null);
     setMatchTvSourceHost('');
     setMatchTvDiag('');
+    setMatchTvInspectText('');
+    setMatchTvInspectLoading(false);
     setMatchTvMuted(true);
     setMatchTvVideoReady(false);
     setMatchTvVideoError('');
@@ -6537,6 +6541,45 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                               )}
                               <button
                                 type="button"
+                                onClick={async () => {
+                                  if (matchTvInspectText) {
+                                    setMatchTvInspectText('');
+                                    return;
+                                  }
+                                  const prefix = `dm-${selectedMatch.sport}-`;
+                                  const gmid = selectedMatch.id.startsWith(prefix) ? selectedMatch.id.slice(prefix.length) : '';
+                                  if (!gmid) return;
+                                  setMatchTvInspectLoading(true);
+                                  try {
+                                    const r = await fetch(`/api/diamond/sports/tv-player/${encodeURIComponent(gmid)}?inspect=1`);
+                                    const j = await r.json().catch(() => null);
+                                    if (j?.reports && Array.isArray(j.reports)) {
+                                      setMatchTvInspectText(
+                                        j.reports
+                                          .slice(0, 4)
+                                          .map((x: any) =>
+                                            x.error
+                                              ? `${x.host}: ERR(${x.error})`
+                                              : `${x.host}${x.path} [${x.status} ${x.ct || ''} ${x.bodyLen}b${x.xfo ? ` xfo:${x.xfo}` : ''}${x.hasVideo ? ' VIDEO' : ''}${x.hasM3u8 ? ' M3U8' : ''}${x.hasIframe ? ` IFRAME:${x.iframeHost || '?'}` : ''}] ${x.snippet || ''}`
+                                          )
+                                          .join(' || ')
+                                      );
+                                    } else {
+                                      setMatchTvInspectText(`Check status ${r.status}: ${j?.error || 'no report'}`);
+                                    }
+                                  } catch {
+                                    setMatchTvInspectText('Inspect request failed.');
+                                  } finally {
+                                    setMatchTvInspectLoading(false);
+                                  }
+                                }}
+                                className="px-1.5 py-0.5 rounded bg-sky-500/30 hover:bg-sky-500/50 text-[10px] font-extrabold uppercase whitespace-nowrap"
+                                title="Check TV Source"
+                              >
+                                {matchTvInspectLoading ? '...' : 'Check'}
+                              </button>
+                              <button
+                                type="button"
                                 onClick={() => setMatchTvOpen(false)}
                                 className="px-1.5 py-0.5 rounded bg-black/25 hover:bg-black/45 text-[10px] font-extrabold"
                                 title="Close TV"
@@ -6545,6 +6588,11 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                               </button>
                             </div>
                           </div>
+                          {matchTvInspectText && (
+                            <div className="bg-[#0f172a] border-b border-slate-700 px-3 py-1.5 text-[10px] font-mono text-amber-200 break-words select-all">
+                              {matchTvInspectText}
+                            </div>
+                          )}
                           {matchTvLoading ? (
                             <div className="w-full aspect-video min-h-[240px] max-h-[380px] bg-black flex flex-col items-center justify-center gap-2 text-xs text-slate-200">
                               <div className="w-5 h-5 border-2 border-emerald-400 border-t-transparent rounded-full animate-spin" />
