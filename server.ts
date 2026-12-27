@@ -15805,7 +15805,7 @@ async function startServer(): Promise<void> {
       }
       const storedParent = getTvHostReferer(targetHost);
       const effectiveRef = isDiamondTarget
-        ? reqAppOrigin || cfg.baseUrl
+        ? cfg.baseUrl
         : storedParent && storedParent !== cfg.baseUrl
         ? storedParent
         : reqAppOrigin || target.origin;
@@ -15813,7 +15813,7 @@ async function startServer(): Promise<void> {
         'User-Agent':
           'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
         Referer: `${effectiveRef.replace(/\/+$/, '')}/`,
-        Origin: effectiveRef.replace(/\/+$/, ''),
+        ...(isDiamondTarget ? {} : { Origin: effectiveRef.replace(/\/+$/, '') }),
         Accept: '*/*',
       };
       // Only attach license header when communicating directly with diamondHost
@@ -16123,6 +16123,8 @@ async function startServer(): Promise<void> {
     };
 
     let sawConnectingStub = false;
+    const deadlineAt = Date.now() + 6500;
+    const attemptLogs: string[] = [];
     const visitedUrls = new Set<string>();
     const resolveAndServeUrl = async (rawTarget: string, depth = 0, parentOrigin?: string): Promise<boolean> => {
       if (depth > 4) return false;
@@ -16130,6 +16132,15 @@ async function startServer(): Promise<void> {
       try {
         target = await assertSafePublicUrl(rawTarget);
       } catch {
+        return false;
+      }
+      const isDiamondTarget = target.hostname.toLowerCase() === diamondHost;
+      if (Date.now() >= deadlineAt) {
+        if (!isDiamondTarget && target.protocol === 'https:') {
+          sendHtml(renderWrapperHtml(target.toString()));
+          return true;
+        }
+        attemptLogs.push(`${target.hostname}:deadline`);
         return false;
       }
       const visitKey = target.origin + target.pathname + target.search.replace(/([?&])key=[^&]*&?/g, '$1');
@@ -16149,7 +16160,6 @@ async function startServer(): Promise<void> {
         return true;
       }
 
-      const isDiamondTarget = target.hostname.toLowerCase() === diamondHost;
       if (isDiamondTarget && !target.searchParams.get('key')) {
         target.searchParams.set('key', cfg.apiKey);
       }
@@ -16172,7 +16182,7 @@ async function startServer(): Promise<void> {
           } catch {}
         }
         const effRef = isDiamondTarget
-          ? reqAppOrigin || cfg.baseUrl
+          ? cfg.baseUrl
           : parentOrigin && parentOrigin !== cfg.baseUrl
           ? parentOrigin
           : reqAppOrigin || target.origin;
@@ -16180,19 +16190,21 @@ async function startServer(): Promise<void> {
           'User-Agent':
             'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
           Referer: `${effRef.replace(/\/+$/, '')}/`,
-          Origin: effRef.replace(/\/+$/, ''),
+          ...(isDiamondTarget ? {} : { Origin: effRef.replace(/\/+$/, '') }),
           Accept: 'text/html,application/xhtml+xml,application/json,*/*;q=0.8',
           'Accept-Language': 'en-US,en;q=0.9',
         };
         if (isDiamondTarget) {
           reqHeaders['x-client-license-key'] = cfg.apiKey;
         }
+        const fetchTimeoutMs = Math.max(1000, Math.min(3500, deadlineAt - Date.now()));
         resp = await fetch(target.toString(), {
           redirect: 'follow',
           headers: reqHeaders,
-          signal: AbortSignal.timeout(8000),
+          signal: AbortSignal.timeout(fetchTimeoutMs),
         });
       } catch {
+        attemptLogs.push(`${target.hostname}:timeout`);
         if (!isDiamondTarget && target.protocol === 'https:') {
           sendHtml(renderWrapperHtml(target.toString()));
           return true;
@@ -16200,6 +16212,7 @@ async function startServer(): Promise<void> {
         return false;
       }
       if (!resp.ok) {
+        attemptLogs.push(`${target.hostname}:${resp.status}`);
         if (!isDiamondTarget && target.protocol === 'https:') {
           sendHtml(renderWrapperHtml(target.toString()));
           return true;
@@ -16299,7 +16312,7 @@ async function startServer(): Promise<void> {
           { ep: '/vazirexch/gamedata', q: { gmid }, strict: true },
         ];
         const tvProbeResults = await Promise.allSettled(
-          tvProbes.map((probe) => diamondFetchJson(probe.ep, probe.q, 3500))
+          tvProbes.map((probe) => diamondFetchJson(probe.ep, probe.q, 2500))
         );
         for (let i = 0; i < tvProbes.length; i++) {
           const settled = tvProbeResults[i];
@@ -16359,8 +16372,12 @@ async function startServer(): Promise<void> {
       }`;
       const escapedAltHref = escHtml(altCheckHref);
 
+      const safeDiagSummary = attemptLogs.length > 0
+        ? `<div style="font-size:10px;color:#64748b;margin-bottom:12px;word-break:break-word;">Checks: ${escHtml(attemptLogs.slice(0, 5).join(', '))}</div>`
+        : '';
+
       sendHtml(
-        `<!doctype html><html><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><style>html,body{margin:0;padding:0;width:100%;height:100%;background:#061016;color:#e2e8f0;font-family:system-ui,-apple-system,sans-serif;display:flex;align-items:center;justify-content:center}.card{max-width:340px;padding:18px;text-align:center}.badge{display:inline-block;padding:3px 9px;border-radius:4px;background:#0e6b5c;color:#ecfdf5;font-size:10px;font-weight:800;letter-spacing:.05em;text-transform:uppercase;margin-bottom:10px}.title{font-size:13.5px;font-weight:800;color:#fde68a;margin-bottom:6px}.desc{font-size:11.5px;color:#94a3b8;line-height:1.45;margin-bottom:14px}.row{display:flex;gap:8px;justify-content:center;flex-wrap:wrap}.btn{border:0;border-radius:6px;padding:7px 13px;font-size:11px;font-weight:800;cursor:pointer;text-decoration:none;display:inline-block}.btn-pri{background:#10b981;color:#052e16}.btn-sec{background:#1e293b;color:#e2e8f0;border:1px solid rgba(255,255,255,.15)}</style></head><body><div class="card"><div class="badge">${sawConnectingStub ? 'Waiting for Live Feed' : 'Stream Notice'}</div><div class="title">${safeHeadline}</div><div class="desc">${safeDetail}</div><div class="row"><button type="button" class="btn btn-pri" onclick="window.location.reload()">Check Stream Now</button><a class="btn btn-sec" href="${escapedAltHref}">Switch Source</a></div></div></body></html>`,
+        `<!doctype html><html><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><style>html,body{margin:0;padding:0;width:100%;height:100%;background:#061016;color:#e2e8f0;font-family:system-ui,-apple-system,sans-serif;display:flex;align-items:center;justify-content:center}.card{max-width:340px;padding:18px;text-align:center}.badge{display:inline-block;padding:3px 9px;border-radius:4px;background:#0e6b5c;color:#ecfdf5;font-size:10px;font-weight:800;letter-spacing:.05em;text-transform:uppercase;margin-bottom:10px}.title{font-size:13.5px;font-weight:800;color:#fde68a;margin-bottom:6px}.desc{font-size:11.5px;color:#94a3b8;line-height:1.45;margin-bottom:8px}.row{display:flex;gap:8px;justify-content:center;flex-wrap:wrap}.btn{border:0;border-radius:6px;padding:7px 13px;font-size:11px;font-weight:800;cursor:pointer;text-decoration:none;display:inline-block}.btn-pri{background:#10b981;color:#052e16}.btn-sec{background:#1e293b;color:#e2e8f0;border:1px solid rgba(255,255,255,.15)}</style></head><body><div class="card"><div class="badge">${sawConnectingStub ? 'Waiting for Live Feed' : 'Stream Notice'}</div><div class="title">${safeHeadline}</div><div class="desc">${safeDetail}</div>${safeDiagSummary}<div class="row"><button type="button" class="btn btn-pri" onclick="window.location.reload()">Check Stream Now</button><a class="btn btn-sec" href="${escapedAltHref}">Switch Source</a></div></div></body></html>`,
         200
       );
     } catch {
