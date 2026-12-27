@@ -286,7 +286,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const [betnexSyncMessage, setBetnexSyncMessage] = useState<string>('');
   const [nexxStatus, setNexxStatus] = useState<NexxIntegrationStatus | null>(null);
   const [diamondStatus, setDiamondStatus] = useState<DiamondIntegrationStatus | null>(null);
-  const [diamondBusyAction, setDiamondBusyAction] = useState<'sync' | 'test_score' | 'test_tv' | 'test_casino' | null>(null);
+  const [diamondBusyAction, setDiamondBusyAction] = useState<'sync' | 'clear_exp' | 'force_clear_exp' | 'test_score' | 'test_tv' | 'test_casino' | null>(null);
+  const [confirmForceClearExp, setConfirmForceClearExp] = useState(false);
   const [diamondActionMessage, setDiamondActionMessage] = useState('');
   const [diamondTestGmid, setDiamondTestGmid] = useState('845663588');
   const [diamondDebugJson, setDiamondDebugJson] = useState('');
@@ -4849,6 +4850,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                 { key: 'short-signup', title: 'Short Signup Link', url: `${activeClientBase}/c/signup` },
                 { key: 'short-master', title: 'Short Master / Admin Link', url: activeMasterBase },
                 { key: 'short-cb', title: 'BETNEX Callback URL', url: `${activeClientBase}/api/betnex/callback` },
+                { key: 'short-dm-cb', title: 'Diamond Callback URL', url: `${activeClientBase}/api/v1/diamond-callback` },
               ];
 
               return (
@@ -4891,7 +4893,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                               <Copy className="w-3 h-3" />
                               <span>{copiedDomainKey === ql.key ? 'Copied!' : 'Copy'}</span>
                             </button>
-                            {ql.key !== 'short-cb' && (
+                            {ql.key !== 'short-cb' && ql.key !== 'short-dm-cb' && (
                               <a
                                 href={ql.url}
                                 target="_blank"
@@ -8111,6 +8113,104 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                   >
                     {diamondBusyAction === 'sync' ? 'Refreshing...' : 'Refresh Live Matches'}
                   </button>
+                  <button
+                    type="button"
+                    disabled={diamondBusyAction !== null}
+                    onClick={async () => {
+                      if (!token) return;
+                      setDiamondBusyAction('clear_exp');
+                      setConfirmForceClearExp(false);
+                      setDiamondActionMessage('');
+                      try {
+                        const res = await fetch('/api/admin/diamond/clear-pending-exposures', {
+                          method: 'POST',
+                          headers: {
+                            'Content-Type': 'application/json',
+                            Authorization: `Bearer ${token}`,
+                          },
+                          body: JSON.stringify({ forceVoidStale: false }),
+                        });
+                        const data = await res.json().catch(() => ({}));
+                        if (!res.ok) {
+                          setDiamondActionMessage(data?.error || 'Unable to clear pending exposures.');
+                        } else {
+                          const rem = Number(data?.remainingPendingClients ?? 0);
+                          const remExp = Number(data?.remainingTotalExposure ?? 0);
+                          setDiamondActionMessage(
+                            `Checked ${data?.checked ?? 0} match(es), settled ${data?.settledBets ?? 0} bet(s), voided ${data?.voidedStaleBets ?? 0} stale order(s), reconciled ${data?.reconciledAccounts ?? 0} account(s).${
+                              rem > 0
+                                ? ` ${rem} client(s) still have ${remExp.toLocaleString('en-IN')} live/unresolved exposure.`
+                                : ' All pending client exposures cleared (0 remaining).'
+                            }`
+                          );
+                          await loadOverview(token);
+                          await onBootstrapRefresh();
+                        }
+                      } finally {
+                        setDiamondBusyAction(null);
+                      }
+                    }}
+                    className="px-3.5 py-1.5 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold disabled:opacity-60"
+                  >
+                    {diamondBusyAction === 'clear_exp' ? 'Clearing Exposures...' : 'Clear Pending Exposures'}
+                  </button>
+                  {isAdminRoot && accounts.some((a) => a.role === 'CLIENT' && (a.exposure || 0) >= 0.01) && (
+                    confirmForceClearExp ? (
+                      <div className="inline-flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={diamondBusyAction !== null}
+                          onClick={async () => {
+                            if (!token) return;
+                            setDiamondBusyAction('force_clear_exp');
+                            setConfirmForceClearExp(false);
+                            setDiamondActionMessage('');
+                            try {
+                              const res = await fetch('/api/admin/diamond/clear-pending-exposures', {
+                                method: 'POST',
+                                headers: {
+                                  'Content-Type': 'application/json',
+                                  Authorization: `Bearer ${token}`,
+                                },
+                                body: JSON.stringify({ forceVoidStale: true }),
+                              });
+                              const data = await res.json().catch(() => ({}));
+                              if (!res.ok) {
+                                setDiamondActionMessage(data?.error || 'Force clear failed.');
+                              } else {
+                                setDiamondActionMessage(
+                                  `Cleared ${data?.voidedStaleBets ?? 0} stale bet(s), released ${Number(data?.totalExposureReleased ?? 0).toLocaleString('en-IN')} exposure back to client chips. Remaining pending clients: ${data?.remainingPendingClients ?? 0}.`
+                                );
+                                await loadOverview(token);
+                                await onBootstrapRefresh();
+                              }
+                            } finally {
+                              setDiamondBusyAction(null);
+                            }
+                          }}
+                          className="px-3 py-1.5 rounded bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold disabled:opacity-60"
+                        >
+                          Confirm Force Void Stale
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmForceClearExp(false)}
+                          className="px-2.5 py-1.5 rounded border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-xs font-bold"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={diamondBusyAction !== null}
+                        onClick={() => setConfirmForceClearExp(true)}
+                        className="px-3 py-1.5 rounded bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold disabled:opacity-60"
+                      >
+                        Force Clear Stale ({accounts.filter((a) => a.role === 'CLIENT' && (a.exposure || 0) >= 0.01).length})
+                      </button>
+                    )
+                  )}
                 </div>
               </div>
 
@@ -8134,6 +8234,34 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                   </div>
                 </div>
               </div>
+
+              {isAdminRoot && (() => {
+                const origin = typeof window !== 'undefined' ? window.location.origin : '';
+                const dmCbUrl = `${origin}/api/v1/diamond-callback`;
+                return (
+                  <div className="p-3 rounded bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div>
+                      <div className="font-bold text-slate-900">Diamond Settlement Callback URL (POST / Auto-Exposure Release)</div>
+                      <div className="font-mono text-[11px] text-slate-600 break-all">POST {dmCbUrl}</div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (typeof navigator !== 'undefined' && navigator.clipboard) {
+                          navigator.clipboard.writeText(dmCbUrl).then(() => {
+                            setCopiedCallbackPath('diamond-cb');
+                            setTimeout(() => setCopiedCallbackPath(null), 1800);
+                          }).catch(() => {});
+                        }
+                      }}
+                      className="px-2.5 py-1.5 rounded bg-slate-900 hover:bg-slate-800 text-white font-semibold inline-flex items-center gap-1 shrink-0"
+                    >
+                      <Copy className="w-3 h-3" />
+                      <span>{copiedCallbackPath === 'diamond-cb' ? 'Copied' : 'Copy Callback URL'}</span>
+                    </button>
+                  </div>
+                );
+              })()}
 
               {(diamondActionMessage || diamondStatus?.sportsError || diamondStatus?.lastError) && (
                 <div className="p-3 rounded bg-slate-50 border border-slate-200 text-xs text-slate-800 break-words">

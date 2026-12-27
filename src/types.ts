@@ -131,6 +131,7 @@ export interface GameApiConfigPublic {
 
 export interface OddsRunner {
   name: string;
+  selectionId?: string;
   backPrice: number;
   backSize: string;
   layPrice: number;
@@ -163,6 +164,8 @@ export interface MatchMarket {
   hasMO: boolean;
   hasBM: boolean;
   hasFancy: boolean;
+  moMarketId?: string;
+  bmMarketId?: string;
   betLocked: boolean;
   source: 'api' | 'managed';
   runners: OddsRunner[];
@@ -182,6 +185,8 @@ export interface BetRecord {
   matchId: string;
   matchTitle: string;
   marketType: 'MO' | 'BM' | 'FANCY' | 'CASINO';
+  marketId?: string;
+  selectionId?: string;
   runnerName: string;
   side: 'BACK' | 'LAY';
   odds: number;
@@ -191,6 +196,7 @@ export interface BetRecord {
   status: 'MATCHED' | 'OPEN' | 'SETTLED_WON' | 'SETTLED_LOST' | 'VOID';
   pnl: number;
   placedAt: string;
+  settledAt?: string;
   requestId?: string;
   cashoutLocked?: boolean;
   cashoutPnl?: number;
