@@ -8868,35 +8868,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                           )}
                         </td>
                         <td className="px-3 py-2.5 text-right whitespace-nowrap">
-                          {b.status === 'MATCHED' && (account.role === 'SDM' || account.role === 'SM') ? (
-                            <div className="inline-flex gap-1">
-                              <button
-                                type="button"
-                                onClick={() => handleSettleBet(b.id, 'WON')}
-                                className="px-2 py-1 rounded bg-emerald-600 text-white font-bold text-[11px]"
-                              >
-                                Won
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleSettleBet(b.id, 'LOST')}
-                                className="px-2 py-1 rounded bg-rose-600 text-white font-bold text-[11px]"
-                              >
-                                Lost
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleSettleBet(b.id, 'VOID')}
-                                className="px-2 py-1 rounded bg-slate-500 text-white font-bold text-[11px]"
-                              >
-                                Void
-                              </button>
-                            </div>
-                          ) : (
-                            <span className={`font-mono font-bold ${b.pnl >= 0 ? 'text-emerald-700' : 'text-rose-600'}`}>
-                              {b.pnl >= 0 ? `+${b.pnl.toLocaleString()}` : b.pnl.toLocaleString()}
-                            </span>
-                          )}
+                          <span className={`font-mono font-bold ${b.pnl >= 0 ? 'text-emerald-700' : 'text-rose-600'}`}>
+                            {b.status === 'MATCHED' || b.status === 'OPEN' ? '-' : b.pnl >= 0 ? `+${b.pnl.toLocaleString()}` : b.pnl.toLocaleString()}
+                          </span>
                         </td>
                       </tr>
                     ))}
