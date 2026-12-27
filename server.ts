@@ -15917,9 +15917,12 @@ async function startServer(): Promise<void> {
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
       res.setHeader('Cache-Control', 'no-store');
       res.status(status).send(
-        `<!doctype html><html><body style="margin:0;background:#07131a;color:#e2e8f0;font-family:system-ui,sans-serif;display:flex;flex-direction:column;gap:8px;align-items:center;justify-content:center;height:100vh;text-align:center;padding:18px;"><div style="font-size:12.5px;font-weight:800;color:#fde68a;">${esc(headline)}</div><div style="font-size:11px;color:#94a3b8;max-width:380px;word-break:break-word;">${esc(detail)}</div><button onclick="window.location.reload()" style="background:#10b981;color:#052e16;border:0;border-radius:6px;padding:6px 12px;font-size:11px;font-weight:800;cursor:pointer;">Retry</button></body></html>`
+        `<!doctype html><html><body style="margin:0;background:#07131a;color:#e2e8f0;font-family:system-ui,sans-serif;display:flex;flex-direction:column;gap:8px;align-items:center;justify-content:center;height:100vh;text-align:center;padding:18px;"><div style="font-size:12.5px;font-weight:800;color:#fde68a;">${esc(headline)}</div><div style="font-size:11px;color:#94a3b8;max-width:400px;word-break:break-word;">${esc(detail)}</div><div style="display:flex;gap:8px;margin-top:4px;"><button onclick="window.location.reload()" style="background:#10b981;color:#052e16;border:0;border-radius:6px;padding:6px 12px;font-size:11px;font-weight:800;cursor:pointer;">Retry</button></div></body></html>`
       );
     };
+    const startedAt = Date.now();
+    let fetchPhase = 'headers';
+    let refUsedLabel = '';
     try {
       const reqOriginHdr = String(req.headers.origin || '').trim();
       const reqRefHdr = String(req.headers.referer || '').trim();
@@ -15936,21 +15939,41 @@ async function startServer(): Promise<void> {
           reqAppOrigin = new URL(process.env.APP_URL).origin;
         } catch {}
       }
+      const isMediaPlayerPath = target.pathname.toLowerCase().startsWith('/mediaplayer/');
       const storedParent = getTvHostReferer(targetHost);
-      const effectiveRef = isDiamondTarget
-        ? cfg.baseUrl
-        : storedParent && storedParent !== cfg.baseUrl
-        ? storedParent
-        : reqAppOrigin || target.origin;
-      const buildHeaders = (refBase: string, includeOrigin: boolean): Record<string, string> => {
+      const effectiveRef =
+        isDiamondTarget && isMediaPlayerPath && reqAppOrigin
+          ? reqAppOrigin
+          : isDiamondTarget
+          ? cfg.baseUrl
+          : storedParent && storedParent !== cfg.baseUrl
+          ? storedParent
+          : reqAppOrigin || target.origin;
+      refUsedLabel = (() => {
+        try {
+          return new URL(effectiveRef).hostname;
+        } catch {
+          return effectiveRef;
+        }
+      })();
+      const buildHeaders = (refBase: string, includeOrigin: boolean, isDia: boolean): Record<string, string> => {
         const h: Record<string, string> = {
           'User-Agent':
             'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
           Referer: `${refBase.replace(/\/+$/, '')}/`,
           ...(includeOrigin ? { Origin: refBase.replace(/\/+$/, '') } : {}),
-          Accept: wantsHtml ? 'text/html,application/xhtml+xml,*/*;q=0.8' : '*/*',
+          Accept: wantsHtml ? 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8' : '*/*',
+          'Accept-Language': 'en-US,en;q=0.9',
+          ...(wantsHtml
+            ? {
+                'Sec-Fetch-Dest': 'iframe',
+                'Sec-Fetch-Mode': 'navigate',
+                'Sec-Fetch-Site': 'cross-site',
+                'Upgrade-Insecure-Requests': '1',
+              }
+            : {}),
         };
-        if (isDiamondTarget) {
+        if (isDia) {
           h['x-client-license-key'] = cfg.apiKey;
         }
         if (typeof req.headers.range === 'string' && req.headers.range) {
@@ -15958,34 +15981,99 @@ async function startServer(): Promise<void> {
         }
         return h;
       };
-      let resp = await fetch(target.toString(), {
-        redirect: 'follow',
-        headers: buildHeaders(effectiveRef, !isDiamondTarget),
-        signal: AbortSignal.timeout(10000),
-      });
-      // If Diamond host rejects default referer, retry once with the app's whitelisted origin
-      if (isDiamondTarget && (resp.status === 401 || resp.status === 403) && reqAppOrigin && reqAppOrigin !== cfg.baseUrl) {
-        try {
-          resp = await fetch(target.toString(), {
-            redirect: 'follow',
-            headers: buildHeaders(reqAppOrigin, true),
-            signal: AbortSignal.timeout(8000),
-          });
-        } catch {}
+      const reqTimeoutMs = wantsHtml ? 15000 : 10000;
+      let hopUrl = target;
+      let hopIsDia = isDiamondTarget;
+      let resp: globalThis.Response | null = null;
+      let finalHopUrl = target.toString();
+      for (let hop = 0; hop < 5; hop++) {
+        fetchPhase = hop > 0 ? `redirect-${hop}` : 'headers';
+        const hopRef =
+          hopIsDia && hopUrl.pathname.toLowerCase().startsWith('/mediaplayer/') && reqAppOrigin
+            ? reqAppOrigin
+            : hopIsDia
+            ? cfg.baseUrl
+            : effectiveRef;
+        let cur = await fetch(hopUrl.toString(), {
+          redirect: 'manual',
+          headers: buildHeaders(hopRef, !hopIsDia, hopIsDia),
+          signal: AbortSignal.timeout(reqTimeoutMs),
+        });
+        if (hopIsDia && (cur.status === 401 || cur.status === 403)) {
+          const altRef = hopRef === cfg.baseUrl ? reqAppOrigin : cfg.baseUrl;
+          if (altRef && altRef !== hopRef) {
+            try {
+              cur = await fetch(hopUrl.toString(), {
+                redirect: 'manual',
+                headers: buildHeaders(altRef, altRef !== cfg.baseUrl, true),
+                signal: AbortSignal.timeout(8000),
+              });
+            } catch {}
+          }
+        }
+        if (cur.status >= 300 && cur.status < 400) {
+          const loc = cur.headers.get('location');
+          if (!loc) {
+            resp = cur;
+            break;
+          }
+          let nextUrl: URL;
+          try {
+            nextUrl = await assertSafePublicUrl(new URL(loc, hopUrl.toString()).toString());
+          } catch {
+            res.status(403).send('Blocked redirect target.');
+            return;
+          }
+          const nextIsDia = nextUrl.hostname.toLowerCase() === diamondHost;
+          registerTvStreamHost(nextUrl.toString(), hopUrl.origin);
+          const hasSecret =
+            Boolean(cfg.apiKey && nextUrl.toString().includes(cfg.apiKey)) ||
+            /[?&](?:key|api_key)=/i.test(nextUrl.search);
+          if (wantsHtml && !nextIsDia && nextUrl.protocol === 'https:' && !hasSecret) {
+            const escLoc = nextUrl.toString().replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+            res.removeHeader('X-Frame-Options');
+            res.removeHeader('Content-Security-Policy');
+            res.setHeader('Content-Type', 'text/html; charset=utf-8');
+            res.setHeader('Cache-Control', 'no-store');
+            res.status(200).send(
+              `<!doctype html><html><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><style>html,body,iframe{margin:0;padding:0;width:100%;height:100%;border:0;background:#000;overflow:hidden;display:block}</style></head><body><iframe src="${escLoc}" referrerpolicy="origin" allow="autoplay; encrypted-media; fullscreen; picture-in-picture" allowfullscreen></iframe></body></html>`
+            );
+            return;
+          }
+          if (nextIsDia && !nextUrl.searchParams.get('key')) {
+            nextUrl.searchParams.set('key', cfg.apiKey);
+          }
+          hopUrl = nextUrl;
+          hopIsDia = nextIsDia;
+          finalHopUrl = nextUrl.toString();
+          continue;
+        }
+        resp = cur;
+        finalHopUrl = cur.url || hopUrl.toString();
+        break;
       }
+      if (!resp) {
+        if (wantsHtml) {
+          sendHtmlError(200, `Too many redirects (${target.hostname})`, `${target.pathname} redirected more than 5 times.`);
+          return;
+        }
+        res.status(502).send('Too many redirects.');
+        return;
+      }
+      fetchPhase = 'body';
       if (!resp.ok && resp.status !== 206) {
         if (wantsHtml) {
           sendHtmlError(
             200,
             `Nested stream returned HTTP ${resp.status}`,
-            `${target.hostname}${target.pathname} rejected the request (check domain whitelist or match availability).`
+            `${target.hostname}${target.pathname} rejected the request after ${Date.now() - startedAt}ms (ref: ${refUsedLabel}).`
           );
           return;
         }
         res.status(resp.status).send('Asset unavailable.');
         return;
       }
-      const resolvedBase = resp.url || target.toString();
+      const resolvedBase = finalHopUrl || target.toString();
       let resolvedUrlObj: URL;
       try {
         resolvedUrlObj = await assertSafePublicUrl(resolvedBase);
@@ -16100,8 +16188,13 @@ async function startServer(): Promise<void> {
       res.status(resp.status).send(buf);
     } catch (e: any) {
       if (wantsHtml) {
+        const elapsed = Date.now() - startedAt;
         const msg = String(e?.message || 'upstream timeout or error').replace(/key=[^&\s]+/gi, 'key=[x]').slice(0, 120);
-        sendHtmlError(200, `Nested stream failed (${target.hostname})`, msg);
+        sendHtmlError(
+          200,
+          `Nested stream failed (${target.hostname})`,
+          `${msg} — phase: ${fetchPhase}, ${elapsed}ms, ref: ${refUsedLabel || 'none'}, path: ${target.pathname}`
+        );
         return;
       }
       res.status(502).send('Asset proxy failed.');
@@ -16242,7 +16335,7 @@ async function startServer(): Promise<void> {
     };
 
     let sawConnectingStub = false;
-    const deadlineAt = Date.now() + 9500;
+    const deadlineAt = Date.now() + 11500;
     const attemptLogs: string[] = [];
     const visitedUrls = new Set<string>();
     const resolveAndServeUrl = async (rawTarget: string, depth = 0, parentOrigin?: string): Promise<boolean> => {
@@ -16283,39 +16376,90 @@ async function startServer(): Promise<void> {
         target.searchParams.set('key', cfg.apiKey);
       }
 
-      let resp: globalThis.Response;
-      try {
-        const effRef = isDiamondTarget
-          ? cfg.baseUrl
-          : parentOrigin && parentOrigin !== cfg.baseUrl
-          ? parentOrigin
-          : reqAppOrigin || target.origin;
-        const makeHdrs = (refBase: string, withOrigin: boolean): Record<string, string> => {
-          const h: Record<string, string> = {
-            'User-Agent':
-              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
-            Referer: `${refBase.replace(/\/+$/, '')}/`,
-            ...(withOrigin ? { Origin: refBase.replace(/\/+$/, '') } : {}),
-            Accept: 'text/html,application/xhtml+xml,application/json,*/*;q=0.8',
-            'Accept-Language': 'en-US,en;q=0.9',
-          };
-          if (isDiamondTarget) {
-            h['x-client-license-key'] = cfg.apiKey;
-          }
-          return h;
+      const makeHdrs = (refBase: string, withOrigin: boolean, isDia: boolean): Record<string, string> => {
+        const h: Record<string, string> = {
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+          Referer: `${refBase.replace(/\/+$/, '')}/`,
+          ...(withOrigin ? { Origin: refBase.replace(/\/+$/, '') } : {}),
+          Accept: 'text/html,application/xhtml+xml,application/json,*/*;q=0.8',
+          'Accept-Language': 'en-US,en;q=0.9',
+          'Sec-Fetch-Dest': 'iframe',
+          'Sec-Fetch-Mode': 'navigate',
+          'Sec-Fetch-Site': 'cross-site',
+          'Upgrade-Insecure-Requests': '1',
         };
-        const fetchTimeoutMs = Math.max(1000, Math.min(2800, deadlineAt - Date.now()));
-        resp = await fetch(target.toString(), {
-          redirect: 'follow',
-          headers: makeHdrs(effRef, !isDiamondTarget),
-          signal: AbortSignal.timeout(fetchTimeoutMs),
-        });
-        if (isDiamondTarget && (resp.status === 401 || resp.status === 403) && reqAppOrigin && reqAppOrigin !== cfg.baseUrl && deadlineAt - Date.now() > 1200) {
-          resp = await fetch(target.toString(), {
-            redirect: 'follow',
-            headers: makeHdrs(reqAppOrigin, true),
-            signal: AbortSignal.timeout(Math.max(1000, Math.min(2500, deadlineAt - Date.now()))),
+        if (isDia) {
+          h['x-client-license-key'] = cfg.apiKey;
+        }
+        return h;
+      };
+
+      let resp: globalThis.Response | null = null;
+      let finalUrl = target.toString();
+      try {
+        let hopUrl = target;
+        let hopIsDia = isDiamondTarget;
+        for (let hop = 0; hop < 4; hop++) {
+          const hopRef =
+            hopIsDia && hopUrl.pathname.toLowerCase().startsWith('/mediaplayer/') && reqAppOrigin
+              ? reqAppOrigin
+              : hopIsDia
+              ? cfg.baseUrl
+              : parentOrigin && parentOrigin !== cfg.baseUrl
+              ? parentOrigin
+              : reqAppOrigin || hopUrl.origin;
+          const fetchTimeoutMs = Math.max(1000, Math.min(3200, deadlineAt - Date.now()));
+          let cur = await fetch(hopUrl.toString(), {
+            redirect: 'manual',
+            headers: makeHdrs(hopRef, !hopIsDia, hopIsDia),
+            signal: AbortSignal.timeout(fetchTimeoutMs),
           });
+          if (hopIsDia && (cur.status === 401 || cur.status === 403) && deadlineAt - Date.now() > 1200) {
+            const altRef = hopRef === cfg.baseUrl ? reqAppOrigin : cfg.baseUrl;
+            if (altRef && altRef !== hopRef) {
+              cur = await fetch(hopUrl.toString(), {
+                redirect: 'manual',
+                headers: makeHdrs(altRef, altRef !== cfg.baseUrl, true),
+                signal: AbortSignal.timeout(Math.max(1000, Math.min(2500, deadlineAt - Date.now()))),
+              });
+            }
+          }
+          if (cur.status >= 300 && cur.status < 400) {
+            const loc = cur.headers.get('location');
+            if (!loc) {
+              resp = cur;
+              break;
+            }
+            const nextUrl = await assertSafePublicUrl(new URL(loc, hopUrl.toString()).toString());
+            const nextIsDia = nextUrl.hostname.toLowerCase() === diamondHost;
+            registerTvStreamHost(nextUrl.toString(), hopUrl.origin);
+            const hasSecret =
+              Boolean(cfg.apiKey && nextUrl.toString().includes(cfg.apiKey)) ||
+              /[?&](?:key|api_key)=/i.test(nextUrl.search);
+            if (!nextIsDia && nextUrl.protocol === 'https:' && !hasSecret) {
+              if (/\.m3u8(\?|$)/i.test(nextUrl.pathname + nextUrl.search)) {
+                sendHtml(renderHlsHtml(nextUrl.toString()));
+                return true;
+              }
+              if (/\.mp4(\?|$)/i.test(nextUrl.pathname + nextUrl.search)) {
+                sendHtml(renderMp4Html(nextUrl.toString()));
+                return true;
+              }
+              sendHtml(renderWrapperHtml(nextUrl.toString()));
+              return true;
+            }
+            if (nextIsDia && !nextUrl.searchParams.get('key')) {
+              nextUrl.searchParams.set('key', cfg.apiKey);
+            }
+            hopUrl = nextUrl;
+            hopIsDia = nextIsDia;
+            finalUrl = nextUrl.toString();
+            continue;
+          }
+          resp = cur;
+          finalUrl = cur.url || hopUrl.toString();
+          break;
         }
       } catch {
         attemptLogs.push(`${target.hostname}:timeout`);
@@ -16325,8 +16469,8 @@ async function startServer(): Promise<void> {
         }
         return false;
       }
-      if (!resp.ok) {
-        attemptLogs.push(`${target.hostname}:${resp.status}`);
+      if (!resp || !resp.ok) {
+        attemptLogs.push(`${target.hostname}:${resp ? resp.status : 'redir'}`);
         if (!isDiamondTarget && target.protocol === 'https:') {
           sendHtml(renderWrapperHtml(target.toString()));
           return true;
@@ -16334,7 +16478,6 @@ async function startServer(): Promise<void> {
         return false;
       }
 
-      const finalUrl = resp.url || target.toString();
       try {
         await assertSafePublicUrl(finalUrl);
         registerTvStreamHost(finalUrl);
@@ -16359,7 +16502,7 @@ async function startServer(): Promise<void> {
 
       let body = '';
       try {
-        const remMs = Math.max(800, Math.min(3000, deadlineAt - Date.now()));
+        const remMs = Math.max(800, Math.min(3200, deadlineAt - Date.now()));
         body = await Promise.race([
           resp.text(),
           new Promise<string>((_, rej) => setTimeout(() => rej(new Error('body-timeout')), remMs)),
@@ -16488,57 +16631,68 @@ async function startServer(): Promise<void> {
         const extractFocusSnippet = (txt: string) => {
           const bodyM = txt.match(/<body[^>]*>([\s\S]*?)<\/body>/i);
           const focus = bodyM?.[1] ? bodyM[1] : txt;
-          return redactSafe(focus.replace(/\s+/g, ' ').trim().slice(0, 220));
+          return redactSafe(focus.replace(/\s+/g, ' ').trim().slice(0, 180));
         };
-        const inspectOne = async (rawUrl: string, allowNested: boolean): Promise<Record<string, any>> => {
+        const inspectProbe = async (label: string, rawUrl: string, refBase?: string): Promise<Record<string, any>> => {
+          const t0 = Date.now();
+          let phase = 'headers';
+          let refHost = '';
           try {
             const u = await assertSafePublicUrl(rawUrl);
             const isDia = u.hostname.toLowerCase() === diamondHost;
             if (isDia && !u.searchParams.get('key')) u.searchParams.set('key', cfg.apiKey);
+            const chosenRef = refBase || (isDia ? cfg.baseUrl : reqAppOrigin || u.origin);
+            try {
+              refHost = new URL(chosenRef).hostname;
+            } catch {}
             const r = await fetch(u.toString(), {
-              redirect: 'follow',
+              redirect: 'manual',
               headers: {
                 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36',
-                Referer: isDia ? `${cfg.baseUrl}/` : `${reqAppOrigin || u.origin}/`,
+                Referer: `${chosenRef.replace(/\/+$/, '')}/`,
                 ...(isDia ? { 'x-client-license-key': cfg.apiKey } : {}),
+                Accept: 'text/html,application/xhtml+xml,application/json,*/*;q=0.8',
+                'Sec-Fetch-Dest': 'iframe',
+                'Sec-Fetch-Mode': 'navigate',
+                'Sec-Fetch-Site': 'cross-site',
               },
-              signal: AbortSignal.timeout(4000),
+              signal: AbortSignal.timeout(7000),
             });
-            const txt = await r.text().catch(() => '');
-            const xfo = r.headers.get('x-frame-options') || '';
-            const csp = r.headers.get('content-security-policy') || '';
-            const ifM =
-              txt.match(/<iframe[^>]*\bsrc\s*=\s*["']([^"']+)["']/i) ||
-              txt.match(/<iframe[^>]*\bsrc\s*=\s*([^\s>]+)/i);
-            let iframeHost = '';
-            let iframePath = '';
-            let iframeAbs = '';
-            if (ifM?.[1]) {
+            const loc = r.headers.get('location') || '';
+            let redirectTo: string | null = null;
+            if (loc) {
               try {
-                const rawIf = ifM[1].replace(/^['"]|['"]$/g, '');
-                const iUrl = new URL(rawIf, r.url || u.toString());
-                iframeAbs = iUrl.toString();
-                iframeHost = iUrl.hostname;
-                iframePath = redactSafe(iUrl.pathname + iUrl.search).slice(0, 120);
-              } catch {}
+                const ru = new URL(loc, u.toString());
+                redirectTo = redactSafe(ru.hostname + ru.pathname + ru.search).slice(0, 120);
+              } catch {
+                redirectTo = redactSafe(loc).slice(0, 120);
+              }
             }
-            const nested = allowNested && iframeAbs ? await inspectOne(iframeAbs, false) : null;
+            phase = 'body';
+            const txt =
+              r.status >= 300 && r.status < 400
+                ? ''
+                : await Promise.race([
+                    r.text().catch(() => ''),
+                    new Promise<string>((res) => setTimeout(() => res(''), 2500)),
+                  ]);
             return {
+              label,
               host: u.hostname,
-              path: redactSafe(u.pathname + u.search).slice(0, 100),
+              path: redactSafe(u.pathname + u.search).slice(0, 90),
+              ref: refHost,
+              ms: Date.now() - t0,
               status: r.status,
+              redirectTo,
               ct: String(r.headers.get('content-type') || '').split(';')[0],
-              xfo: xfo || null,
-              hasCsp: Boolean(csp),
+              xfo: r.headers.get('x-frame-options') || null,
+              hasCsp: Boolean(r.headers.get('content-security-policy')),
               bodyLen: txt.length,
               hasVideo: /<video/i.test(txt),
               hasIframe: /<iframe/i.test(txt),
-              iframeHost: iframeHost || null,
-              iframePath: iframePath || null,
               hasM3u8: /\.m3u8/i.test(txt),
               hasMp4: /\.mp4/i.test(txt),
               snippet: extractFocusSnippet(txt),
-              nested,
             };
           } catch (e: any) {
             let host = 'unknown';
@@ -16548,11 +16702,31 @@ async function startServer(): Promise<void> {
               host = pu.hostname;
               path = redactSafe(pu.pathname).slice(0, 60);
             } catch {}
-            return { host, path, error: redactSafe(String(e?.message || 'fetch-failed')).slice(0, 80) };
+            return {
+              label,
+              host,
+              path,
+              ref: refHost || null,
+              ms: Date.now() - t0,
+              phase,
+              error: redactSafe(String(e?.message || 'fetch-failed')).slice(0, 80),
+            };
           }
         };
-        const reports = await Promise.all(orderedCandidates.slice(0, 4).map((rawUrl) => inspectOne(rawUrl, true)));
-        res.json({ gmid, ok: true, appOrigin: reqAppOrigin || null, count: orderedCandidates.length, reports });
+        const virtualUrl = `${cfg.baseUrl}/mediaplayer/virtual/${encodeURIComponent(gmid)}?key=${encodeURIComponent(cfg.apiKey)}`;
+        const directMpUrl = `${cfg.baseUrl}/mediaplayer/${encodeURIComponent(gmid)}?key=${encodeURIComponent(cfg.apiKey)}`;
+        const tvHtmlUrl = `${cfg.baseUrl}/api/v/tv?gmid=${encodeURIComponent(gmid)}&mode=html&key=${encodeURIComponent(cfg.apiKey)}`;
+        const tvJsonUrl = `${cfg.baseUrl}/api/v/tv?gmid=${encodeURIComponent(gmid)}${etId ? `&etId=${encodeURIComponent(etId)}` : ''}&key=${encodeURIComponent(cfg.apiKey)}`;
+        const liveTvUrl = `${cfg.baseUrl}/api/v/livetv?gmid=${encodeURIComponent(gmid)}${etId ? `&etId=${encodeURIComponent(etId)}` : ''}&key=${encodeURIComponent(cfg.apiKey)}`;
+        const reports = await Promise.all([
+          inspectProbe('mp-virt(appRef)', virtualUrl, reqAppOrigin || cfg.baseUrl),
+          inspectProbe('mp-virt(baseRef)', virtualUrl, cfg.baseUrl),
+          inspectProbe('mp-root(appRef)', directMpUrl, reqAppOrigin || cfg.baseUrl),
+          inspectProbe('tv-plain', tvJsonUrl, cfg.baseUrl),
+          inspectProbe('tv-html', tvHtmlUrl, cfg.baseUrl),
+          inspectProbe('livetv', liveTvUrl, cfg.baseUrl),
+        ]);
+        res.json({ gmid, ok: true, appOrigin: reqAppOrigin || null, count: reports.length, reports });
         return;
       }
 

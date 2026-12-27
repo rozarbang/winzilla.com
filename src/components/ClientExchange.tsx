@@ -6556,10 +6556,10 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                     if (j?.reports && Array.isArray(j.reports)) {
                                       const fmtRep = (x: any): string =>
                                         x.error
-                                          ? `${x.host}${x.path || ''}: ERR(${x.error})`
-                                          : `${x.host}${x.path} [${x.status} ${x.ct || ''} ${x.bodyLen}b${x.xfo ? ` xfo:${x.xfo}` : ''}${x.hasCsp ? ' CSP' : ''}${x.hasVideo ? ' VIDEO' : ''}${x.hasM3u8 ? ' M3U8' : ''}${x.hasIframe ? ` IFRAME:${x.iframeHost || '?'}${x.iframePath || ''}` : ''}] ${x.snippet || ''}${x.nested ? ` >> INNER: ${fmtRep(x.nested)}` : ''}`;
+                                          ? `${x.label || x.host} [ref:${x.ref || '?'} ${x.phase || '?'} ${x.ms ?? '?'}ms]: ERR(${x.error})`
+                                          : `${x.label || x.host} [${x.status} ${x.ms ?? '?'}ms ref:${x.ref || '?'} ${x.ct || ''} ${x.bodyLen}b${x.redirectTo ? ` -> ${x.redirectTo}` : ''}${x.xfo ? ` xfo:${x.xfo}` : ''}${x.hasVideo ? ' VIDEO' : ''}${x.hasM3u8 ? ' M3U8' : ''}${x.hasIframe ? ' IFRAME' : ''}] ${x.snippet || ''}`;
                                       const originTag = j.appOrigin ? `[origin:${j.appOrigin}] ` : '';
-                                      setMatchTvInspectText(originTag + j.reports.slice(0, 4).map(fmtRep).join(' || '));
+                                      setMatchTvInspectText(originTag + j.reports.slice(0, 6).map(fmtRep).join(' || '));
                                     } else {
                                       setMatchTvInspectText(`Check status ${r.status}: ${j?.error || 'no report'}`);
                                     }
