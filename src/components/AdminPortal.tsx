@@ -454,6 +454,18 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     Record<string, 'USER_BOOK' | 'BOOK' | 'BETS' | null>
   >({});
   const [maStreamOpen, setMaStreamOpen] = useState(false);
+  const [userBookModalMarket, setUserBookModalMarket] = useState<{
+    match: MatchMarket;
+    title: string;
+    bets: BetRecord[];
+    runners: string[];
+  } | null>(null);
+  const [userBookSearch, setUserBookSearch] = useState('');
+  const [betsModalMarket, setBetsModalMarket] = useState<{
+    match: MatchMarket;
+    title: string;
+    bets: BetRecord[];
+  } | null>(null);
 
   const currentPanelScope: 'SDM' | 'MASTER' | 'DASHBOARD' =
     account?.role === 'DASHBOARD' ? 'DASHBOARD' : account?.role === 'SDM' ? 'SDM' : 'MASTER';
@@ -9793,12 +9805,51 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
 
                         <div className="p-3 overflow-x-auto space-y-2.5">
                           <div className="rounded border border-slate-200 overflow-hidden">
-                            <div className="bg-slate-200/80 px-3 py-1.5 text-[11px] font-bold uppercase text-slate-800">
-                              Match Odds
+                            <div className="bg-[#0b0b0b] text-white px-3 py-1.5 flex flex-wrap items-center justify-between gap-2">
+                              <span className="text-[11px] font-bold uppercase text-white tracking-wide">
+                                MATCH ODDS
+                              </span>
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setUserBookModalMarket({
+                                      match: m,
+                                      title: 'Match Odds',
+                                      bets: moOpen,
+                                      runners: moRows,
+                                    });
+                                    setUserBookSearch('');
+                                  }}
+                                  className="px-2.5 py-0.5 rounded text-[11px] font-bold bg-[#f59e0b] hover:bg-[#fbbf24] text-slate-950 shadow-sm transition-colors"
+                                >
+                                  User Book
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled
+                                  className="px-2.5 py-0.5 rounded text-[11px] font-bold bg-[#f59e0b]/50 text-slate-950/60 cursor-not-allowed select-none"
+                                >
+                                  Book
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setBetsModalMarket({
+                                      match: m,
+                                      title: 'Match Odds',
+                                      bets: moOpen,
+                                    });
+                                  }}
+                                  className="px-2.5 py-0.5 rounded text-[11px] font-bold bg-[#f59e0b] hover:bg-[#fbbf24] text-slate-950 shadow-sm transition-colors"
+                                >
+                                  Bets ({moOpen.length})
+                                </button>
+                              </div>
                             </div>
                             <table className="w-full text-left text-xs">
                               <thead>
-                                <tr className="text-[11px] text-slate-500 border-b border-slate-200">
+                                <tr className="text-[11px] text-slate-500 border-b border-slate-200 bg-slate-50">
                                   <th className="px-3 py-1.5 font-semibold">Runner</th>
                                   <th className="px-3 py-1.5 font-semibold text-right">Exposure</th>
                                   <th className="px-3 py-1.5 font-semibold text-right">Total Bets</th>
@@ -9822,10 +9873,56 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
 
                           {bmRunnerGroups.length > 0 && (
                             <div className="rounded border border-slate-200 overflow-hidden">
-                              <div className="bg-amber-100/80 px-3 py-1.5 text-[11px] font-bold uppercase text-amber-950">
-                                Bookmaker Open Bets
+                              <div className="bg-[#0b0b0b] text-white px-3 py-1.5 flex flex-wrap items-center justify-between gap-2">
+                                <span className="text-[11px] font-bold uppercase text-white tracking-wide">
+                                  BOOKMAKER
+                                </span>
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setUserBookModalMarket({
+                                        match: m,
+                                        title: 'Bookmaker',
+                                        bets: bmOpen,
+                                        runners: bmRunnerGroups,
+                                      });
+                                      setUserBookSearch('');
+                                    }}
+                                    className="px-2.5 py-0.5 rounded text-[11px] font-bold bg-[#f59e0b] hover:bg-[#fbbf24] text-slate-950 shadow-sm transition-colors"
+                                  >
+                                    User Book
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled
+                                    className="px-2.5 py-0.5 rounded text-[11px] font-bold bg-[#f59e0b]/50 text-slate-950/60 cursor-not-allowed select-none"
+                                  >
+                                    Book
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setBetsModalMarket({
+                                        match: m,
+                                        title: 'Bookmaker',
+                                        bets: bmOpen,
+                                      });
+                                    }}
+                                    className="px-2.5 py-0.5 rounded text-[11px] font-bold bg-[#f59e0b] hover:bg-[#fbbf24] text-slate-950 shadow-sm transition-colors"
+                                  >
+                                    Bets ({bmOpen.length})
+                                  </button>
+                                </div>
                               </div>
                               <table className="w-full text-left text-xs">
+                                <thead>
+                                  <tr className="text-[11px] text-slate-500 border-b border-slate-200 bg-slate-50">
+                                    <th className="px-3 py-1.5 font-semibold">Runner</th>
+                                    <th className="px-3 py-1.5 font-semibold text-right">Exposure</th>
+                                    <th className="px-3 py-1.5 font-semibold text-right">Total Bets</th>
+                                  </tr>
+                                </thead>
                                 <tbody className="divide-y divide-slate-100">
                                   {bmRunnerGroups.map((runnerName) => {
                                     const rBets = bmOpen.filter((b) => b.runnerName === runnerName);
@@ -9845,8 +9942,25 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
 
                           {fancyRunnerGroups.length > 0 && (
                             <div className="rounded border border-slate-200 overflow-hidden">
-                              <div className="bg-indigo-100/80 px-3 py-1.5 text-[11px] font-bold uppercase text-indigo-950">
-                                Fancy / Session Open Bets
+                              <div className="bg-[#0b0b0b] text-white px-3 py-1.5 flex flex-wrap items-center justify-between gap-2">
+                                <span className="text-[11px] font-bold uppercase text-white tracking-wide">
+                                  FANCY / SESSION
+                                </span>
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setBetsModalMarket({
+                                        match: m,
+                                        title: 'Fancy / Session',
+                                        bets: fancyOpen,
+                                      });
+                                    }}
+                                    className="px-2.5 py-0.5 rounded text-[11px] font-bold bg-[#f59e0b] hover:bg-[#fbbf24] text-slate-950 shadow-sm transition-colors"
+                                  >
+                                    Bets ({fancyOpen.length})
+                                  </button>
+                                </div>
                               </div>
                               <table className="w-full text-left text-xs">
                                 <tbody className="divide-y divide-slate-100">
@@ -12751,6 +12865,235 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           </div>
         </div>
       )}
+      {/* USER BOOK MODAL (Matches user screenshot image_1cb2c44b.png) */}
+      {userBookModalMarket && (() => {
+        const { match, title: marketTitle, bets: marketBets, runners } = userBookModalMarket;
+        const distinctUsers = Array.from(new Set(marketBets.map((b) => b.username))).filter(Boolean);
+        const filteredUsers = distinctUsers.filter((u) => {
+          if (!userBookSearch.trim()) return true;
+          return u.toLowerCase().includes(userBookSearch.trim().toLowerCase());
+        });
+
+        const computeUserRunnerPnl = (uname: string, runner: string): number => {
+          const uBets = marketBets.filter((b) => b.username === uname);
+          let pnl = 0;
+          for (const b of uBets) {
+            const isMatch = b.runnerName.toLowerCase().trim() === runner.toLowerCase().trim();
+            if (b.side === 'BACK') {
+              pnl += isMatch ? (b.stake * (b.odds - 1)) : -b.stake;
+            } else if (b.side === 'LAY') {
+              pnl += isMatch ? -(b.stake * (b.odds - 1)) : b.stake;
+            }
+          }
+          return Math.round(pnl * 100) / 100;
+        };
+
+        const totalsPerRunner = runners.map((r) => {
+          return distinctUsers.reduce((sum, u) => sum + computeUserRunnerPnl(u, r), 0);
+        });
+
+        return (
+          <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-3 sm:p-4">
+            <div className="bg-white rounded-lg shadow-2xl max-w-lg w-full overflow-hidden border border-slate-300 animate-in fade-in zoom-in-95 duration-150">
+              <div className="p-4 sm:p-5 text-center border-b border-slate-100">
+                <h3 className="text-xl sm:text-2xl font-serif font-bold text-slate-900 tracking-wide">
+                  User Book
+                </h3>
+                <p className="text-xs text-slate-500 mt-1 font-medium truncate">
+                  {match.title} · {marketTitle}
+                </p>
+              </div>
+
+              <div className="px-4 pt-3 pb-2">
+                <div className="relative">
+                  <input
+                    type="text"
+                    value={userBookSearch}
+                    onChange={(e) => setUserBookSearch(e.target.value)}
+                    placeholder="Select User"
+                    className="w-full pl-3 pr-9 py-2 rounded border border-slate-300 text-xs text-slate-900 focus:outline-none focus:ring-1 focus:ring-slate-400 bg-white shadow-inner placeholder:text-slate-400 font-sans"
+                  />
+                  <Search className="w-4 h-4 text-slate-400 absolute right-2.5 top-2.5 pointer-events-none" />
+                </div>
+              </div>
+
+              <div className="px-4 pb-3 overflow-x-auto max-h-[380px] overflow-y-auto">
+                <table className="w-full text-left text-xs border-collapse">
+                  <thead>
+                    <tr className="bg-black text-white font-bold">
+                      <th className="px-3 py-2 text-left font-bold">User Name</th>
+                      {runners.map((r) => (
+                        <th key={r} className="px-3 py-2 text-center font-bold">
+                          {r}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 font-sans font-bold">
+                    {filteredUsers.length === 0 ? (
+                      <tr>
+                        <td colSpan={runners.length + 1} className="px-3 py-6 text-center text-slate-400 font-normal">
+                          {distinctUsers.length === 0 ? 'No user bets placed on this market.' : 'No users match your search.'}
+                        </td>
+                      </tr>
+                    ) : (
+                      filteredUsers.map((uname) => (
+                        <tr key={uname} className="hover:bg-slate-50 transition-colors">
+                          <td className="px-3 py-2 text-slate-900 font-bold">{uname}</td>
+                          {runners.map((r) => {
+                            const val = computeUserRunnerPnl(uname, r);
+                            return (
+                              <td
+                                key={r}
+                                className={`px-3 py-2 text-center font-mono font-bold ${
+                                  val >= 0 ? 'text-[#16a34a]' : 'text-[#dc2626]'
+                                }`}
+                              >
+                                {val.toFixed(2)}
+                              </td>
+                            );
+                          })}
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                  {distinctUsers.length > 0 && (
+                    <tfoot>
+                      <tr className="bg-black text-white font-bold">
+                        <td className="px-3 py-2 text-left font-bold">Total</td>
+                        {totalsPerRunner.map((tot, idx) => (
+                          <td
+                            key={idx}
+                            className={`px-3 py-2 text-center font-mono font-bold ${
+                              tot >= 0 ? 'text-[#4ade80]' : 'text-white'
+                            }`}
+                          >
+                            {tot.toFixed(2)}
+                          </td>
+                        ))}
+                      </tr>
+                    </tfoot>
+                  )}
+                </table>
+              </div>
+
+              <div className="p-4 bg-slate-50 border-t border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => setUserBookModalMarket(null)}
+                  className="w-full py-2.5 rounded bg-[#3b2d24] hover:bg-[#2c221b] text-white font-bold text-xs uppercase tracking-widest transition-colors shadow-md active:scale-[0.99]"
+                >
+                  CLOSE
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* BETS MODAL (Matches user screenshot image_36cae5f4.png) */}
+      {betsModalMarket && (() => {
+        const { match, title: marketTitle, bets: marketBets } = betsModalMarket;
+        return (
+          <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-3 sm:p-4">
+            <div className="bg-white rounded-lg shadow-2xl max-w-4xl w-full overflow-hidden border border-slate-300 animate-in fade-in zoom-in-95 duration-150">
+              <div className="bg-[#0b0b0b] text-white px-4 py-3 flex items-center justify-between">
+                <div>
+                  <h3 className="font-bold text-sm sm:text-base text-white">
+                    Market Bets Breakdown · {marketTitle}
+                  </h3>
+                  <p className="text-[11px] text-slate-400 truncate max-w-xl">
+                    {match.title} · {marketBets.length} bet(s)
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setBetsModalMarket(null)}
+                  className="text-slate-400 hover:text-white p-1"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="overflow-x-auto max-h-[480px] overflow-y-auto">
+                <table className="w-full text-left text-xs border-collapse">
+                  <thead>
+                    <tr className="bg-black text-white font-bold select-none text-[11px]">
+                      <th className="px-3 py-2.5">Username</th>
+                      <th className="px-3 py-2.5">Place Date</th>
+                      <th className="px-3 py-2.5">Market Type</th>
+                      <th className="px-3 py-2.5">Market</th>
+                      <th className="px-3 py-2.5">Bet Type</th>
+                      <th className="px-3 py-2.5 text-right">Odds</th>
+                      <th className="px-3 py-2.5 text-right">Stake</th>
+                      <th className="px-3 py-2.5 text-center">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-white/40 text-xs">
+                    {marketBets.length === 0 ? (
+                      <tr>
+                        <td colSpan={8} className="px-3 py-8 text-center text-slate-500 font-medium">
+                          No bets found for this market.
+                        </td>
+                      </tr>
+                    ) : (
+                      marketBets.map((b) => {
+                        const isBack = b.side === 'BACK';
+                        const rowBg = isBack ? 'bg-[#cfe8ff] text-slate-900' : 'bg-[#ffccd5] text-slate-900';
+                        const placeDateFormatted = b.placedAt
+                          ? new Date(b.placedAt).toLocaleString('en-GB', {
+                              day: '2-digit',
+                              month: '2-digit',
+                              year: '2-digit',
+                              hour: '2-digit',
+                              minute: '2-digit',
+                              second: '2-digit',
+                              hour12: true,
+                            })
+                          : '-';
+                        return (
+                          <tr key={b.id} className={`${rowBg} font-medium`}>
+                            <td className="px-3 py-2 font-bold text-slate-900">{b.username}</td>
+                            <td className="px-3 py-2 text-slate-800 whitespace-nowrap">{placeDateFormatted}</td>
+                            <td className="px-3 py-2 font-mono font-bold uppercase text-[11px]">{b.marketType}</td>
+                            <td className="px-3 py-2 font-bold truncate max-w-[200px]" title={b.runnerName}>
+                              {b.runnerName}
+                            </td>
+                            <td className="px-3 py-2 font-bold">{isBack ? 'Back' : 'Lay'}</td>
+                            <td className="px-3 py-2 text-right font-mono font-bold">{b.odds.toFixed(2)}</td>
+                            <td className="px-3 py-2 text-right font-mono font-bold">{b.stake.toFixed(2)}</td>
+                            <td className="px-3 py-2 text-center">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setAdminToast(`Bet ${b.id} on ${b.runnerName} flagged: Stake ${b.stake} @ ${b.odds} (${b.username})`);
+                                }}
+                                className="px-2.5 py-1 rounded bg-[#e11d48] hover:bg-[#be123c] text-white text-[11px] font-bold tracking-wide shadow-sm transition-colors uppercase"
+                              >
+                                ALERT
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="p-3 bg-slate-50 border-t border-slate-200 flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => setBetsModalMarket(null)}
+                  className="px-4 py-2 rounded bg-slate-800 hover:bg-slate-900 text-white font-bold text-xs"
+                >
+                  Close
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };

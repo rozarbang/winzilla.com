@@ -90,7 +90,7 @@ define(['./workbox-afac4cd2'], (function (workbox) { 'use strict';
     "revision": "29eeee15eee737ebeb241b19e069ec17"
   }, {
     "url": "index.html",
-    "revision": "557b14a5697b5fc80a477fee4b897863"
+    "revision": "7c1016c945cc1be9d7db28908e64ead6"
   }, {
     "url": "icon.svg",
     "revision": "276ea8085fefcdd446f06b957fa4504e"
@@ -104,10 +104,10 @@ define(['./workbox-afac4cd2'], (function (workbox) { 'use strict';
     "url": "assets/winzilla-logo-transparent.png",
     "revision": null
   }, {
-    "url": "assets/index-CESpLzBB.js",
+    "url": "assets/index-CsSlFtGv.css",
     "revision": null
   }, {
-    "url": "assets/index-BR_ce3go.css",
+    "url": "assets/index-Ci0NxFhj.js",
     "revision": null
   }, {
     "url": "assets/aistudio/image_ff5dd187.png",

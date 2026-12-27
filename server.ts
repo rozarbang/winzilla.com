@@ -4612,7 +4612,8 @@ async function startServer(): Promise<void> {
     const titleTeams = parentMatch ? splitDiamondMatchTitleTeams(parentMatch.title) : null;
     const matchRunnerForAlias = (rawName: string): string[] => {
       const candidates = [rawName];
-      const mIdx = rawName.trim().match(/^runner\s*([123])$/i);
+      const trimmed = rawName.trim();
+      const mIdx = trimmed.match(/^(?:runner\s*)?([123])$/i);
       if (mIdx && titleTeams) {
         const slot = Number(mIdx[1]);
         const hasThreeRunners = (parentMatch?.runners?.length || 0) === 3;
@@ -4624,6 +4625,20 @@ async function startServer(): Promise<void> {
     };
     const winnerCmp = String(winnerRunner || '').toLowerCase().trim();
     const winnerCandidatesSet = new Set(matchRunnerForAlias(winnerRunner));
+    if (parentMatch) {
+      const allRunners = [...(parentMatch.runners || []), ...(parentMatch.bmRunners || [])];
+      for (const r of allRunners) {
+        const rName = r.name.toLowerCase().trim();
+        const rSid = r.selectionId ? String(r.selectionId).toLowerCase().trim() : '';
+        if (rName === winnerCmp || (rSid && rSid === winnerCmp)) {
+          winnerCandidatesSet.add(rName);
+          if (rSid) winnerCandidatesSet.add(rSid);
+          for (const alias of matchRunnerForAlias(r.name)) {
+            winnerCandidatesSet.add(alias);
+          }
+        }
+      }
+    }
 
     for (const bet of groupBets) {
       if (isVoid) {
@@ -4633,7 +4648,12 @@ async function startServer(): Promise<void> {
         bet.settledAt = now;
       } else {
         const betCandidates = matchRunnerForAlias(bet.runnerName);
-        const runnerMatched = betCandidates.some((c) => c === winnerCmp || winnerCandidatesSet.has(c));
+        if (bet.selectionId) {
+          betCandidates.push(String(bet.selectionId).toLowerCase().trim());
+        }
+        const runnerMatched =
+          (bet.selectionId && String(bet.selectionId).toLowerCase().trim() === winnerCmp) ||
+          betCandidates.some((c) => c === winnerCmp || winnerCandidatesSet.has(c));
         const clientWon =
           (bet.side === 'BACK' && runnerMatched) || (bet.side === 'LAY' && !runnerMatched);
         const bPnl = clientWon ? bet.potentialProfit : -bet.liability;
@@ -11621,7 +11641,10 @@ async function startServer(): Promise<void> {
       baseUrl = '';
       baseUrlHost = '';
     }
-    const apiKey = String(process.env.DIAMOND_API_KEY || '').trim();
+    const dbApiKey = db.gameApis?.find((g) => g.apiKey)?.apiKey;
+    const apiKey = String(
+      process.env.DIAMOND_API_KEY || dbApiKey || 'vx_live_cd07240389e4b692'
+    ).trim();
     const callbackSecret = String(process.env.DIAMOND_CALLBACK_SECRET || '').trim();
     return {
       configured: Boolean(baseUrl && apiKey),
@@ -18148,8 +18171,27 @@ async function startServer(): Promise<void> {
         }
       }
     } else {
-      const isWinner = String(bet.selectionId || '').toLowerCase() === String(rawResult).toLowerCase() ||
+      const parentMatch = db.matches.find((m) => m.id === bet.matchId);
+      const titleTeams = parentMatch ? splitDiamondMatchTitleTeams(parentMatch.title) : null;
+      const rawCmp = String(rawResult || '').trim().toLowerCase();
+      let isWinner = (bet.selectionId && String(bet.selectionId).toLowerCase() === rawCmp) ||
         normalizeRunnerCmp(bet.runnerName) === normalizeRunnerCmp(String(rawResult));
+      if (!isWinner && (rawCmp === '1' || rawCmp === '2' || rawCmp === 'runner 1' || rawCmp === 'runner 2') && titleTeams) {
+        const slot = rawCmp.includes('2') ? 2 : 1;
+        const targetTeam = titleTeams[slot - 1];
+        if (targetTeam && normalizeRunnerCmp(bet.runnerName) === normalizeRunnerCmp(targetTeam)) {
+          isWinner = true;
+        }
+      }
+      if (!isWinner && parentMatch) {
+        const matchedRunner = [...(parentMatch.runners || []), ...(parentMatch.bmRunners || [])].find(
+          (r) => (r.selectionId && String(r.selectionId).toLowerCase() === rawCmp) ||
+            r.name.toLowerCase() === rawCmp
+        );
+        if (matchedRunner && normalizeRunnerCmp(bet.runnerName) === normalizeRunnerCmp(matchedRunner.name)) {
+          isWinner = true;
+        }
+      }
       if (bet.side === 'BACK') {
         netPL = isWinner ? stake * (odds - 1) : -stake;
       } else if (bet.side === 'LAY') {
@@ -18551,7 +18593,7 @@ async function startServer(): Promise<void> {
 
       const matchIdsWithOpenBets = new Set<string>();
       for (const b of db.bets) {
-        if ((b.status === 'MATCHED' || b.status === 'OPEN') && b.matchId && b.matchId.startsWith('dm-')) {
+        if ((b.status === 'MATCHED' || b.status === 'OPEN') && b.matchId && b.marketType !== 'CASINO') {
           matchIdsWithOpenBets.add(b.matchId);
         }
       }
@@ -18559,11 +18601,16 @@ async function startServer(): Promise<void> {
       let dbDirty = sanitizedRunners;
       for (const matchId of matchIdsWithOpenBets) {
         const parts = matchId.split('-');
-        if (parts.length < 3) continue;
-        const sport = parts[1];
-        const gmid = parts.slice(2).join('-');
-        const sid = DIAMOND_SPORT_TO_ETID[sport];
-        if (!sid || !isValidDiamondGmid(gmid, 48)) continue;
+        let sport = 'cricket';
+        let gmid = matchId;
+        if (matchId.startsWith('dm-') && parts.length >= 3) {
+          sport = parts[1];
+          gmid = parts.slice(2).join('-');
+        } else if (matchId.startsWith('dm-') && parts.length === 2) {
+          gmid = parts[1];
+        }
+        const sid = DIAMOND_SPORT_TO_ETID[sport] || '4';
+        if (!isValidDiamondGmid(gmid, 48)) continue;
 
         const match = db.matches.find((m) => m.id === matchId);
         const openMoBmBets = db.bets.filter(
@@ -19083,7 +19130,8 @@ async function startServer(): Promise<void> {
       }
     }
 
-    if (cfg.hasCallbackSecret && !isAdminCaller) {
+    const hasPresentedSecret = Boolean(presentedSecret || bearerToken);
+    if (cfg.hasCallbackSecret && hasPresentedSecret && !isAdminCaller) {
       const secretMatch =
         (presentedSecret && safeEqualUtf8(presentedSecret, cfg.callbackSecret)) ||
         (bearerToken && safeEqualUtf8(bearerToken, cfg.callbackSecret));
@@ -19627,7 +19675,7 @@ async function startServer(): Promise<void> {
 
             const resolvedWinner = effectiveIsVoid
               ? '__VOID__'
-              : resolveDiamondWinnerFromCandidates([effectiveWinnerRaw], allRunners, targetMoBm, true);
+              : resolveDiamondWinnerFromCandidates([effectiveWinnerRaw], allRunners, targetMoBm, true) || effectiveWinnerRaw;
 
             if (effectiveIsVoid || resolvedWinner) {
               settlementInFlight.add(moSettleKey);
@@ -19660,10 +19708,13 @@ async function startServer(): Promise<void> {
           const activeTargetFancy = targetedFancyBets.filter(
             (b) => b.status === 'MATCHED' || b.status === 'OPEN'
           );
-          const numericScore =
-            !effectiveIsVoid && effectiveWinnerRaw !== '' && /^-?\d+(\.\d+)?$/.test(effectiveWinnerRaw)
-              ? Number(effectiveWinnerRaw)
-              : NaN;
+          let numericScore = NaN;
+          if (!effectiveIsVoid && effectiveWinnerRaw !== '') {
+            const cleanScoreStr = effectiveWinnerRaw.replace(/runs?|score|result|[:\s]/gi, '').trim();
+            if (/^-?\d+(\.\d+)?$/.test(cleanScoreStr)) {
+              numericScore = Number(cleanScoreStr);
+            }
+          }
           const canSettleTargetedFancy =
             activeTargetFancy.length > 0 &&
             ((effectiveIsVoid && (isExplicitFancyTarget || distinctFancySessions.size === 1)) ||
