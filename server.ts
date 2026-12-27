@@ -13932,7 +13932,14 @@ async function startServer(): Promise<void> {
         dismissal: dismissal && dismissal.toUpperCase() !== 'NULL' ? dismissal : undefined,
         isCaptain: Boolean(b?.isCaptain || b?.is_captain || b?.captain === true),
         isWk: Boolean(b?.isWk || b?.is_wk || b?.isWicketKeeper || b?.wicketKeeper === true || b?.wk === true),
-        isStriker: Boolean(b?.onStrike || b?.on_strike || b?.isStriker || b?.striker === true || hasStar || idx === 0),
+        isStriker: Boolean(
+          b?.onStrike ||
+            b?.on_strike ||
+            b?.isStriker ||
+            b?.is_striker ||
+            b?.striker === true ||
+            hasStar
+        ),
       };
     };
     const findArrLast = (...keys: string[]): any[] => {
@@ -13982,6 +13989,9 @@ async function startServer(): Promise<void> {
           if (batsmen.length > 0) break;
         }
       }
+    }
+    if (batsmen.length > 0 && !batsmen.some((b: any) => b.isStriker)) {
+      batsmen[0].isStriker = true;
     }
 
     const normalizeBowl = (b: any) => {

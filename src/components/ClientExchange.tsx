@@ -5331,7 +5331,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                     const up = tk.toUpperCase();
                     if (up.includes('W') && !up.includes('WD')) return 'bg-[#dc2626] border-rose-300 text-white';
                     if (up === '6') return 'bg-[#16a34a] border-emerald-300 text-white';
-                    if (up === '4') return 'bg-[#06b6d4] border-cyan-200 text-slate-950';
+                    if (up === '4') return 'bg-[#0284c7] border-sky-300 text-white';
                     if (up.startsWith('NB') || up.startsWith('WD')) return 'bg-[#d97706] border-amber-200 text-white';
                     if (/^[1-35]$/.test(up)) return 'bg-[#3f5562] border-slate-400/70 text-white';
                     return 'bg-[#2c3f4a] border-slate-500/70 text-slate-100';
@@ -5693,23 +5693,30 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                   <div className="grid grid-cols-12 items-center divide-x divide-white/10">
                                     <div className="col-span-8 divide-y divide-white/10">
                                       {sc?.batsmen && sc.batsmen.length > 0 ? (
-                                        sc.batsmen.slice(0, 2).map((bat, idx) => (
-                                          <div
-                                            key={`${bat.name}-${idx}`}
-                                            className="grid grid-cols-8 items-center px-2.5 py-1.5 font-bold tabular-nums"
-                                          >
-                                            <div className="col-span-4 flex items-center gap-1 min-w-0">
-                                              <span className="truncate text-white">{bat.name}</span>
-                                              {(bat.isStriker || idx === 0) && (
-                                                <span className="text-[#38bdf8] font-extrabold shrink-0">*</span>
-                                              )}
-                                            </div>
-                                            <div className="col-span-1 text-center text-white">{bat.runs}</div>
-                                            <div className="col-span-1 text-center text-slate-200">{bat.balls}</div>
-                                            <div className="col-span-1 text-center text-slate-200">{bat.fours}</div>
-                                            <div className="col-span-1 text-center text-slate-200">{bat.sixes}</div>
-                                          </div>
-                                        ))
+                                        (() => {
+                                          const creaseBats = sc.batsmen.slice(0, 2);
+                                          const anyExplicitStriker = creaseBats.some((b) => Boolean(b.isStriker));
+                                          return creaseBats.map((bat, idx) => {
+                                            const isOnStrike = anyExplicitStriker ? Boolean(bat.isStriker) : idx === 0;
+                                            return (
+                                              <div
+                                                key={`${bat.name}-${idx}`}
+                                                className="grid grid-cols-8 items-center px-2.5 py-1.5 font-bold tabular-nums"
+                                              >
+                                                <div className="col-span-4 flex items-center gap-1 min-w-0">
+                                                  <span className="truncate text-white">{bat.name}</span>
+                                                  {isOnStrike && (
+                                                    <span className="text-[#38bdf8] font-extrabold shrink-0">*</span>
+                                                  )}
+                                                </div>
+                                                <div className="col-span-1 text-center text-white">{bat.runs}</div>
+                                                <div className="col-span-1 text-center text-slate-200">{bat.balls}</div>
+                                                <div className="col-span-1 text-center text-slate-200">{bat.fours}</div>
+                                                <div className="col-span-1 text-center text-slate-200">{bat.sixes}</div>
+                                              </div>
+                                            );
+                                          });
+                                        })()
                                       ) : (
                                         <div className="px-2.5 py-2.5 text-[11px] text-slate-400 font-semibold">—</div>
                                       )}
@@ -5721,9 +5728,14 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                           <div className="font-bold text-white truncate">
                                             {sc.bowlers[0].name}
                                           </div>
-                                          <div className="mt-1.5 font-bold text-slate-200 text-[11.5px]">
+                                          <div className="mt-1 font-bold text-slate-200 text-[11.5px]">
                                             {`${sc.bowlers[0].overs}-${sc.bowlers[0].maidens ?? '0'}-${sc.bowlers[0].runs}-${sc.bowlers[0].wickets}`}
                                           </div>
+                                          {sc.bowlers[0].econ && sc.bowlers[0].econ !== '0.00' && (
+                                            <div className="text-[10px] font-semibold text-slate-400">
+                                              EC {sc.bowlers[0].econ}
+                                            </div>
+                                          )}
                                         </>
                                       ) : (
                                         <div className="text-[11px] text-slate-400 font-semibold">—</div>
@@ -5732,19 +5744,19 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                   </div>
                                 </div>
 
-                                <div className="grid grid-cols-3 divide-x divide-white/10 border-t border-white/15 bg-[#10222b] text-[10.5px] sm:text-[11.5px] font-bold text-slate-100">
-                                  <div className="px-2 py-2 text-center truncate tabular-nums">
+                                <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t border-white/15 bg-[#10222b] px-2.5 py-2 text-[11px] sm:text-[11.5px] font-bold text-slate-100 tabular-nums">
+                                  <span className="whitespace-nowrap">
                                     <span className="text-slate-400 font-semibold mr-1">EX</span>
                                     {sc?.extras || '—'}
-                                  </div>
-                                  <div className="px-2 py-2 text-center truncate tabular-nums">
+                                  </span>
+                                  <span className="whitespace-nowrap">
                                     <span className="text-slate-400 font-semibold mr-1">FOW</span>
                                     {sc?.lastWicket || '—'}
-                                  </div>
-                                  <div className="px-2 py-2 text-center truncate tabular-nums">
+                                  </span>
+                                  <span className="whitespace-nowrap">
                                     <span className="text-slate-400 font-semibold mr-1">P&apos;SHIP</span>
                                     {sc?.partnership || '—'}
-                                  </div>
+                                  </span>
                                 </div>
                               </>
                             )}
