@@ -18564,7 +18564,7 @@ async function startServer(): Promise<void> {
             ((parsedGd.runners || []).some((r) => r.backPrice > 1 || r.layPrice > 1) ||
               (parsedGd.fancyLines || []).some((fl) => !fl.locked))
         );
-        const isMatchDeadForMo = Boolean(!match || (!match.isLive && match.betLocked)) && !gdHasActiveOddsPre;
+        const isMatchDeadForMo = Boolean(!match || match.isLive === false || match.betLocked === true);
 
         const autoSettleKey = `${matchId}::MO_BM`;
         if (decision.decided) {
@@ -18584,8 +18584,8 @@ async function startServer(): Promise<void> {
           const deadSince = diamondMatchDeadSince.get(autoSettleKey);
           const nowMsPre = Date.now();
           const oldestMoPlacedMs = Math.min(...openMoBmBets.map((b) => Date.parse(b.placedAt) || nowMsPre));
-          const deadWaitMs = isVirtualMatchPre ? 6 * 60_000 : 20 * 60_000;
-          if (deadSince && nowMsPre - deadSince >= deadWaitMs && nowMsPre - oldestMoPlacedMs >= deadWaitMs) {
+          const deadWaitMs = isVirtualMatchPre ? 45_000 : 2 * 60_000;
+          if (deadSince && nowMsPre - deadSince >= deadWaitMs && nowMsPre - oldestMoPlacedMs >= 30_000) {
             effectiveDecision = { decided: true, isVoid: true, rawWinnerCandidates: [] };
             moSettleReason = 'Match Ended · Exposure Auto-Cleared (VOID)';
             moSettleActor = 'AUTO_EXPOSURE_RECONCILE';
