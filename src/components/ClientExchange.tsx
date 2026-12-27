@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import Hls from 'hls.js';
 import {
   ArrowDown,
   ArrowDownLeft,
@@ -54,6 +55,8 @@ import {
   Upload,
   User,
   Users,
+  Volume2,
+  VolumeX,
   Wallet,
   X,
   Zap,
@@ -1304,10 +1307,17 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
   const [matchTvUrl, setMatchTvUrl] = useState<string | null>(null);
   const [matchTvAltUrl, setMatchTvAltUrl] = useState<string | null>(null);
   const [matchTvMode, setMatchTvMode] = useState<'direct' | 'proxy' | ''>('');
+  const [matchTvStreamType, setMatchTvStreamType] = useState<'hls' | 'mp4' | 'iframe' | ''>('');
+  const [matchTvStreamUrl, setMatchTvStreamUrl] = useState<string | null>(null);
+  const [matchTvMuted, setMatchTvMuted] = useState(true);
+  const [matchTvVideoReady, setMatchTvVideoReady] = useState(false);
+  const [matchTvVideoError, setMatchTvVideoError] = useState('');
   const [matchTvError, setMatchTvError] = useState('');
   const [matchTvFrameReady, setMatchTvFrameReady] = useState(false);
   const [matchTvStalled, setMatchTvStalled] = useState(false);
   const matchTvAutoSwitchedRef = useRef(false);
+  const matchTvVideoRef = useRef<HTMLVideoElement | null>(null);
+  const matchTvHlsRef = useRef<Hls | null>(null);
   const [scorecardExpanded, setScorecardExpanded] = useState(false);
   const scorecardUserToggledRef = useRef(false);
   const inlineMatchPanelRef = useRef<HTMLElement | null>(null);
@@ -1442,10 +1452,21 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
     setMatchTvUrl(null);
     setMatchTvAltUrl(null);
     setMatchTvMode('');
+    setMatchTvStreamType('');
+    setMatchTvStreamUrl(null);
+    setMatchTvMuted(true);
+    setMatchTvVideoReady(false);
+    setMatchTvVideoError('');
     setMatchTvError('');
     setMatchTvLoading(false);
     setMatchTvFrameReady(false);
     setMatchTvStalled(false);
+    if (matchTvHlsRef.current) {
+      try {
+        matchTvHlsRef.current.destroy();
+      } catch {}
+      matchTvHlsRef.current = null;
+    }
     scorecardUserToggledRef.current = false;
     setScorecardExpanded(false);
     setScorecardMiniTab('summary');
@@ -1458,7 +1479,114 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
   }, [selectedMatchId]);
 
   useEffect(() => {
-    if (!matchTvOpen || !matchTvUrl || matchTvFrameReady) {
+    if (matchTvHlsRef.current) {
+      try {
+        matchTvHlsRef.current.destroy();
+      } catch {}
+      matchTvHlsRef.current = null;
+    }
+    if (!matchTvOpen || (matchTvStreamType !== 'hls' && matchTvStreamType !== 'mp4') || !matchTvStreamUrl) {
+      return;
+    }
+    const videoEl = matchTvVideoRef.current;
+    if (!videoEl) return;
+    setMatchTvVideoReady(false);
+    setMatchTvVideoError('');
+    videoEl.muted = matchTvMuted;
+    videoEl.playsInline = true;
+
+    const armStallTimer = window.setTimeout(() => {
+      if (videoEl.readyState < 2) {
+        setMatchTvVideoError(
+          'No video frames received yet. Match may be off-air or provider domain/referer is blocked. Try Alt Player or reload.'
+        );
+      }
+    }, 8500);
+
+    const onReady = () => {
+      window.clearTimeout(armStallTimer);
+      setMatchTvVideoReady(true);
+      setMatchTvVideoError('');
+    };
+    const onNativeErr = () => {
+      window.clearTimeout(armStallTimer);
+      setMatchTvVideoError('Live stream failed to load. Try Alt Player or reload.');
+    };
+
+    videoEl.addEventListener('loadeddata', onReady);
+    videoEl.addEventListener('playing', onReady);
+    videoEl.addEventListener('error', onNativeErr);
+
+    if (matchTvStreamType === 'hls') {
+      if (Hls.isSupported()) {
+        const hls = new Hls({
+          enableWorker: true,
+          lowLatencyMode: true,
+          manifestLoadingMaxRetry: 3,
+          levelLoadingMaxRetry: 3,
+          fragLoadingMaxRetry: 4,
+        });
+        matchTvHlsRef.current = hls;
+        hls.loadSource(matchTvStreamUrl);
+        hls.attachMedia(videoEl);
+        hls.on(Hls.Events.MANIFEST_PARSED, () => {
+          videoEl.muted = true;
+          setMatchTvMuted(true);
+          videoEl.play().catch(() => {});
+        });
+        hls.on(Hls.Events.ERROR, (_ev, data) => {
+          if (!data?.fatal) return;
+          if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+            hls.startLoad();
+          } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+            hls.recoverMediaError();
+          } else {
+            window.clearTimeout(armStallTimer);
+            setMatchTvVideoError('HLS stream offline or blocked. Try Alt Player or reload.');
+          }
+        });
+      } else if (videoEl.canPlayType('application/vnd.apple.mpegurl')) {
+        videoEl.src = matchTvStreamUrl;
+        videoEl.addEventListener('loadedmetadata', () => {
+          videoEl.muted = true;
+          setMatchTvMuted(true);
+          videoEl.play().catch(() => {});
+        });
+      } else {
+        window.clearTimeout(armStallTimer);
+        setMatchTvVideoError('HLS playback is not supported in this browser. Try Alt Player.');
+      }
+    } else {
+      videoEl.src = matchTvStreamUrl;
+      videoEl.muted = true;
+      setMatchTvMuted(true);
+      videoEl.play().catch(() => {});
+    }
+
+    return () => {
+      window.clearTimeout(armStallTimer);
+      videoEl.removeEventListener('loadeddata', onReady);
+      videoEl.removeEventListener('playing', onReady);
+      videoEl.removeEventListener('error', onNativeErr);
+      if (matchTvHlsRef.current) {
+        try {
+          matchTvHlsRef.current.destroy();
+        } catch {}
+        matchTvHlsRef.current = null;
+      }
+    };
+  }, [matchTvOpen, matchTvStreamType, matchTvStreamUrl]);
+
+  useEffect(() => {
+    const videoEl = matchTvVideoRef.current;
+    if (videoEl) {
+      videoEl.muted = matchTvMuted;
+      if (!matchTvMuted) videoEl.volume = 1;
+    }
+  }, [matchTvMuted]);
+
+  useEffect(() => {
+    if (!matchTvOpen || matchTvStreamType === 'hls' || matchTvStreamType === 'mp4' || !matchTvUrl || matchTvFrameReady) {
       setMatchTvStalled(false);
       return;
     }
@@ -1477,7 +1605,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
       setMatchTvStalled(true);
     }, 8000);
     return () => window.clearTimeout(timer);
-  }, [matchTvOpen, matchTvUrl, matchTvFrameReady, matchTvMode, matchTvAltUrl]);
+  }, [matchTvOpen, matchTvStreamType, matchTvUrl, matchTvFrameReady, matchTvMode, matchTvAltUrl]);
 
   useEffect(() => {
     if (!selectedMatchId) return;
@@ -2134,8 +2262,8 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
 
     void fetchLiveOdds();
     void fetchLiveScore();
-    const oddsTimer = setInterval(() => void fetchLiveOdds(), 500);
-    const scoreTimer = setInterval(() => void fetchLiveScore(), 500);
+    const oddsTimer = setInterval(() => void fetchLiveOdds(), 300);
+    const scoreTimer = setInterval(() => void fetchLiveScore(), 300);
     return () => {
       cancelled = true;
       clearInterval(oddsTimer);
@@ -4781,6 +4909,9 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                     setMatchTvLoading(true);
                     setMatchTvFrameReady(false);
                     setMatchTvStalled(false);
+                    setMatchTvVideoReady(false);
+                    setMatchTvVideoError('');
+                    setMatchTvMuted(true);
                     setMatchTvError('');
                     matchTvAutoSwitchedRef.current = false;
                     const sportEtMap: Record<string, string> = {
@@ -4801,6 +4932,9 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                         `/api/diamond/sports/tv/${encodeURIComponent(gmid)}${tvQs.toString() ? `?${tvQs.toString()}` : ''}`
                       );
                       const json = await res.json().catch(() => null);
+                      const rawStreamType =
+                        json?.streamType === 'hls' || json?.streamType === 'mp4' ? json.streamType : 'iframe';
+                      const safeStreamUrl = sanitizeExternalHref(json?.streamUrl, true);
                       const safeUrl = sanitizeExternalHref(
                         json?.playerUrl || json?.iframeUrl || json?.tvUrl,
                         true
@@ -4809,14 +4943,25 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                         json?.altPlayerUrl || (json?.proxyUrl !== safeUrl ? json?.proxyUrl : ''),
                         true
                       );
-                      if (res.ok && safeUrl) {
-                        const cacheBustUrl = forceReload
-                          ? `${safeUrl}${safeUrl.includes('?') ? '&' : '?'}t=${Date.now()}`
-                          : safeUrl;
-                        setMatchTvUrl(cacheBustUrl);
-                        setMatchTvAltUrl(safeAlt || null);
-                        setMatchTvMode(json?.mode === 'direct' ? 'direct' : 'proxy');
+                      if (res.ok && (safeStreamUrl || safeUrl)) {
+                        const bust = (u: string) =>
+                          forceReload ? `${u}${u.includes('?') ? '&' : '?'}t=${Date.now()}` : u;
+                        if ((rawStreamType === 'hls' || rawStreamType === 'mp4') && safeStreamUrl) {
+                          setMatchTvStreamType(rawStreamType);
+                          setMatchTvStreamUrl(bust(safeStreamUrl));
+                          setMatchTvUrl(safeUrl ? bust(safeUrl) : null);
+                          setMatchTvAltUrl(safeAlt || safeUrl || null);
+                          setMatchTvMode('proxy');
+                        } else {
+                          setMatchTvStreamType('iframe');
+                          setMatchTvStreamUrl(null);
+                          setMatchTvUrl(safeUrl ? bust(safeUrl) : null);
+                          setMatchTvAltUrl(safeAlt || null);
+                          setMatchTvMode(json?.mode === 'direct' ? 'direct' : 'proxy');
+                        }
                       } else {
+                        setMatchTvStreamType('');
+                        setMatchTvStreamUrl(null);
                         setMatchTvUrl(null);
                         setMatchTvAltUrl(null);
                         setMatchTvMode('');
@@ -5000,11 +5145,18 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                   const ballDecisionMeta = (token?: string, isRunning?: boolean, kind?: string) => {
                     const up = String(token || '').trim().toUpperCase();
                     const k = String(kind || '').trim().toLowerCase();
-                    if (k === 'third_umpire' || /\b(THIRD\s*UMPIRE|3RD\s*UMPIRE|^3RD$|TV\s*UMPIRE|REVIEW)\b/.test(up)) {
+                    if (k === 'third_umpire' || /\b(THIRD\s*UMPIRE|3RD\s*UMPIRE|^3RD$|TV\s*UMPIRE|REVIEW|DRS|DECISION\s*PENDING)\b/.test(up)) {
                       return {
                         label: 'THIRD UMPIRE',
                         sub: 'Decision Pending',
                         cls: 'bg-orange-500 border-amber-100 text-slate-950 animate-pulse shadow-orange-500/50',
+                      };
+                    }
+                    if (k === 'ball_air' || /\b(BALL\s*(?:IN\s*(?:THE\s*)?)?AIR|BALLAIR|^AIR$|SKIED|LOFTED)\b/.test(up)) {
+                      return {
+                        label: 'BALL IN AIR',
+                        sub: 'Catch?',
+                        cls: 'bg-sky-400 border-white text-slate-950 animate-pulse shadow-sky-400/60',
                       };
                     }
                     if (isRunning || k === 'running' || up === 'BALL RUNNING' || up === 'BALL CHALU') {
@@ -5012,6 +5164,20 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                         label: 'BALL RUNNING',
                         sub: 'Live Delivery...',
                         cls: 'bg-amber-500/95 border-amber-200 text-slate-950 animate-pulse shadow-amber-500/40',
+                      };
+                    }
+                    if (k === 'play_resume' || /\b(PLAY\s*RESUMES?|MATCH\s*RESUMES?|^RESUME$)\b/.test(up)) {
+                      return {
+                        label: 'PLAY RESUMES',
+                        sub: 'Back Live!',
+                        cls: 'bg-emerald-500 border-emerald-100 text-slate-950 animate-pulse shadow-emerald-500/50',
+                      };
+                    }
+                    if (k === 'appeal' || /\b(APPEAL|HOWZAT)\b/.test(up)) {
+                      return {
+                        label: 'APPEAL!',
+                        sub: 'Umpire Watching',
+                        cls: 'bg-rose-500 border-rose-100 text-white animate-pulse shadow-rose-500/50',
                       };
                     }
                     if (!up) return null;
@@ -5106,30 +5272,50 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                       ? [{ over: 'Recent', runs: undefined, balls: sc.lastBalls.slice(-6) }]
                       : [];
 
+                  const overlayRemarkUp =
+                    diamondMatchOverlay?.matchId === selectedMatch.id
+                      ? String(diamondMatchOverlay.marketRemark || '').trim().toUpperCase()
+                      : '';
+                  const remarkLiveEvent =
+                    /\b(BALL\s*(?:IN\s*(?:THE\s*)?)?AIR|BALLAIR|SKIED|LOFTED)\b/.test(overlayRemarkUp)
+                      ? { token: 'BALL IN AIR', kind: 'ball_air' }
+                      : /\b(PLAY\s*RESUMES?|MATCH\s*RESUMES?)\b/.test(overlayRemarkUp)
+                        ? { token: 'PLAY RESUMES', kind: 'play_resume' }
+                        : /\b(3RD\s*UMPIRE|THIRD\s*UMPIRE|TV\s*UMPIRE|DECISION\s*PENDING|REVIEW|DRS)\b/.test(overlayRemarkUp)
+                          ? { token: 'THIRD UMPIRE', kind: 'third_umpire' }
+                          : /\bFREE\s*HIT\b/.test(overlayRemarkUp)
+                            ? { token: 'FREE HIT', kind: 'free_hit' }
+                            : null;
                   const isLiveBallRunning = Boolean(
                     sc?.ballRunning ||
                       (diamondMatchOverlay?.matchId === selectedMatch.id && diamondMatchOverlay.marketBallRunning)
                   );
                   const isThirdUmpireEvent =
                     sc?.ballEventKind === 'third_umpire' ||
+                    remarkLiveEvent?.kind === 'third_umpire' ||
                     /\b(THIRD\s*UMPIRE|3RD\s*UMPIRE|^3RD$)\b/i.test(String(sc?.ballEventLabel || sc?.ballDecision || ''));
+                  const isBallAirEvent =
+                    sc?.ballEventKind === 'ball_air' || remarkLiveEvent?.kind === 'ball_air';
                   const newestOverGroupBall =
                     displayOverGroups[0]?.balls && displayOverGroups[0].balls.length > 0
                       ? displayOverGroups[0].balls[displayOverGroups[0].balls.length - 1]
                       : undefined;
-                  const eventToken =
-                    isThirdUmpireEvent
-                      ? sc?.ballEventLabel || 'THIRD UMPIRE'
-                      : sc?.ballEventLabel ||
+                  const eventToken = isThirdUmpireEvent
+                    ? sc?.ballEventLabel || 'THIRD UMPIRE'
+                    : isBallAirEvent
+                      ? 'BALL IN AIR'
+                      : remarkLiveEvent?.token ||
+                        sc?.ballEventLabel ||
                         sc?.ballDecision ||
                         newestOverGroupBall ||
                         (sc?.lastBalls && sc.lastBalls.length > 0 ? sc.lastBalls[sc.lastBalls.length - 1] : undefined);
+                  const eventKind = remarkLiveEvent?.kind || sc?.ballEventKind;
 
                   const activeBallBadge = matchHasStarted
                     ? ballDecisionMeta(
                         eventToken,
-                        !isThirdUmpireEvent && isLiveBallRunning,
-                        sc?.ballEventKind
+                        !isThirdUmpireEvent && !isBallAirEvent && isLiveBallRunning,
+                        eventKind
                       ) || (selectedMatch.isLive ? {
                           label: 'BALL RUNNING',
                           sub: 'Live Delivery',
@@ -5395,14 +5581,23 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                           </span>
                                         )}
                                       </span>
-                                      {grp.balls.map((b, bIdx) => (
+                                      {grp.balls.length > 0 ? (
+                                        grp.balls.map((b, bIdx) => (
+                                          <span
+                                            key={`${grp.over}-${b}-${bIdx}`}
+                                            className={`min-w-[24px] h-6 px-1 rounded-full border text-[10.5px] font-extrabold flex items-center justify-center shrink-0 tabular-nums ${ballChipCls(b)}`}
+                                          >
+                                            {b}
+                                          </span>
+                                        ))
+                                      ) : gIdx === 0 ? (
                                         <span
-                                          key={`${grp.over}-${b}-${bIdx}`}
-                                          className={`min-w-[24px] h-6 px-1 rounded-full border text-[10.5px] font-extrabold flex items-center justify-center shrink-0 tabular-nums ${ballChipCls(b)}`}
+                                          className="px-2 py-0.5 rounded-full bg-amber-500/20 border border-amber-400/50 text-[9.5px] font-extrabold text-amber-200 uppercase animate-pulse"
+                                          title="Current Over In Progress"
                                         >
-                                          {b}
+                                          LIVE {activeScoreObj.ov ? `(${activeScoreObj.ov})` : ''}
                                         </span>
-                                      ))}
+                                      ) : null}
                                       {gIdx === 0 && isLiveBallRunning && (
                                         <span
                                           className="w-6 h-6 rounded-full bg-amber-400 border border-amber-100 text-slate-950 text-[9px] font-extrabold flex items-center justify-center shrink-0 animate-pulse"
@@ -6237,10 +6432,19 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                             <span className="truncate">{selectedMatch.title}</span>
                             <div className="flex items-center gap-2 shrink-0">
                               <span className="font-mono text-[10.5px] text-white/95 tabular-nums">{istHeaderDate}</span>
-                              {matchTvAltUrl && (
+                              {(matchTvAltUrl || (matchTvStreamUrl && matchTvUrl)) && (
                                 <button
                                   type="button"
                                   onClick={() => {
+                                    if (matchTvStreamType === 'hls' || matchTvStreamType === 'mp4') {
+                                      setMatchTvStreamType('iframe');
+                                      setMatchTvStreamUrl(null);
+                                      setMatchTvFrameReady(false);
+                                      setMatchTvStalled(false);
+                                      setMatchTvMode('proxy');
+                                      return;
+                                    }
+                                    if (!matchTvAltUrl) return;
                                     const next = matchTvAltUrl;
                                     setMatchTvAltUrl(matchTvUrl);
                                     setMatchTvUrl(next);
@@ -6265,65 +6469,161 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                             </div>
                           </div>
                           {matchTvLoading ? (
-                            <div className="py-10 flex flex-col items-center justify-center gap-2 text-xs text-slate-200">
+                            <div className="w-full aspect-video min-h-[240px] max-h-[380px] bg-black flex flex-col items-center justify-center gap-2 text-xs text-slate-200">
                               <div className="w-5 h-5 border-2 border-emerald-400 border-t-transparent rounded-full animate-spin" />
                               <span>Connecting Live TV...</span>
                             </div>
-                          ) : matchTvUrl ? (
-                            <div className="relative bg-[#061016]">
-                              {!matchTvFrameReady && (
-                                <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-[#061016]/90 text-xs text-slate-200 px-4 text-center">
-                                  <div className="w-5 h-5 border-2 border-emerald-400 border-t-transparent rounded-full animate-spin" />
-                                  <span>{matchTvStalled ? 'Stream taking longer than expected...' : 'Loading Live TV stream...'}</span>
-                                  {matchTvStalled && (
-                                    <div className="flex items-center gap-2 mt-1">
-                                      <button
-                                        type="button"
-                                        onClick={() => void toggleMatchLiveTv(true)}
-                                        className="px-2.5 py-1 rounded bg-emerald-500 text-slate-950 text-[10.5px] font-extrabold uppercase"
-                                      >
-                                        Reload TV
-                                      </button>
-                                      {matchTvAltUrl && (
+                          ) : (matchTvStreamType === 'hls' || matchTvStreamType === 'mp4') && matchTvStreamUrl ? (
+                            <div className="relative bg-black">
+                              <div className="relative w-full aspect-video min-h-[240px] max-h-[380px] bg-black">
+                                <video
+                                  ref={matchTvVideoRef}
+                                  controls
+                                  autoPlay
+                                  muted={matchTvMuted}
+                                  playsInline
+                                  className="w-full h-full object-contain bg-black block"
+                                />
+                                {matchTvVideoReady && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setMatchTvMuted((prev) => {
+                                        const next = !prev;
+                                        if (matchTvVideoRef.current) {
+                                          matchTvVideoRef.current.muted = next;
+                                          if (!next) matchTvVideoRef.current.volume = 1;
+                                          matchTvVideoRef.current.play().catch(() => {});
+                                        }
+                                        return next;
+                                      });
+                                    }}
+                                    className="absolute top-2.5 right-2.5 z-20 inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#0e6b5c]/90 hover:bg-[#0e6b5c] border border-white/25 text-white text-[10.5px] font-extrabold uppercase cursor-pointer"
+                                    title={matchTvMuted ? 'Unmute Live TV' : 'Mute Live TV'}
+                                  >
+                                    {matchTvMuted ? (
+                                      <>
+                                        <VolumeX className="w-3.5 h-3.5" /> Unmute
+                                      </>
+                                    ) : (
+                                      <>
+                                        <Volume2 className="w-3.5 h-3.5" /> Mute
+                                      </>
+                                    )}
+                                  </button>
+                                )}
+                                {!matchTvVideoReady && (
+                                  <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-black/90 text-xs text-slate-200 px-4 text-center">
+                                    {!matchTvVideoError && (
+                                      <div className="w-5 h-5 border-2 border-emerald-400 border-t-transparent rounded-full animate-spin" />
+                                    )}
+                                    <span className={matchTvVideoError ? 'text-amber-200 max-w-xs' : ''}>
+                                      {matchTvVideoError || 'Connecting live video stream...'}
+                                    </span>
+                                    {matchTvVideoError && (
+                                      <div className="flex items-center gap-2 mt-1">
                                         <button
                                           type="button"
-                                          onClick={() => {
-                                            const next = matchTvAltUrl;
-                                            setMatchTvAltUrl(matchTvUrl);
-                                            setMatchTvUrl(next);
-                                            setMatchTvFrameReady(false);
-                                            setMatchTvStalled(false);
-                                          }}
-                                          className="px-2.5 py-1 rounded bg-white/20 text-white text-[10.5px] font-extrabold uppercase"
+                                          onClick={() => void toggleMatchLiveTv(true)}
+                                          className="px-2.5 py-1 rounded bg-emerald-500 text-slate-950 text-[10.5px] font-extrabold uppercase"
                                         >
-                                          Try Alt Player
+                                          Reload TV
                                         </button>
-                                      )}
-                                    </div>
-                                  )}
-                                </div>
-                              )}
-                              <iframe
-                                key={matchTvUrl}
-                                src={matchTvUrl}
-                                onLoad={() => {
-                                  setMatchTvFrameReady(true);
-                                  setMatchTvStalled(false);
-                                }}
-                                title={`${selectedMatch.title} TV`}
-                                className="w-full h-[250px] sm:h-[340px] border-0 block bg-[#061016]"
-                                allowFullScreen
-                                referrerPolicy={matchTvMode === 'direct' ? 'no-referrer' : 'strict-origin-when-cross-origin'}
-                                allow="autoplay; encrypted-media; fullscreen; picture-in-picture"
-                              />
+                                        {matchTvUrl && (
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              setMatchTvStreamType('iframe');
+                                              setMatchTvStreamUrl(null);
+                                              setMatchTvFrameReady(false);
+                                              setMatchTvStalled(false);
+                                              setMatchTvMode('proxy');
+                                            }}
+                                            className="px-2.5 py-1 rounded bg-white/20 text-white text-[10.5px] font-extrabold uppercase"
+                                          >
+                                            Try Alt Player
+                                          </button>
+                                        )}
+                                      </div>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
                               <div className="bg-[#0b181f] text-slate-300 px-3 py-1 flex items-center justify-between text-[10px]">
                                 <span>
-                                  Source: {matchTvMode === 'direct' ? 'Direct Stream' : 'Server Player'}
+                                  Source: {matchTvStreamType === 'hls' ? 'HLS Live Stream' : 'MP4 Stream'}
                                 </span>
                                 <button
                                   type="button"
                                   onClick={() => void toggleMatchLiveTv(true)}
                                   className="text-sky-300 hover:text-white font-bold uppercase"
+                                >
+                                  Reload TV
+                                </button>
+                              </div>
+                            </div>
+                          ) : matchTvUrl ? (
+                            <div className="relative bg-black">
+                              <div className="relative w-full aspect-video min-h-[240px] max-h-[380px] bg-black">
+                                {!matchTvFrameReady && (
+                                  <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-black/90 text-xs text-slate-200 px-4 text-center">
+                                    <div className="w-5 h-5 border-2 border-emerald-400 border-t-transparent rounded-full animate-spin" />
+                                    <span className={matchTvStalled ? 'text-amber-200 max-w-xs' : ''}>
+                                      {matchTvStalled
+                                        ? 'Stream taking longer or blocked. Ensure your live domain is whitelisted by provider, or try Alt Player.'
+                                        : 'Loading Live TV stream...'}
+                                    </span>
+                                    {matchTvStalled && (
+                                      <div className="flex items-center gap-2 mt-1">
+                                        <button
+                                          type="button"
+                                          onClick={() => void toggleMatchLiveTv(true)}
+                                          className="px-2.5 py-1 rounded bg-emerald-500 text-slate-950 text-[10.5px] font-extrabold uppercase"
+                                        >
+                                          Reload TV
+                                        </button>
+                                        {matchTvAltUrl && (
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              const next = matchTvAltUrl;
+                                              setMatchTvAltUrl(matchTvUrl);
+                                              setMatchTvUrl(next);
+                                              setMatchTvFrameReady(false);
+                                              setMatchTvStalled(false);
+                                            }}
+                                            className="px-2.5 py-1 rounded bg-white/20 text-white text-[10.5px] font-extrabold uppercase"
+                                          >
+                                            Try Alt Player
+                                          </button>
+                                        )}
+                                      </div>
+                                    )}
+                                  </div>
+                                )}
+                                <iframe
+                                  key={matchTvUrl}
+                                  src={matchTvUrl}
+                                  onLoad={() => {
+                                    setMatchTvFrameReady(true);
+                                    setMatchTvStalled(false);
+                                  }}
+                                  title={`${selectedMatch.title} TV`}
+                                  className="w-full h-full border-0 block bg-black"
+                                  allowFullScreen
+                                  referrerPolicy={matchTvMode === 'direct' ? 'origin' : 'strict-origin-when-cross-origin'}
+                                  allow="autoplay; encrypted-media; fullscreen; picture-in-picture"
+                                />
+                              </div>
+                              <div className="bg-[#0b181f] text-slate-300 px-3 py-1 flex items-center justify-between gap-2 text-[10px]">
+                                <span className="truncate">
+                                  Source: {matchTvMode === 'direct' ? 'Direct Stream' : 'Server Player'}
+                                  {' · '}If screen stays black, whitelist domain or tap Alt Player
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => void toggleMatchLiveTv(true)}
+                                  className="text-sky-300 hover:text-white font-bold uppercase shrink-0"
                                 >
                                   Reload TV
                                 </button>

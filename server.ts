@@ -11307,6 +11307,22 @@ async function startServer(): Promise<void> {
     string,
     { endpoints: Array<{ ep: string; q: Record<string, string | undefined> }>; updatedAt: number }
   >();
+  const diamondVxBgCache = new Map<string, { data: any; ok: boolean; status: number; error?: string; fetchedAt: number; inFlight?: boolean }>();
+  const diamondLiveBallTracker = new Map<
+    string,
+    {
+      battingSide: 1 | 2;
+      runs: number;
+      wkts: number;
+      legalBalls: number;
+      overNum: number;
+      balls: string[];
+      lastEventLabel: string;
+      lastEventKind: string;
+      lastEventTok: string;
+      lastChangedAt: number;
+    }
+  >();
   const diamondInningsMemory = new Map<
     string,
     { firstScore: string; firstRuns: number; firstOvers: number; lastRuns: number; lastOvers: number; updatedAt: number }
@@ -14277,7 +14293,17 @@ async function startServer(): Promise<void> {
       }
     }
 
-    // Detect live ball-running vs real cricket delivery / umpire / dismissal event
+    // Parse live score tuple to sync real-time in-progress over & ball events with top score
+    const liveScoreStr = String(activeScore || (battingSide === 2 ? score2 : score1) || score2 || score1 || '').trim();
+    const liveScMatch = liveScoreStr.match(/(\d+)\s*\/\s*(\d+)(?:\s*\((\d+)(?:\.(\d+))?)?/);
+    const curRuns = liveScMatch ? Number(liveScMatch[1]) : NaN;
+    const curWkts = liveScMatch ? Number(liveScMatch[2]) : NaN;
+    const curCompletedOv = liveScMatch && liveScMatch[3] !== undefined ? Math.max(0, Number(liveScMatch[3])) : NaN;
+    const curBallsInOv = liveScMatch && liveScMatch[4] !== undefined ? Math.min(5, Math.max(0, Number(liveScMatch[4]))) : 0;
+    const curLegalBalls = Number.isFinite(curCompletedOv) ? curCompletedOv * 6 + curBallsInOv : NaN;
+    const curOverNum = Number.isFinite(curCompletedOv) ? (curBallsInOv > 0 ? curCompletedOv + 1 : Math.max(1, curCompletedOv)) : NaN;
+
+    // Detect live ball-running / ball-in-air / play-resumes / umpire / dismissal events
     const p3CommObj =
       p3SportDetails?.commentary && typeof p3SportDetails.commentary === 'object'
         ? p3SportDetails.commentary
@@ -14285,13 +14311,32 @@ async function startServer(): Promise<void> {
     const p3CommTxt = String(p3CommObj?.text || p3CommObj?.message || '').trim();
     const p3EventTxt = String(
       p3SportDetails?.ballStatus ||
+        p3SportDetails?.ballState ||
+        p3SportDetails?.liveEvent ||
         p3SportDetails?.event ||
+        p3SportDetails?.eventName ||
         p3SportDetails?.eventType ||
         p3SportDetails?.currentEvent ||
         p3SportDetails?.lastEvent ||
         p3SportDetails?.umpireStatus ||
         ''
     ).trim();
+    const extraRootEventTxt = roots
+      .map((r) =>
+        String(
+          r?.spnballrunningstatus ||
+            r?.ballState ||
+            r?.liveEvent ||
+            r?.liveStatus ||
+            r?.ticker ||
+            r?.rem ||
+            r?.remark ||
+            ''
+        ).trim()
+      )
+      .filter((s) => s && s.length <= 90)
+      .slice(0, 3)
+      .join(' | ');
     const latestOverBallObj = (() => {
       if (allSortedOversAsc.length === 0) return null;
       const lastOv = allSortedOversAsc[allSortedOversAsc.length - 1];
@@ -14299,10 +14344,6 @@ async function startServer(): Promise<void> {
       const lb = bArr.length > 0 ? bArr[bArr.length - 1] : null;
       return lb && typeof lb === 'object' ? lb : null;
     })();
-    const latestOverBallToken =
-      overGroups.length > 0 && overGroups[0].balls.length > 0
-        ? overGroups[0].balls[overGroups[0].balls.length - 1]
-        : '';
     const latestCommTxt = p3CommTxt || (commentary.length > 0 ? commentary[0].text : '');
     const latestBallRawDesc = latestOverBallObj
       ? String(
@@ -14315,7 +14356,11 @@ async function startServer(): Promise<void> {
         ).trim()
       : '';
 
-    const combinedBallTxt = [ballStatusRaw, p3EventTxt, statusText, latestBallRawDesc]
+    const liveStatusOnlyTxt = [ballStatusRaw, p3EventTxt, extraRootEventTxt, statusText]
+      .filter(Boolean)
+      .join(' | ')
+      .toUpperCase();
+    const combinedBallTxt = [liveStatusOnlyTxt, latestBallRawDesc]
       .filter(Boolean)
       .join(' | ')
       .toUpperCase();
@@ -14323,6 +14368,126 @@ async function startServer(): Promise<void> {
       .filter(Boolean)
       .join(' | ');
 
+    const gmidKey = String(opts?.gmid || '').trim();
+    let tracker = gmidKey ? diamondLiveBallTracker.get(gmidKey) : undefined;
+    if (gmidKey && Number.isFinite(curRuns) && Number.isFinite(curWkts) && Number.isFinite(curLegalBalls)) {
+      if (!tracker || tracker.battingSide !== battingSide || curLegalBalls + 6 < tracker.legalBalls || curRuns + 10 < tracker.runs) {
+        tracker = {
+          battingSide,
+          runs: curRuns,
+          wkts: curWkts,
+          legalBalls: curLegalBalls,
+          overNum: curOverNum,
+          balls: [],
+          lastEventLabel: '',
+          lastEventKind: '',
+          lastEventTok: '',
+          lastChangedAt: Date.now(),
+        };
+        if (diamondLiveBallTracker.size > 500) {
+          const oldestT = diamondLiveBallTracker.keys().next().value;
+          if (oldestT) diamondLiveBallTracker.delete(oldestT);
+        }
+        diamondLiveBallTracker.set(gmidKey, tracker);
+      } else if (curRuns !== tracker.runs || curWkts !== tracker.wkts || curLegalBalls !== tracker.legalBalls) {
+        const dRuns = Math.max(0, curRuns - tracker.runs);
+        const dWkts = Math.max(0, curWkts - tracker.wkts);
+        const dLegal = Math.max(0, curLegalBalls - tracker.legalBalls);
+        if (curOverNum !== tracker.overNum && dLegal <= 1) {
+          tracker.overNum = curOverNum;
+          tracker.balls = [];
+        }
+        let tok = '';
+        let lbl = '';
+        let kind = '';
+        if (dWkts > 0) {
+          tok = 'W';
+          lbl = /\b(CAUGHT|C\s*&\s*B|LBW|RUN\s*OUT|STUMPED|BOWLED|HIT\s*WICKET)\b/i.test(combinedWithCommTxt)
+            ? (() => {
+                if (/\b(CAUGHT\s*&\s*BOWLED|C\s*&\s*B)\b/i.test(combinedWithCommTxt)) return 'CAUGHT & BOWLED';
+                if (/\b(CAUGHT|CATCH\s*OUT)\b/i.test(combinedWithCommTxt)) return 'CAUGHT OUT';
+                if (/\bLBW\b/i.test(combinedWithCommTxt)) return 'LBW OUT';
+                if (/\bRUN\s*OUT\b/i.test(combinedWithCommTxt)) return 'RUN OUT';
+                if (/\bSTUMPED\b/i.test(combinedWithCommTxt)) return 'STUMPED';
+                if (/\bHIT\s*WICKET\b/i.test(combinedWithCommTxt)) return 'HIT WICKET';
+                if (/\bBOWLED\b/i.test(combinedWithCommTxt)) return 'BOWLED OUT';
+                return 'WICKET!';
+              })()
+            : 'WICKET!';
+          kind = 'wicket';
+        } else if (dLegal === 0 && dRuns > 0) {
+          const isNb = /\b(NO\s*BALL|\bNB\b)\b/i.test(liveStatusOnlyTxt);
+          tok = isNb ? (dRuns > 1 ? `NB+${dRuns - 1}` : 'NB') : dRuns > 1 ? `WD+${dRuns - 1}` : 'WD';
+          lbl = isNb ? (dRuns > 1 ? `NO BALL (${tok})` : 'NO BALL') : dRuns > 1 ? `WIDE (${tok})` : 'WIDE BALL';
+          kind = isNb ? 'noball' : 'wide';
+        } else if (dLegal === 1 && dRuns === 6) {
+          tok = '6';
+          lbl = 'SIX • 6';
+          kind = 'six';
+        } else if (dLegal === 1 && dRuns === 4) {
+          tok = '4';
+          lbl = 'FOUR • 4';
+          kind = 'four';
+        } else if (dLegal === 1 && dRuns > 0) {
+          tok = String(dRuns);
+          lbl = `${dRuns} ${dRuns === 1 ? 'RUN' : 'RUNS'}`;
+          kind = 'runs';
+        } else if (dLegal === 1 && dRuns === 0) {
+          tok = '0';
+          lbl = 'DOT • 0';
+          kind = 'dot';
+        } else if (dLegal > 1 && dRuns > 0) {
+          lbl = `+${dRuns} ${dRuns === 1 ? 'RUN' : 'RUNS'}`;
+          kind = 'runs';
+        }
+        if (tok && tracker.balls.length < 12 && (dLegal === 1 || (dLegal === 0 && dRuns > 0))) {
+          tracker.balls.push(tok);
+        }
+        tracker.runs = curRuns;
+        tracker.wkts = curWkts;
+        tracker.legalBalls = curLegalBalls;
+        tracker.overNum = curOverNum;
+        if (lbl) {
+          tracker.lastEventLabel = lbl;
+          tracker.lastEventKind = kind;
+          tracker.lastEventTok = tok;
+          tracker.lastChangedAt = Date.now();
+        }
+      }
+    }
+
+    // If live score is inside an in-progress over (e.g. 10.4 -> Ov 11) and upstream recentOvers only has completed Ov 10, prepend live Ov 11!
+    const topOverNum = overGroups.length > 0 ? parseOverNum({ label: overGroups[0].over }) : NaN;
+    const isOverGroupsBehindLive =
+      Number.isFinite(curOverNum) && curBallsInOv > 0 && (!Number.isFinite(topOverNum) || Math.floor(topOverNum) < curOverNum);
+    if (isOverGroupsBehindLive) {
+      const liveOvBalls = tracker && tracker.overNum === curOverNum && tracker.balls.length > 0 ? [...tracker.balls] : [];
+      overGroups.unshift({
+        over: `Ov ${curOverNum}`,
+        runs: liveOvBalls.length > 0 ? computeOverRuns(liveOvBalls) : undefined,
+        balls: liveOvBalls,
+        completed: false,
+      });
+      if (overGroups.length > 4) overGroups.pop();
+    }
+
+    const latestOverBallToken =
+      overGroups.length > 0 && overGroups[0].balls.length > 0
+        ? overGroups[0].balls[overGroups[0].balls.length - 1]
+        : '';
+
+    const isBallInAir = Boolean(
+      p3SportDetails?.isBallAir === true ||
+        p3SportDetails?.ballInAir === true ||
+        p3SportDetails?.ballAir === true ||
+        /\b(BALL\s*(?:IN\s*(?:THE\s*)?)?AIR|BALLAIR|SKIED|LOFTED|HIGH\s+IN\s+THE\s+AIR)\b/i.test(liveStatusOnlyTxt)
+    );
+    const isPlayResumes = Boolean(
+      /\b(PLAY\s*RESUMES?|MATCH\s*RESUMES?|GAME\s*RESUMES?|BACK\s*LIVE)\b/i.test(liveStatusOnlyTxt)
+    );
+    const isAppeal = Boolean(
+      /\b(APPEAL|HOWZAT|LOUD\s+APPEAL|LBW\s+APPEAL)\b/i.test(liveStatusOnlyTxt)
+    );
     const isBallRunningFlag = Boolean(
       p3SportDetails?.isBallRunning === true ||
         p3SportDetails?.ballRunning === true ||
@@ -14331,9 +14496,9 @@ async function startServer(): Promise<void> {
             r?.isBallRunning === true ||
             r?.ball_running === true ||
             r?.ballRunning === true ||
-            String(r?.spnballrunningstatus || '').toUpperCase().includes('BALL RUNNING')
+            /BALL\s*(RUN(?:NING)?|CHALU|START)/i.test(String(r?.spnballrunningstatus || ''))
         ) ||
-        /\b(BALL\s*RUN(?:NING)?|BALL\s*CHALU|BALL\s*START|BOWLER\s*STOP|IN\s*PLAY)\b/i.test(combinedBallTxt)
+        /\b(BALL\s*RUN(?:NING)?|BALL\s*CHALU|BALL\s*START|BOWLER\s*RUN(?:NING)?|BOWLER\s*STOP|DELIVERY|IN\s*PLAY)\b/i.test(liveStatusOnlyTxt)
     );
     const isThirdUmpire = Boolean(
       p3SportDetails?.isThirdUmpire === true ||
@@ -14344,7 +14509,7 @@ async function startServer(): Promise<void> {
     );
     const isBreakStatus =
       /\b(INNINGS\s*BREAK|STRATEGIC\s*TIMEOUT|TIMEOUT|DRINKS|RAIN\s*DELAY|BAD\s*LIGHT|MATCH\s*DELAYED|PLAY\s*SUSPENDED|STUMPS|LUNCH|TEA\s*BREAK|TOSS\s*DELAYED|WET\s*OUTFIELD)\b/i.test(
-        combinedBallTxt
+        liveStatusOnlyTxt
       ) || Boolean(p3InningsBreak);
 
     const parseBreakLabel = (txt: string): string => {
@@ -14376,16 +14541,36 @@ async function startServer(): Promise<void> {
     let ballEventLabel = '';
     let ballEventKind = '';
 
+    const hasFreshTrackerEvt = Boolean(
+      tracker &&
+        tracker.lastEventLabel &&
+        tracker.overNum === curOverNum &&
+        Date.now() - tracker.lastChangedAt < 90000
+    );
+
     if (isThirdUmpire) {
       ballRunning = false;
       ballDecision = '3RD';
       ballEventLabel = 'THIRD UMPIRE';
       ballEventKind = 'third_umpire';
+    } else if (isBallInAir) {
+      ballRunning = false;
+      ballDecision = 'AIR';
+      ballEventLabel = 'BALL IN AIR';
+      ballEventKind = 'ball_air';
     } else if (isBallRunningFlag) {
       ballDecision = '';
       ballEventLabel = 'BALL RUNNING';
       ballEventKind = 'running';
-    } else if (/\bNOT\s*OUT\b/i.test(combinedBallTxt) && !/\bOUT\b/i.test(combinedBallTxt.replace(/NOT\s*OUT/gi, ''))) {
+    } else if (isPlayResumes) {
+      ballDecision = 'RESUME';
+      ballEventLabel = 'PLAY RESUMES';
+      ballEventKind = 'play_resume';
+    } else if (isAppeal) {
+      ballDecision = 'APPEAL';
+      ballEventLabel = 'APPEAL!';
+      ballEventKind = 'appeal';
+    } else if (/\bNOT\s*OUT\b/i.test(liveStatusOnlyTxt) && !/\bOUT\b/i.test(liveStatusOnlyTxt.replace(/NOT\s*OUT/gi, ''))) {
       ballDecision = 'NOT OUT';
       ballEventLabel = 'NOT OUT';
       ballEventKind = 'not_out';
@@ -14394,24 +14579,20 @@ async function startServer(): Promise<void> {
       ballEventLabel = 'FREE HIT';
       ballEventKind = 'free_hit';
     } else if (isBreakStatus) {
-      ballEventLabel = parseBreakLabel(combinedBallTxt);
+      ballEventLabel = parseBreakLabel(liveStatusOnlyTxt);
       ballDecision = ballEventLabel;
       ballEventKind = 'break';
     } else if (
       p3SportDetails?.isWicket === true ||
-      latestOverBallObj?.isWicket === true ||
-      latestOverBallObj?.displayCategory === 'WICKET' ||
-      /\b(WICKET|OUT|CAUGHT|BOWLED|LBW|RUN\s*OUT|STUMPED|HIT\s*WICKET|WKT)\b/i.test(ballStatusRaw || p3EventTxt || latestBallRawDesc)
+      /\b(WICKET|OUT|CAUGHT|BOWLED|LBW|RUN\s*OUT|STUMPED|HIT\s*WICKET|WKT)\b/i.test(ballStatusRaw || p3EventTxt)
     ) {
-      const wktSrc = [ballStatusRaw, p3EventTxt, latestBallRawDesc, latestCommTxt].filter(Boolean).join(' ');
+      const wktSrc = [ballStatusRaw, p3EventTxt, latestCommTxt].filter(Boolean).join(' ');
       ballDecision = 'W';
       ballEventLabel = parseDismissalLabel(wktSrc);
       ballEventKind = 'wicket';
     } else if (
       p3SportDetails?.isNoBall === true ||
-      latestOverBallObj?.isNoBall === true ||
-      latestOverBallObj?.displayCategory === 'NO_BALL' ||
-      /\b(NO\s*BALL|\bNB\b)\b/i.test(ballStatusRaw || p3EventTxt || latestBallRawDesc)
+      /\b(NO\s*BALL|\bNB\b)\b/i.test(ballStatusRaw || p3EventTxt)
     ) {
       const nbTok = /^NB/i.test(latestOverBallToken) ? latestOverBallToken.toUpperCase() : 'NB';
       ballDecision = nbTok;
@@ -14419,9 +14600,7 @@ async function startServer(): Promise<void> {
       ballEventKind = 'noball';
     } else if (
       p3SportDetails?.isWide === true ||
-      latestOverBallObj?.isWide === true ||
-      latestOverBallObj?.displayCategory === 'WIDE' ||
-      /\b(WIDE|\bWD\b)\b/i.test(ballStatusRaw || p3EventTxt || latestBallRawDesc)
+      /\b(WIDE|\bWD\b)\b/i.test(ballStatusRaw || p3EventTxt)
     ) {
       const wdTok = /^WD/i.test(latestOverBallToken) ? latestOverBallToken.toUpperCase() : 'WD';
       ballDecision = wdTok;
@@ -14441,10 +14620,15 @@ async function startServer(): Promise<void> {
       ballDecision = '4';
       ballEventLabel = 'FOUR • 4';
       ballEventKind = 'four';
-    } else if (/\bOVER\s*COMPLETE\b/i.test(combinedBallTxt)) {
+    } else if (/\bOVER\s*COMPLETE\b|\bEND\s*OF\s*OVER\b/i.test(liveStatusOnlyTxt)) {
       ballDecision = 'OVER';
       ballEventLabel = 'OVER COMPLETE';
       ballEventKind = 'over';
+    } else if (hasFreshTrackerEvt && tracker) {
+      // Real-time delta event from the live score itself (e.g. instant 4, 6, W, 1, 2, 0 on Ov 11!)
+      ballDecision = tracker.lastEventTok || '';
+      ballEventLabel = tracker.lastEventLabel;
+      ballEventKind = tracker.lastEventKind;
     } else if (ballStatusRaw) {
       const up = ballStatusRaw.trim().toUpperCase();
       if (/^([0-6])$/.test(up)) ballDecision = up;
@@ -14458,7 +14642,7 @@ async function startServer(): Promise<void> {
         ballEventKind = 'runs';
       } else if (/^([1-5])\s*RUN/.test(up)) ballDecision = up.match(/^([1-5])/)?.[1] || '';
       else if (/DOT|NO\s*RUN/.test(up)) ballDecision = '0';
-      else if (up.length <= 18) {
+      else if (up.length <= 20) {
         ballDecision = up;
         ballEventLabel = up;
       }
@@ -14470,7 +14654,7 @@ async function startServer(): Promise<void> {
         !ballDecision &&
         overGroups.length > 0 &&
         overGroups[0].completed &&
-        /\(\s*\d+(?:\.0)?\s*(?:\/|\)|$)/.test(activeScore || score1 || score2 || '')
+        /\(\s*\d+(?:\.0)?\s*(?:\/|\)|$)/.test(liveScoreStr)
     );
     if (atCompletedOverBoundary) {
       ballDecision = 'OVER';
@@ -14478,8 +14662,16 @@ async function startServer(): Promise<void> {
       ballEventKind = 'over';
     }
 
-    // Prefer newest ball token from overGroups[0] over flat lastBalls array (avoids stale order!)
-    const newestBallTok = (latestOverBallToken || (lastBalls.length > 0 ? lastBalls[lastBalls.length - 1] : '')).trim().toUpperCase();
+    // ONLY fall back to overGroups[0]'s last ball if it is NOT strictly behind the live current over!
+    const newestBallTok = (
+      !isOverGroupsBehindLive && latestOverBallToken
+        ? latestOverBallToken
+        : !isOverGroupsBehindLive && lastBalls.length > 0
+        ? lastBalls[lastBalls.length - 1]
+        : ''
+    )
+      .trim()
+      .toUpperCase();
     if (!ballRunning && !ballDecision && newestBallTok) {
       ballDecision = newestBallTok;
     }
@@ -14808,11 +15000,58 @@ async function startServer(): Promise<void> {
     const hasWinning = Boolean(!opts?.forceSweep && winningEntry && winningEntry.endpoints.length > 0);
     const knownRichQueries = hasWinning ? winningEntry!.endpoints : [];
 
-    // Fire primary /vazirexch/gamedata AND known rich scorecard endpoint(s) IN PARALLEL for real-time speed!
-    const [vxRes, ...knownResults] = await Promise.all([
-      diamondFetchJson('/vazirexch/gamedata', { gmid }, 2800),
-      ...knownRichQueries.map((item) => diamondFetchJson(item.ep, item.q, 2400)),
-    ]);
+    // Non-blocking background refresh for /vazirexch/gamedata when winning rich endpoint is already pinned!
+    let vxRes: { ok: boolean; status: number; data: any; error?: string };
+    let knownResults: Array<{ ok: boolean; status: number; data: any; error?: string }> = [];
+    if (hasWinning && !opts?.forceSweep) {
+      const vxBg = diamondVxBgCache.get(gmid);
+      const nowMs = Date.now();
+      if (!vxBg || (!vxBg.inFlight && nowMs - vxBg.fetchedAt > 1500)) {
+        diamondVxBgCache.set(gmid, {
+          data: vxBg?.data || null,
+          ok: vxBg?.ok || false,
+          status: vxBg?.status || 0,
+          error: vxBg?.error,
+          fetchedAt: vxBg?.fetchedAt || 0,
+          inFlight: true,
+        });
+        void diamondFetchJson('/vazirexch/gamedata', { gmid }, 2200)
+          .then((r) => {
+            if (diamondVxBgCache.size > 300) {
+              const oldKey = diamondVxBgCache.keys().next().value;
+              if (oldKey) diamondVxBgCache.delete(oldKey);
+            }
+            diamondVxBgCache.set(gmid, {
+              data: r.ok ? r.data : vxBg?.data || null,
+              ok: r.ok,
+              status: r.status,
+              error: r.error,
+              fetchedAt: Date.now(),
+              inFlight: false,
+            });
+          })
+          .catch(() => {
+            diamondVxBgCache.set(gmid, {
+              data: vxBg?.data || null,
+              ok: false,
+              status: 0,
+              fetchedAt: Date.now(),
+              inFlight: false,
+            });
+          });
+      }
+      const cachedVx = diamondVxBgCache.get(gmid);
+      vxRes = {
+        ok: Boolean(cachedVx?.ok && cachedVx.data),
+        status: cachedVx?.status || 0,
+        data: cachedVx?.data || null,
+        error: cachedVx?.error,
+      };
+      // Only wait on the fast winning rich endpoint(s)!
+      knownResults = await Promise.all(knownRichQueries.map((item) => diamondFetchJson(item.ep, item.q, 1800)));
+    } else {
+      vxRes = await diamondFetchJson('/vazirexch/gamedata', { gmid }, 2400);
+    }
 
     const sources: any[] = [];
     const richSources: any[] = [];
@@ -15014,7 +15253,7 @@ async function startServer(): Promise<void> {
     }
     const forceRefresh = req.query.refresh === '1';
     const cached = diamondScoreboardCache.get(gmid);
-    if (!forceRefresh && cached && Date.now() - cached.fetchedAt < 200) {
+    if (!forceRefresh && cached && Date.now() - cached.fetchedAt < 150) {
       res.json(cached.data);
       return;
     }
@@ -15264,7 +15503,7 @@ async function startServer(): Promise<void> {
             Referer: `${parsed.origin}/`,
             Accept: 'text/html,application/xhtml+xml,*/*;q=0.8',
           },
-          signal: AbortSignal.timeout(2200),
+          signal: AbortSignal.timeout(3000),
         });
         if (!r.ok) return false;
         const xfo = String(r.headers.get('x-frame-options') || '').toUpperCase();
@@ -15318,6 +15557,30 @@ async function startServer(): Promise<void> {
         for (const u of urls) registerTvStreamHost(u, cfg.baseUrl);
         diamondTvCandidatesCache.set(gmid, { urls, iframeHtml, fetchedAt: Date.now() });
         const diamondHostLower = new URL(cfg.baseUrl).hostname.toLowerCase();
+        const iframeInlineStream = iframeHtml
+          ? iframeHtml.match(/(?:https?:)?\/\/[^"'\\\s<>]+\.(?:m3u8|mp4)[^"'\\\s<>]*/i)?.[0]
+          : undefined;
+        const normalizedInlineStream = iframeInlineStream
+          ? iframeInlineStream.startsWith('//')
+            ? `https:${iframeInlineStream}`
+            : iframeInlineStream
+          : undefined;
+        const directHlsUrl =
+          urls.find((u) => /\.m3u8(\?|$)/i.test(u)) ||
+          (normalizedInlineStream && /\.m3u8(\?|$)/i.test(normalizedInlineStream) ? normalizedInlineStream : undefined);
+        const directMp4Url =
+          urls.find((u) => /\.mp4(\?|$)/i.test(u)) ||
+          (normalizedInlineStream && /\.mp4(\?|$)/i.test(normalizedInlineStream) ? normalizedInlineStream : undefined);
+        const rawNativeStream = directHlsUrl || directMp4Url;
+        if (rawNativeStream) registerTvStreamHost(rawNativeStream, cfg.baseUrl);
+        const nativeStreamType: 'hls' | 'mp4' | 'iframe' = directHlsUrl
+          ? 'hls'
+          : directMp4Url
+          ? 'mp4'
+          : 'iframe';
+        const nativeStreamProxyUrl = rawNativeStream
+          ? `/api/diamond/sports/tv-asset?u=${encodeURIComponent(rawNativeStream)}`
+          : undefined;
         const candidateDirect = urls.find((u) => {
           try {
             const p = new URL(u);
@@ -15331,11 +15594,15 @@ async function startServer(): Promise<void> {
             return false;
           }
         });
-        const directAllowed = candidateDirect ? await probeDirectEmbeddable(candidateDirect) : false;
+        const directAllowed = !rawNativeStream && candidateDirect
+          ? await probeDirectEmbeddable(candidateDirect)
+          : false;
         const directSafeUrl = directAllowed ? candidateDirect : undefined;
         const tvPayload = {
           gmid,
           available: true,
+          streamType: nativeStreamType,
+          streamUrl: nativeStreamProxyUrl || null,
           playerUrl: directSafeUrl || proxyUrl,
           proxyUrl,
           iframeUrl: directSafeUrl || proxyUrl,
@@ -15477,11 +15744,23 @@ async function startServer(): Promise<void> {
       }
 
       const rawCt = resp.headers.get('content-type') || 'application/octet-stream';
-      const isM3u8 =
-        rawCt.toLowerCase().includes('mpegurl') || /\.m3u8(\?|$)/i.test(resolvedUrlObj.pathname + resolvedUrlObj.search);
-      const ct = isM3u8 ? 'application/vnd.apple.mpegurl' : rawCt;
+      const pathLow = (resolvedUrlObj.pathname + resolvedUrlObj.search).toLowerCase();
+      const isM3u8 = rawCt.toLowerCase().includes('mpegurl') || /\.m3u8(\?|$)/.test(pathLow);
+      const isTs = /\.ts(\?|$)/.test(pathLow);
+      const isMp4 = /\.m4s(\?|$)|\.mp4(\?|$)/.test(pathLow);
+      const isJs = /\.js(\?|$)/.test(pathLow) && !rawCt.toLowerCase().includes('html');
+      const ct = isM3u8
+        ? 'application/vnd.apple.mpegurl'
+        : isTs
+        ? 'video/mp2t'
+        : isMp4
+        ? 'video/mp4'
+        : isJs
+        ? 'application/javascript; charset=utf-8'
+        : rawCt;
       const ctLow = ct.toLowerCase();
       res.removeHeader('X-Frame-Options');
+      res.removeHeader('Content-Security-Policy');
       res.setHeader('Content-Type', ct);
       res.setHeader('Cache-Control', 'no-store');
       const acceptRanges = resp.headers.get('accept-ranges');
@@ -15560,8 +15839,15 @@ async function startServer(): Promise<void> {
             } catch {
               return `${attr}=${q}${val}${q}`;
             }
+          })
+          .replace(/<video\b([^>]*)>/gi, (_m, attrs) => {
+            let a = attrs || '';
+            if (!/\bplaysinline\b/i.test(a)) a += ' playsinline webkit-playsinline';
+            if (!/\bmuted\b/i.test(a)) a += ' muted';
+            if (!/\bautoplay\b/i.test(a)) a += ' autoplay';
+            return `<video${a}>`;
           });
-        const shim = `<script>(function(){var B=${JSON.stringify(resolvedBase)};function rw(u){try{if(!u||typeof u!=='string')return u;if(/^\\s*(?:data:|blob:|javascript:|mailto:|#)/i.test(u))return u;if(u.indexOf('/api/diamond/sports/tv-asset')===0)return u;var p=new URL(u,B);if(p.protocol!=='http:'&&p.protocol!=='https:')return u;p.searchParams.delete('key');p.searchParams.delete('api_key');return '/api/diamond/sports/tv-asset?u='+encodeURIComponent(p.toString());}catch(e){return u;}}var of=window.fetch;if(of){window.fetch=function(i,init){if(typeof i==='string')i=rw(i);else if(i&&typeof URL!=='undefined'&&i instanceof URL)i=rw(i.toString());else if(i&&typeof Request!=='undefined'&&i instanceof Request){var nu=rw(i.url);if(nu!==i.url)i=new Request(nu,i);}return of.call(this,i,init);};}var ox=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u){arguments[1]=typeof u==='string'?rw(u):u;return ox.apply(this,arguments);};['HTMLScriptElement','HTMLImageElement','HTMLIFrameElement','HTMLMediaElement','HTMLSourceElement'].forEach(function(cls){try{var pr=window[cls]&&window[cls].prototype;if(!pr)return;var d=Object.getOwnPropertyDescriptor(pr,'src');if(d&&d.set){Object.defineProperty(pr,'src',{configurable:true,enumerable:true,get:d.get,set:function(v){return d.set.call(this,rw(v));}});}}catch(e){}});})();</script>`;
+        const shim = `<script>(function(){var B=${JSON.stringify(resolvedBase)};function rw(u){try{if(!u||typeof u!=='string')return u;if(/^\\s*(?:data:|blob:|javascript:|mailto:|#)/i.test(u))return u;if(u.indexOf('/api/diamond/sports/tv-asset')===0)return u;var p=new URL(u,B);if(p.protocol!=='http:'&&p.protocol!=='https:')return u;p.searchParams.delete('key');p.searchParams.delete('api_key');return '/api/diamond/sports/tv-asset?u='+encodeURIComponent(p.toString());}catch(e){return u;}}var of=window.fetch;if(of){window.fetch=function(i,init){if(typeof i==='string')i=rw(i);else if(i&&typeof URL!=='undefined'&&i instanceof URL)i=rw(i.toString());else if(i&&typeof Request!=='undefined'&&i instanceof Request){var nu=rw(i.url);if(nu!==i.url)i=new Request(nu,i);}return of.call(this,i,init);};}var ox=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u){arguments[1]=typeof u==='string'?rw(u):u;return ox.apply(this,arguments);};['HTMLScriptElement','HTMLImageElement','HTMLIFrameElement','HTMLMediaElement','HTMLSourceElement'].forEach(function(cls){try{var pr=window[cls]&&window[cls].prototype;if(!pr)return;var d=Object.getOwnPropertyDescriptor(pr,'src');if(d&&d.set){Object.defineProperty(pr,'src',{configurable:true,enumerable:true,get:d.get,set:function(v){return d.set.call(this,rw(v));}});}}catch(e){}});function patchVid(v){try{if(!v||v.dataset._wzP)return;v.dataset._wzP='1';v.muted=true;v.defaultMuted=true;v.playsInline=true;v.autoplay=true;v.setAttribute('muted','');v.setAttribute('playsinline','');v.setAttribute('webkit-playsinline','');v.setAttribute('autoplay','');var tp=function(){try{var pr=v.play();if(pr&&pr.catch)pr.catch(function(){});}catch(e){}};v.addEventListener('loadedmetadata',tp,{once:true});v.addEventListener('canplay',tp,{once:true});if(v.readyState>=2)tp();}catch(e){}}function scanVids(){try{document.querySelectorAll('video').forEach(patchVid);}catch(e){}}document.addEventListener('DOMContentLoaded',scanVids);if(window.MutationObserver){try{new MutationObserver(scanVids).observe(document.documentElement,{childList:true,subtree:true});}catch(e){}}setTimeout(scanVids,400);setTimeout(scanVids,1800);})();</script>`;
         const outHtml = /<head([^>]*)>/i.test(cleaned)
           ? cleaned.replace(/<head([^>]*)>/i, `<head$1>${shim}`)
           : `${shim}${cleaned}`;
@@ -15614,21 +15900,21 @@ async function startServer(): Promise<void> {
 
     const renderWrapperHtml = (embedUrl: string) => {
       const escaped = embedUrl.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
-      return `<!doctype html><html><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><style>html,body{margin:0;padding:0;width:100%;height:100%;background:#061016;overflow:hidden;font-family:sans-serif}iframe{width:100%;height:100%;border:0}#st{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;color:#94a3b8;font-size:12px;pointer-events:none;background:#061016;transition:opacity .25s}</style></head><body><div id="st">Connecting Live Stream...</div><iframe src="${escaped}" allow="autoplay; encrypted-media; fullscreen; picture-in-picture" allowfullscreen onload="var e=document.getElementById('st');if(e)e.style.opacity='0';"></iframe></body></html>`;
+      return `<!doctype html><html><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><style>html,body{margin:0;padding:0;width:100%;height:100%;min-height:240px;background:#000;overflow:hidden;font-family:system-ui,sans-serif}iframe{width:100%;height:100%;min-height:240px;border:0;display:block;background:#000}#st{position:fixed;inset:0;display:flex;flex-direction:column;gap:8px;align-items:center;justify-content:center;color:#e2e8f0;font-size:12px;text-align:center;padding:16px;pointer-events:none;background:#061016;transition:opacity .25s}.btn{pointer-events:auto;background:#10b981;color:#052e16;border:0;border-radius:6px;padding:6px 12px;font-size:11px;font-weight:800;cursor:pointer;display:none}</style></head><body><div id="st"><span id="st-txt">Connecting Live Stream...</span><button id="st-btn" class="btn" onclick="window.location.reload()">Retry Stream</button></div><iframe src="${escaped}" referrerpolicy="origin" allow="autoplay; encrypted-media; fullscreen; picture-in-picture" allowfullscreen onload="var e=document.getElementById('st');if(e)e.style.opacity='0';if(window._wTimer)clearTimeout(window._wTimer);"></iframe><script>window._wTimer=setTimeout(function(){var t=document.getElementById('st-txt');var b=document.getElementById('st-btn');if(t)t.textContent='Stream blocked or waiting to start. Ensure live domain is whitelisted by provider.';if(b)b.style.display='inline-block';},8000);</script></body></html>`;
     };
 
     const renderHlsHtml = (rawStreamUrl: string) => {
       registerTvStreamHost(rawStreamUrl);
       const proxiedHls = `/api/diamond/sports/tv-asset?u=${encodeURIComponent(rawStreamUrl)}`;
       const safeJson = JSON.stringify(proxiedHls).replace(/</g, '\\u003c');
-      return `<!doctype html><html><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><style>html,body{margin:0;padding:0;width:100%;height:100%;background:#061016;overflow:hidden;font-family:system-ui,sans-serif}video{width:100%;height:100%;object-fit:contain;background:#000;display:block}#ov{position:fixed;inset:0;display:flex;flex-direction:column;gap:8px;align-items:center;justify-content:center;background:rgba(6,16,22,.82);color:#e2e8f0;font-size:12px;z-index:20}#snd{position:fixed;right:10px;bottom:48px;z-index:30;background:rgba(14,107,92,.92);color:#fff;border:1px solid rgba(255,255,255,.25);border-radius:6px;padding:5px 10px;font-size:11px;font-weight:700;cursor:pointer}.hide{display:none!important}.btn{background:#10b981;color:#052e16;border:0;border-radius:6px;padding:6px 12px;font-size:11px;font-weight:800;cursor:pointer}</style></head><body><video id="v" controls autoplay playsinline muted></video><div id="ov"><div id="msg">Connecting Live TV Stream...</div><button id="rty" class="btn hide" onclick="startPlay()">Retry Stream</button></div><button id="snd" class="hide" onclick="unmute()">Unmute</button><script>var src=${safeJson};var v=document.getElementById('v');var ov=document.getElementById('ov');var msg=document.getElementById('msg');var rty=document.getElementById('rty');var snd=document.getElementById('snd');function hideOv(){ov.classList.add('hide');if(v.muted)snd.classList.remove('hide');}function showErr(t){ov.classList.remove('hide');msg.textContent=t||'Live stream temporarily unavailable.';rty.classList.remove('hide');}function unmute(){try{v.muted=false;v.volume=1;snd.classList.add('hide');}catch(e){}}function loadScript(u,cb,err){var s=document.createElement('script');s.src=u;s.onload=cb;s.onerror=err;document.head.appendChild(s);}function initHls(){if(window.Hls&&Hls.isSupported()){if(window._hls)try{window._hls.destroy();}catch(e){}var h=new Hls({enableWorker:true,lowLatencyMode:true,manifestLoadingMaxRetry:3,levelLoadingMaxRetry:3,fragLoadingMaxRetry:4});window._hls=h;h.loadSource(src);h.attachMedia(v);h.on(Hls.Events.MANIFEST_PARSED,function(){hideOv();v.play().catch(function(){});});h.on(Hls.Events.ERROR,function(ev,d){if(d&&d.fatal){if(d.type===Hls.ErrorTypes.NETWORK_ERROR)h.startLoad();else if(d.type===Hls.ErrorTypes.MEDIA_ERROR)h.recoverMediaError();else showErr('Stream offline or buffering stalled.');}});}else if(v.canPlayType('application/vnd.apple.mpegurl')){v.src=src;v.addEventListener('loadedmetadata',function(){hideOv();v.play().catch(function(){});});v.addEventListener('error',function(){showErr('Stream failed to load.');});}else{showErr('HLS playback not supported on this browser.');}}function startPlay(){rty.classList.add('hide');ov.classList.remove('hide');msg.textContent='Connecting Live TV Stream...';if(window.Hls){initHls();return;}loadScript('https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js',initHls,function(){loadScript('https://cdnjs.cloudflare.com/ajax/libs/hls.js/1.5.17/hls.min.js',initHls,function(){showErr('Player library failed to load.');});});}v.addEventListener('playing',hideOv);startPlay();</script></body></html>`;
+      return `<!doctype html><html><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><style>html,body{margin:0;padding:0;width:100%;height:100%;min-height:240px;background:#000;overflow:hidden;font-family:system-ui,sans-serif}video{width:100%;height:100%;min-height:240px;object-fit:contain;background:#000;display:block}#ov{position:fixed;inset:0;display:flex;flex-direction:column;gap:8px;align-items:center;justify-content:center;background:rgba(6,16,22,.88);color:#e2e8f0;font-size:12px;text-align:center;padding:16px;z-index:20}#snd{position:fixed;right:10px;top:10px;z-index:30;background:rgba(14,107,92,.92);color:#fff;border:1px solid rgba(255,255,255,.3);border-radius:6px;padding:5px 10px;font-size:11px;font-weight:700;cursor:pointer}.hide{display:none!important}.btn{background:#10b981;color:#052e16;border:0;border-radius:6px;padding:6px 12px;font-size:11px;font-weight:800;cursor:pointer}</style></head><body><video id="v" controls autoplay playsinline webkit-playsinline muted></video><div id="ov"><div id="msg">Connecting Live TV Stream...</div><button id="rty" class="btn hide" onclick="startPlay()">Retry Stream</button></div><button id="snd" class="hide" onclick="toggleMute()">Unmute</button><script>var src=${safeJson};var v=document.getElementById('v');var ov=document.getElementById('ov');var msg=document.getElementById('msg');var rty=document.getElementById('rty');var snd=document.getElementById('snd');var stallT=null;function clearStall(){if(stallT){clearTimeout(stallT);stallT=null;}}function armStall(){clearStall();stallT=setTimeout(function(){if(v.readyState<2){showErr('No video frames received yet. Match may be off-air or provider domain/referer blocked.');}},8500);}function hideOv(){clearStall();ov.classList.add('hide');snd.classList.remove('hide');snd.textContent=v.muted?'Unmute':'Mute';}function showErr(t){clearStall();ov.classList.remove('hide');msg.textContent=t||'Live stream temporarily unavailable.';rty.classList.remove('hide');}function toggleMute(){try{v.muted=!v.muted;if(!v.muted)v.volume=1;snd.textContent=v.muted?'Unmute':'Mute';v.play().catch(function(){});}catch(e){}}function loadScript(u,cb,err){var s=document.createElement('script');s.src=u;s.onload=cb;s.onerror=err;document.head.appendChild(s);}function initHls(){v.muted=true;v.playsInline=true;armStall();if(window.Hls&&Hls.isSupported()){if(window._hls)try{window._hls.destroy();}catch(e){}var h=new Hls({enableWorker:true,lowLatencyMode:true,manifestLoadingMaxRetry:3,levelLoadingMaxRetry:3,fragLoadingMaxRetry:4});window._hls=h;h.loadSource(src);h.attachMedia(v);h.on(Hls.Events.MANIFEST_PARSED,function(){v.muted=true;v.play().catch(function(){});});h.on(Hls.Events.ERROR,function(ev,d){if(d&&d.fatal){if(d.type===Hls.ErrorTypes.NETWORK_ERROR)h.startLoad();else if(d.type===Hls.ErrorTypes.MEDIA_ERROR)h.recoverMediaError();else showErr('Stream offline or buffering stalled.');}});}else if(v.canPlayType('application/vnd.apple.mpegurl')){v.src=src;v.addEventListener('loadedmetadata',function(){v.muted=true;v.play().catch(function(){});});v.addEventListener('error',function(){showErr('Stream failed to load.');});}else{showErr('HLS playback not supported on this browser.');}}function startPlay(){rty.classList.add('hide');ov.classList.remove('hide');msg.textContent='Connecting Live TV Stream...';if(window.Hls){initHls();return;}loadScript('https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js',initHls,function(){loadScript('https://cdnjs.cloudflare.com/ajax/libs/hls.js/1.5.17/hls.min.js',initHls,function(){showErr('Player library failed to load.');});});}v.addEventListener('playing',hideOv);v.addEventListener('loadeddata',hideOv);v.addEventListener('volumechange',function(){snd.textContent=v.muted?'Unmute':'Mute';});startPlay();</script></body></html>`;
     };
 
     const renderMp4Html = (rawStreamUrl: string) => {
       registerTvStreamHost(rawStreamUrl);
       const proxiedMp4 = `/api/diamond/sports/tv-asset?u=${encodeURIComponent(rawStreamUrl)}`;
       const escaped = proxiedMp4.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
-      return `<!doctype html><html><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><style>html,body{margin:0;padding:0;width:100%;height:100%;background:#061016;overflow:hidden}video{width:100%;height:100%;object-fit:contain;background:#000}</style></head><body><video src="${escaped}" controls autoplay playsinline muted></video></body></html>`;
+      return `<!doctype html><html><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><style>html,body{margin:0;padding:0;width:100%;height:100%;min-height:240px;background:#000;overflow:hidden;font-family:system-ui,sans-serif}video{width:100%;height:100%;min-height:240px;object-fit:contain;background:#000;display:block}#ov{position:fixed;inset:0;display:flex;flex-direction:column;gap:8px;align-items:center;justify-content:center;background:rgba(6,16,22,.85);color:#e2e8f0;font-size:12px;text-align:center;padding:16px;z-index:20}#snd{position:fixed;right:10px;top:10px;z-index:30;background:rgba(14,107,92,.92);color:#fff;border:1px solid rgba(255,255,255,.3);border-radius:6px;padding:5px 10px;font-size:11px;font-weight:700;cursor:pointer}.hide{display:none!important}.btn{background:#10b981;color:#052e16;border:0;border-radius:6px;padding:6px 12px;font-size:11px;font-weight:800;cursor:pointer}</style></head><body><video id="v" src="${escaped}" controls autoplay playsinline webkit-playsinline muted></video><div id="ov"><div id="msg">Connecting Live TV Stream...</div><button id="rty" class="btn hide" onclick="retry()">Retry Stream</button></div><button id="snd" class="hide" onclick="toggleMute()">Unmute</button><script>var v=document.getElementById('v');var ov=document.getElementById('ov');var msg=document.getElementById('msg');var rty=document.getElementById('rty');var snd=document.getElementById('snd');function hideOv(){ov.classList.add('hide');snd.classList.remove('hide');snd.textContent=v.muted?'Unmute':'Mute';}function showErr(t){ov.classList.remove('hide');msg.textContent=t||'Live stream unavailable.';rty.classList.remove('hide');}function toggleMute(){v.muted=!v.muted;if(!v.muted)v.volume=1;snd.textContent=v.muted?'Unmute':'Mute';v.play().catch(function(){});}function retry(){rty.classList.add('hide');ov.classList.remove('hide');msg.textContent='Connecting Live TV Stream...';v.load();v.muted=true;v.play().catch(function(){});}v.addEventListener('loadeddata',hideOv);v.addEventListener('playing',hideOv);v.addEventListener('error',function(){showErr('Video failed to load or stream is off-air.');});v.addEventListener('volumechange',function(){snd.textContent=v.muted?'Unmute':'Mute';});setTimeout(function(){if(v.readyState<2)showErr('No video frames received yet. Match may be off-air.');},8500);</script></body></html>`;
     };
 
     const rewriteDiamondHtmlForProxy = (rawHtml: string, origin: string) => {
@@ -15665,7 +15951,14 @@ async function startServer(): Promise<void> {
           return `${attr}=${q}${toProxy(val)}${q}`;
         }
       );
-      const shim = `<script>(function(){var O=${JSON.stringify(origin)};function rw(u){try{if(!u||typeof u!=='string')return u;if(/^\\s*(?:data:|blob:|javascript:|mailto:|#)/i.test(u))return u;if(u.indexOf('/api/diamond/sports/tv-asset')===0)return u;var p=new URL(u,O+'/');if(p.protocol!=='http:'&&p.protocol!=='https:')return u;p.searchParams.delete('key');p.searchParams.delete('api_key');return '/api/diamond/sports/tv-asset?u='+encodeURIComponent(p.toString());}catch(e){return u;}}var of=window.fetch;if(of){window.fetch=function(i,init){if(typeof i==='string')i=rw(i);else if(i&&typeof URL!=='undefined'&&i instanceof URL)i=rw(i.toString());else if(i&&typeof Request!=='undefined'&&i instanceof Request){var nu=rw(i.url);if(nu!==i.url)i=new Request(nu,i);}return of.call(this,i,init);};}var ox=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u){arguments[1]=typeof u==='string'?rw(u):u;return ox.apply(this,arguments);};['HTMLScriptElement','HTMLImageElement','HTMLIFrameElement','HTMLMediaElement','HTMLSourceElement'].forEach(function(cls){try{var pr=window[cls]&&window[cls].prototype;if(!pr)return;var d=Object.getOwnPropertyDescriptor(pr,'src');if(d&&d.set){Object.defineProperty(pr,'src',{configurable:true,enumerable:true,get:d.get,set:function(v){return d.set.call(this,rw(v));}});}}catch(e){}});})();</script>`;
+      cleaned = cleaned.replace(/<video\b([^>]*)>/gi, (_m, attrs) => {
+        let a = attrs || '';
+        if (!/\bplaysinline\b/i.test(a)) a += ' playsinline webkit-playsinline';
+        if (!/\bmuted\b/i.test(a)) a += ' muted';
+        if (!/\bautoplay\b/i.test(a)) a += ' autoplay';
+        return `<video${a}>`;
+      });
+      const shim = `<script>(function(){var O=${JSON.stringify(origin)};function rw(u){try{if(!u||typeof u!=='string')return u;if(/^\\s*(?:data:|blob:|javascript:|mailto:|#)/i.test(u))return u;if(u.indexOf('/api/diamond/sports/tv-asset')===0)return u;var p=new URL(u,O+'/');if(p.protocol!=='http:'&&p.protocol!=='https:')return u;p.searchParams.delete('key');p.searchParams.delete('api_key');return '/api/diamond/sports/tv-asset?u='+encodeURIComponent(p.toString());}catch(e){return u;}}var of=window.fetch;if(of){window.fetch=function(i,init){if(typeof i==='string')i=rw(i);else if(i&&typeof URL!=='undefined'&&i instanceof URL)i=rw(i.toString());else if(i&&typeof Request!=='undefined'&&i instanceof Request){var nu=rw(i.url);if(nu!==i.url)i=new Request(nu,i);}return of.call(this,i,init);};}var ox=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u){arguments[1]=typeof u==='string'?rw(u):u;return ox.apply(this,arguments);};['HTMLScriptElement','HTMLImageElement','HTMLIFrameElement','HTMLMediaElement','HTMLSourceElement'].forEach(function(cls){try{var pr=window[cls]&&window[cls].prototype;if(!pr)return;var d=Object.getOwnPropertyDescriptor(pr,'src');if(d&&d.set){Object.defineProperty(pr,'src',{configurable:true,enumerable:true,get:d.get,set:function(v){return d.set.call(this,rw(v));}});}}catch(e){}});function patchVid(v){try{if(!v||v.dataset._wzP)return;v.dataset._wzP='1';v.muted=true;v.defaultMuted=true;v.playsInline=true;v.autoplay=true;v.setAttribute('muted','');v.setAttribute('playsinline','');v.setAttribute('webkit-playsinline','');v.setAttribute('autoplay','');var tp=function(){try{var pr=v.play();if(pr&&pr.catch)pr.catch(function(){});}catch(e){}};v.addEventListener('loadedmetadata',tp,{once:true});v.addEventListener('canplay',tp,{once:true});if(v.readyState>=2)tp();}catch(e){}}function scanVids(){try{document.querySelectorAll('video').forEach(patchVid);}catch(e){}}document.addEventListener('DOMContentLoaded',scanVids);if(window.MutationObserver){try{new MutationObserver(scanVids).observe(document.documentElement,{childList:true,subtree:true});}catch(e){}}setTimeout(scanVids,400);setTimeout(scanVids,1800);})();</script>`;
       if (/<head([^>]*)>/i.test(cleaned)) {
         cleaned = cleaned.replace(/<head([^>]*)>/i, `<head$1>${shim}`);
       } else {
