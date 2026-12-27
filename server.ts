@@ -12076,7 +12076,10 @@ async function startServer(): Promise<void> {
     ];
   };
 
-  const parseDiamondGameDataMarkets = (payload: any): {
+  const parseDiamondGameDataMarkets = (
+    payload: any,
+    opts?: { etId?: string }
+  ): {
     runners?: OddsRunner[];
     bmRunners?: OddsRunner[];
     miniBmRunners?: OddsRunner[];
@@ -12090,6 +12093,7 @@ async function startServer(): Promise<void> {
     marketStatusLabel?: string;
     marketRemark?: string;
   } => {
+    const isCricketSport = !opts?.etId || opts.etId === '4';
     const unwrapObj = (v: any): any => (v && typeof v === 'object' ? v : null);
     const root = unwrapObj(payload?.data?.data) || unwrapObj(payload?.data) || unwrapObj(payload) || {};
     const top = unwrapObj(payload?.data) || unwrapObj(payload) || {};
@@ -12135,7 +12139,7 @@ async function startServer(): Promise<void> {
       ) {
         return { locked: false };
       }
-      if (st.includes('BALL')) return { locked: true, label: 'BALL RUNNING' };
+      if (st.includes('BALL')) return { locked: true, label: isCricketSport ? 'BALL RUNNING' : 'SUSPENDED' };
       if (st.includes('SUSP')) return { locked: true, label: 'SUSPENDED' };
       if (
         st === '0' ||
@@ -12676,16 +12680,21 @@ async function startServer(): Promise<void> {
       (runners || []).some((r) => String(r.statusLabel || '').toUpperCase().includes('BALL')) ||
         (bmRunners || []).some((r) => String(r.statusLabel || '').toUpperCase().includes('BALL'))
     );
-    const marketBallRunning =
+    const marketBallRunning = isCricketSport && Boolean(
       anyRunnerBallRunning ||
       moStatusRaw.includes('BALL') ||
       bmStatusRaw.includes('BALL') ||
-      /\b(BALL\s*RUN(?:NING)?|BALL\s*START|BALL\s*CHALU|FREE\s*HIT)\b/i.test(marketRemarkRaw);
+      /\b(BALL\s*RUN(?:NING)?|BALL\s*START|BALL\s*CHALU|FREE\s*HIT)\b/i.test(marketRemarkRaw)
+    );
+    const rawFallbackLabel =
+      (runners || []).find((r) => r.statusLabel)?.statusLabel ||
+      (bmRunners || []).find((r) => r.statusLabel)?.statusLabel ||
+      undefined;
     const marketStatusLabel = marketBallRunning
       ? 'BALL RUNNING'
-      : (runners || []).find((r) => r.statusLabel)?.statusLabel ||
-        (bmRunners || []).find((r) => r.statusLabel)?.statusLabel ||
-        undefined;
+      : !isCricketSport && rawFallbackLabel && rawFallbackLabel.toUpperCase().includes('BALL')
+        ? 'SUSPENDED'
+        : rawFallbackLabel;
 
     return {
       runners,
@@ -12812,7 +12821,7 @@ async function startServer(): Promise<void> {
             }
           }
           if (!gdPayload) return;
-          const parsed = parseDiamondGameDataMarkets(gdPayload);
+          const parsed = parseDiamondGameDataMarkets(gdPayload, { etId });
           if (parsed.runners && (parsed.runners.some((r) => r.backPrice > 1 || r.layPrice > 1) || !hasValidOdds)) {
             m.runners = parsed.runners;
           }
@@ -13135,7 +13144,7 @@ async function startServer(): Promise<void> {
       if (cPayload && typeof cPayload === 'object' && !Array.isArray(cPayload) && (cPayload as any)._parsed) {
         res.json(cPayload);
       } else {
-        res.json(attachParsed(cPayload, parseDiamondGameDataMarkets(cPayload)));
+        res.json(attachParsed(cPayload, parseDiamondGameDataMarkets(cPayload, { etId })));
       }
       return;
     }
@@ -13151,7 +13160,7 @@ async function startServer(): Promise<void> {
       res.status(result.status).json({ error: result.error || 'Match odds & fancy unavailable.' });
       return;
     }
-    let parsed = parseDiamondGameDataMarkets(result.data);
+    let parsed = parseDiamondGameDataMarkets(result.data, { etId });
     // If primary gamedataPrivate has no fancy lines, also check /vazirexch/gamedata once every 5s
     if (!parsed.fancyLines || parsed.fancyLines.length === 0) {
       const vKey = `vx:${gmid}`;
@@ -13165,7 +13174,7 @@ async function startServer(): Promise<void> {
         }
       }
       if (vxData) {
-        const vxParsed = parseDiamondGameDataMarkets(vxData);
+        const vxParsed = parseDiamondGameDataMarkets(vxData, { etId });
         if (vxParsed.fancyLines && vxParsed.fancyLines.length > 0) {
           parsed = {
             ...parsed,
@@ -13219,7 +13228,7 @@ async function startServer(): Promise<void> {
     const summarize = (d: any) => {
       if (!d) return null;
       const root = (d?.data?.data && typeof d.data.data === 'object' ? d.data.data : null) || (d?.data && typeof d.data === 'object' ? d.data : null) || d;
-      const parsed = parseDiamondGameDataMarkets(d);
+      const parsed = parseDiamondGameDataMarkets(d, { etId });
       const t1 = Array.isArray(root?.t1) ? root.t1 : Array.isArray(d?.data) ? d.data : [];
       return {
         isArray: Array.isArray(d),
@@ -13307,8 +13316,9 @@ async function startServer(): Promise<void> {
 
   const extractStructuredScorecard = (
     payloads: any[],
-    opts?: { gmid?: string; runner1?: string; runner2?: string }
+    opts?: { gmid?: string; runner1?: string; runner2?: string; etId?: string; sport?: string }
   ) => {
+    const isCricketScore = opts?.etId ? opts.etId === '4' : !opts?.sport || opts.sport === 'cricket';
     const roots: any[] = [];
     const seenObjs = new Set<any>();
     const MAX_ROOTS = 2400;
@@ -14971,6 +14981,15 @@ async function startServer(): Promise<void> {
         playingXI.length > 0
     );
     if (!hasData) return null;
+    const outBallRunning = isCricketScore ? ballRunning : false;
+    const outBallDecision = isCricketScore ? ballDecision : '';
+    const outBallEventLabel = isCricketScore ? ballEventLabel : '';
+    const outBallEventKind = isCricketScore ? ballEventKind : '';
+    const outOverGroups = isCricketScore ? overGroups : [];
+    const outLastBalls = isCricketScore ? lastBalls : [];
+    const outBatsmen = isCricketScore ? batsmen : [];
+    const outBowlers = isCricketScore ? bowlers : [];
+
     return {
       team1: team1 || undefined,
       team2: team2 || undefined,
@@ -14985,23 +15004,23 @@ async function startServer(): Promise<void> {
       rrr: activeRrr || undefined,
       target: target || undefined,
       statusText: statusText || undefined,
-      ballStatus: ballStatusRaw || undefined,
-      ballRunning,
-      ballDecision: ballDecision || undefined,
-      ballEventLabel: ballEventLabel || undefined,
-      ballEventKind: ballEventKind || undefined,
+      ballStatus: isCricketScore ? ballStatusRaw || undefined : undefined,
+      ballRunning: outBallRunning,
+      ballDecision: outBallDecision || undefined,
+      ballEventLabel: outBallEventLabel || undefined,
+      ballEventKind: outBallEventKind || undefined,
       toss: toss || undefined,
       venue: venue || undefined,
       matchFormat: matchFormat || undefined,
       totalOvers: totalOvers || undefined,
-      legalBalls: legalBalls || undefined,
-      extras: extras || undefined,
-      partnership: partnership || undefined,
-      lastWicket: lastWicket || undefined,
-      overGroups,
-      lastBalls,
-      batsmen,
-      bowlers,
+      legalBalls: isCricketScore ? legalBalls || undefined : undefined,
+      extras: isCricketScore ? extras || undefined : undefined,
+      partnership: isCricketScore ? partnership || undefined : undefined,
+      lastWicket: isCricketScore ? lastWicket || undefined : undefined,
+      overGroups: outOverGroups,
+      lastBalls: outLastBalls,
+      batsmen: outBatsmen,
+      bowlers: outBowlers,
       commentary,
       playingXI,
       partnerships,
@@ -15018,6 +15037,8 @@ async function startServer(): Promise<void> {
     const etId = resolveEtIdForGmid(gmid, opts?.etId) || '4';
     const scOpts = {
       gmid,
+      etId,
+      sport: matchObj?.sport,
       runner1: String(opts?.runner1 || matchObj?.runners?.[0]?.name || '').trim(),
       runner2: String(opts?.runner2 || matchObj?.runners?.[1]?.name || '').trim(),
     };
@@ -15860,6 +15881,23 @@ async function startServer(): Promise<void> {
         }
       } catch {}
     }
+    const inlineHostMatches = rawHtml.match(/https?:\/\/[a-z0-9.-]+\.[a-z]{2,}(?::\d+)?/gi) || [];
+    const hostRegOrigin = (() => {
+      try {
+        return new URL(effectiveBase).origin;
+      } catch {
+        return origin;
+      }
+    })();
+    for (const hUrl of inlineHostMatches.slice(0, 40)) {
+      if (!/cloudflareinsights\.com|w3\.org|schema\.org|ogp\.me/i.test(hUrl)) {
+        registerTvStreamHost(hUrl, hostRegOrigin);
+      }
+    }
+    const bareFeedMatch = rawHtml.match(/\b([a-z0-9.-]*xfeed247\.live|[a-z0-9.-]*livestream11\.com)\b/gi) || [];
+    for (const bf of bareFeedMatch.slice(0, 12)) {
+      registerTvStreamHost(`https://${bf}`, hostRegOrigin);
+    }
 
     const cleanKeepDirect = (val: string, isIframeTag: boolean): string | null => {
       try {
@@ -15954,11 +15992,90 @@ async function startServer(): Promise<void> {
         return 'upstream';
       }
     })();
-    const shim = `<script>(function(){var B=${JSON.stringify(effectiveBase)};var H=${JSON.stringify(safeOriginLabel)};var DH=${JSON.stringify(diamondHost)};var ALLOW_SAME=${allowDirectSameHostIframe ? 'true' : 'false'};var PUB=['cdn.jsdelivr.net','cdnjs.cloudflare.com','unpkg.com','fonts.googleapis.com','fonts.gstatic.com','vjs.zencdn.net','cdn.plyr.io','ajax.googleapis.com','code.jquery.com'];var errs=[];function fmtU(u){try{var s=String(u||'');if(s.indexOf('/api/diamond/sports/tv-asset')>=0&&s.indexOf('u=')>=0){var uu=new URLSearchParams(s.split('?')[1]).get('u');if(uu)s=uu;}var p=new URL(s,B);return (p.hostname+p.pathname).slice(0,72);}catch(e){return String(u||'').split('?')[0].slice(-60);}}function logE(t){try{t=String(t||'').replace(/key=[^&\\s]+/gi,'key=[x]').slice(0,140);if(!t||/\\/cdn-cgi\\/rum|cloudflareinsights/i.test(t))return;if(errs.indexOf(t)<0&&errs.length<6)errs.push(t);}catch(e){}}function rw(u,keepDirectIframe){try{if(!u||typeof u!=='string')return u;if(/^\\s*(?:data:|blob:|javascript:|mailto:|#)/i.test(u))return u;if(u.indexOf('/api/diamond/sports/tv-asset')===0)return u;var p=new URL(u,B);if(p.protocol!=='http:'&&p.protocol!=='https:')return u;var hl=p.hostname.toLowerCase();if(PUB.indexOf(hl)>=0)return p.toString();if(keepDirectIframe&&p.protocol==='https:'&&(hl!==DH||ALLOW_SAME)&&!/[?&](?:key|api_key)=/i.test(p.search))return p.toString();p.searchParams.delete('key');p.searchParams.delete('api_key');return '/api/diamond/sports/tv-asset?u='+encodeURIComponent(p.toString());}catch(e){return u;}}window.addEventListener('error',function(ev){logE(ev.message||(ev.target&&(ev.target.src||ev.target.href)?('load fail: '+fmtU(ev.target.src||ev.target.href)):'script error'));},true);window.addEventListener('unhandledrejection',function(ev){logE(ev.reason&&ev.reason.message?ev.reason.message:'promise error');});var of=window.fetch;if(of){window.fetch=function(i,init){var origUrl=typeof i==='string'?i:(i&&i.url?i.url:'');if(typeof i==='string')i=rw(i,false);else if(i&&typeof URL!=='undefined'&&i instanceof URL)i=rw(i.toString(),false);else if(i&&typeof Request!=='undefined'&&i instanceof Request){var nu=rw(i.url,false);if(nu!==i.url)i=new Request(nu,i);}return of.call(this,i,init).then(function(r){if(!r.ok)logE('HTTP '+r.status+' '+fmtU(origUrl));return r;},function(e){logE('fetch fail '+fmtU(origUrl));throw e;});};}var ox=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u){var ou=typeof u==='string'?u:'';arguments[1]=typeof u==='string'?rw(u,false):u;try{this.addEventListener('load',function(){if(this.status>=400)logE('XHR '+this.status+' '+fmtU(ou));});}catch(e){}return ox.apply(this,arguments);};['HTMLScriptElement','HTMLImageElement','HTMLIFrameElement','HTMLMediaElement','HTMLSourceElement'].forEach(function(cls){try{var pr=window[cls]&&window[cls].prototype;if(!pr)return;var isIf=cls==='HTMLIFrameElement';var d=Object.getOwnPropertyDescriptor(pr,'src');if(d&&d.set){Object.defineProperty(pr,'src',{configurable:true,enumerable:true,get:d.get,set:function(v){if(isIf){try{this.setAttribute('referrerpolicy','origin');}catch(e){}}return d.set.call(this,rw(v,isIf));}});}}catch(e){}});try{var lpr=window.HTMLLinkElement&&window.HTMLLinkElement.prototype;var ld=lpr&&Object.getOwnPropertyDescriptor(lpr,'href');if(ld&&ld.set){Object.defineProperty(lpr,'href',{configurable:true,enumerable:true,get:ld.get,set:function(v){return ld.set.call(this,rw(v,false));}});}}catch(e){}function patchVid(v){try{if(!v||v.dataset._wzP)return;v.dataset._wzP='1';v.muted=true;v.defaultMuted=true;v.playsInline=true;v.autoplay=true;v.setAttribute('muted','');v.setAttribute('playsinline','');v.setAttribute('webkit-playsinline','');v.setAttribute('autoplay','');var tp=function(){try{var pr=v.play();if(pr&&pr.catch)pr.catch(function(){});}catch(e){}};v.addEventListener('loadedmetadata',tp,{once:true});v.addEventListener('canplay',tp,{once:true});v.addEventListener('playing',hideDiag);if(v.readyState>=2){hideDiag();tp();}}catch(e){}}function scanVids(){try{document.querySelectorAll('video').forEach(patchVid);}catch(e){}}function hideDiag(){var el=document.getElementById('wz-tv-diag');if(el)el.style.display='none';}function showDiag(){try{var vids=document.querySelectorAll('video');for(var i=0;i<vids.length;i++){if(vids[i].readyState>=2){hideDiag();return;}}var ifs=document.querySelectorAll('iframe');if(ifs.length>0&&errs.length===0){var bar=document.getElementById('wz-if-bar');if(!bar){bar=document.createElement('div');bar.id='wz-if-bar';bar.style.cssText='position:fixed;left:8px;right:8px;bottom:8px;z-index:99998;background:rgba(7,19,26,.86);color:#e2e8f0;font-family:system-ui,sans-serif;font-size:10px;padding:4px 8px;border-radius:4px;border:1px solid rgba(255,255,255,.15);display:flex;align-items:center;justify-content:space-between;gap:8px;';var fLabel='nested-frame';try{var fs=ifs[0].getAttribute('src')||'';if(fs.indexOf('u=')>=0){var uu=new URLSearchParams(fs.split('?')[1]).get('u');if(uu){var up=new URL(uu);fLabel=up.hostname+up.pathname+' (proxy)';}}else if(/^https?:/i.test(fs)){var fp=new URL(fs);fLabel=fp.hostname+fp.pathname+' (direct)';}}catch(e){}bar.innerHTML='<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">Frame: '+fLabel.replace(/</g,'&lt;')+'</span><button onclick="var u=new URL(location.href);u.searchParams.set(\\'alt\\',u.searchParams.get(\\'alt\\')===\\'1\\'?\\'0\\':\\'1\\');location.href=u.toString();" style="background:#10b981;color:#052e16;border:0;border-radius:3px;padding:2px 6px;font-size:9.5px;font-weight:800;cursor:pointer;flex-shrink:0;">Alt</button>';(document.body||document.documentElement).appendChild(bar);}return;}var el=document.getElementById('wz-tv-diag');if(!el){el=document.createElement('div');el.id='wz-tv-diag';el.style.cssText='position:fixed;inset:0;z-index:99999;background:#07131a;color:#e2e8f0;font-family:system-ui,sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:18px;text-align:center;';(document.body||document.documentElement).appendChild(el);}var bodyText=String((document.body&&document.body.innerText)||'').replace(/\\s+/g,' ').trim().slice(0,180);var detail=errs.length>0?errs.join(' · '):(bodyText&&bodyText.indexOf('Player loaded from')<0?bodyText:'No active video stream returned (match may be off-air or player blocked).');el.innerHTML='<div style="font-size:12.5px;font-weight:800;color:#fde68a;">Player loaded from '+H+', no video frames yet</div><div style="font-size:11px;color:#94a3b8;max-width:360px;word-break:break-word;">'+detail.replace(/</g,'&lt;')+'</div><div style="display:flex;gap:8px;margin-top:6px;"><button onclick="window.location.reload()" style="background:#10b981;color:#052e16;border:0;border-radius:6px;padding:6px 12px;font-size:11px;font-weight:800;cursor:pointer;">Retry</button><button onclick="var u=new URL(location.href);u.searchParams.set(\\'alt\\',u.searchParams.get(\\'alt\\')===\\'1\\'?\\'0\\':\\'1\\');location.href=u.toString();" style="background:#1e293b;color:#fff;border:1px solid rgba(255,255,255,.2);border-radius:6px;padding:6px 12px;font-size:11px;font-weight:800;cursor:pointer;">Alt Source</button></div>';}catch(e){}}document.addEventListener('DOMContentLoaded',scanVids);if(window.MutationObserver){try{new MutationObserver(scanVids).observe(document.documentElement,{childList:true,subtree:true});}catch(e){}}setTimeout(scanVids,400);setTimeout(scanVids,1600);setTimeout(showDiag,6500);})();</script>`;
+    const shim = `<script>(function(){var B=${JSON.stringify(effectiveBase)};var H=${JSON.stringify(safeOriginLabel)};var DH=${JSON.stringify(diamondHost)};var ALLOW_SAME=${allowDirectSameHostIframe ? 'true' : 'false'};var PUB=['cdn.jsdelivr.net','cdnjs.cloudflare.com','unpkg.com','fonts.googleapis.com','fonts.gstatic.com','vjs.zencdn.net','cdn.plyr.io','ajax.googleapis.com','code.jquery.com'];var errs=[];function fmtU(u){try{var s=String(u||'');if(s.indexOf('/api/diamond/sports/tv-asset')>=0&&s.indexOf('u=')>=0){var uu=new URLSearchParams(s.split('?')[1]).get('u');if(uu)s=uu;}var p=new URL(s,B);return (p.hostname+p.pathname).slice(0,72);}catch(e){return String(u||'').split('?')[0].slice(-60);}}function logE(t){try{t=String(t||'').replace(/key=[^&\\s]+/gi,'key=[x]').slice(0,140);if(!t||/\\/cdn-cgi\\/rum|cloudflareinsights/i.test(t))return;if(errs.indexOf(t)<0&&errs.length<6)errs.push(t);}catch(e){}}function rw(u,keepDirectIframe){try{if(!u||typeof u!=='string')return u;if(/^\\s*(?:data:|blob:|javascript:|mailto:|#)/i.test(u))return u;if(u.indexOf('/api/diamond/sports/tv-asset')===0)return u;var p=new URL(u,B);if(p.protocol!=='http:'&&p.protocol!=='https:')return u;var hl=p.hostname.toLowerCase();if((hl===window.location.hostname.toLowerCase()||hl===DH)&&p.pathname.indexOf('/api/v/stream-relay')===0){p=new URL('https://'+DH+p.pathname+p.search);hl=DH;}if(PUB.indexOf(hl)>=0)return p.toString();if(keepDirectIframe&&p.protocol==='https:'&&(hl!==DH||ALLOW_SAME)&&!/[?&](?:key|api_key)=/i.test(p.search))return p.toString();p.searchParams.delete('key');p.searchParams.delete('api_key');return '/api/diamond/sports/tv-asset?u='+encodeURIComponent(p.toString());}catch(e){return u;}}window.addEventListener('error',function(ev){logE(ev.message||(ev.target&&(ev.target.src||ev.target.href)?('load fail: '+fmtU(ev.target.src||ev.target.href)):'script error'));},true);window.addEventListener('unhandledrejection',function(ev){logE(ev.reason&&ev.reason.message?ev.reason.message:'promise error');});var of=window.fetch;if(of){window.fetch=function(i,init){var origUrl=typeof i==='string'?i:(i&&i.url?i.url:'');if(typeof i==='string')i=rw(i,false);else if(i&&typeof URL!=='undefined'&&i instanceof URL)i=rw(i.toString(),false);else if(i&&typeof Request!=='undefined'&&i instanceof Request){var nu=rw(i.url,false);if(nu!==i.url)i=new Request(nu,i);}return of.call(this,i,init).then(function(r){if(!r.ok)logE('HTTP '+r.status+' '+fmtU(origUrl));return r;},function(e){logE('fetch fail '+fmtU(origUrl));throw e;});};}var ox=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u){var ou=typeof u==='string'?u:'';arguments[1]=typeof u==='string'?rw(u,false):u;try{this.addEventListener('load',function(){if(this.status>=400)logE('XHR '+this.status+' '+fmtU(ou));});}catch(e){}return ox.apply(this,arguments);};['HTMLScriptElement','HTMLImageElement','HTMLIFrameElement','HTMLMediaElement','HTMLSourceElement'].forEach(function(cls){try{var pr=window[cls]&&window[cls].prototype;if(!pr)return;var isIf=cls==='HTMLIFrameElement';var d=Object.getOwnPropertyDescriptor(pr,'src');if(d&&d.set){Object.defineProperty(pr,'src',{configurable:true,enumerable:true,get:d.get,set:function(v){if(isIf){try{this.setAttribute('referrerpolicy','origin');}catch(e){}}return d.set.call(this,rw(v,isIf));}});}}catch(e){}});try{var lpr=window.HTMLLinkElement&&window.HTMLLinkElement.prototype;var ld=lpr&&Object.getOwnPropertyDescriptor(lpr,'href');if(ld&&ld.set){Object.defineProperty(lpr,'href',{configurable:true,enumerable:true,get:ld.get,set:function(v){return ld.set.call(this,rw(v,false));}});}}catch(e){}function patchVid(v){try{if(!v||v.dataset._wzP)return;v.dataset._wzP='1';v.muted=true;v.defaultMuted=true;v.playsInline=true;v.autoplay=true;v.setAttribute('muted','');v.setAttribute('playsinline','');v.setAttribute('webkit-playsinline','');v.setAttribute('autoplay','');var tp=function(){try{var pr=v.play();if(pr&&pr.catch)pr.catch(function(){});}catch(e){}};v.addEventListener('loadedmetadata',tp,{once:true});v.addEventListener('canplay',tp,{once:true});v.addEventListener('playing',hideDiag);if(v.readyState>=2){hideDiag();tp();}}catch(e){}}function scanVids(){try{document.querySelectorAll('video').forEach(patchVid);}catch(e){}}function hideDiag(){var el=document.getElementById('wz-tv-diag');if(el)el.style.display='none';}function showDiag(){try{var vids=document.querySelectorAll('video');for(var i=0;i<vids.length;i++){if(vids[i].readyState>=2){hideDiag();return;}}var ifs=document.querySelectorAll('iframe');if(ifs.length>0&&errs.length===0){var bar=document.getElementById('wz-if-bar');if(!bar){bar=document.createElement('div');bar.id='wz-if-bar';bar.style.cssText='position:fixed;left:8px;right:8px;bottom:8px;z-index:99998;background:rgba(7,19,26,.86);color:#e2e8f0;font-family:system-ui,sans-serif;font-size:10px;padding:4px 8px;border-radius:4px;border:1px solid rgba(255,255,255,.15);display:flex;align-items:center;justify-content:space-between;gap:8px;';var fLabel='nested-frame';try{var fs=ifs[0].getAttribute('src')||'';if(fs.indexOf('u=')>=0){var uu=new URLSearchParams(fs.split('?')[1]).get('u');if(uu){var up=new URL(uu);fLabel=up.hostname+up.pathname+' (proxy)';}}else if(/^https?:/i.test(fs)){var fp=new URL(fs);fLabel=fp.hostname+fp.pathname+' (direct)';}}catch(e){}bar.innerHTML='<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">Frame: '+fLabel.replace(/</g,'&lt;')+'</span><button onclick="var u=new URL(location.href);u.searchParams.set(\\'alt\\',u.searchParams.get(\\'alt\\')===\\'1\\'?\\'0\\':\\'1\\');location.href=u.toString();" style="background:#10b981;color:#052e16;border:0;border-radius:3px;padding:2px 6px;font-size:9.5px;font-weight:800;cursor:pointer;flex-shrink:0;">Alt</button>';(document.body||document.documentElement).appendChild(bar);}return;}var el=document.getElementById('wz-tv-diag');if(!el){el=document.createElement('div');el.id='wz-tv-diag';el.style.cssText='position:fixed;inset:0;z-index:99999;background:#07131a;color:#e2e8f0;font-family:system-ui,sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:18px;text-align:center;';(document.body||document.documentElement).appendChild(el);}var bodyText=String((document.body&&document.body.innerText)||'').replace(/\\s+/g,' ').trim().slice(0,180);var detail=errs.length>0?errs.join(' · '):(bodyText&&bodyText.indexOf('Player loaded from')<0?bodyText:'No active video stream returned (match may be off-air or player blocked).');el.innerHTML='<div style="font-size:12.5px;font-weight:800;color:#fde68a;">Player loaded from '+H+', no video frames yet</div><div style="font-size:11px;color:#94a3b8;max-width:360px;word-break:break-word;">'+detail.replace(/</g,'&lt;')+'</div><div style="display:flex;gap:8px;margin-top:6px;"><button onclick="window.location.reload()" style="background:#10b981;color:#052e16;border:0;border-radius:6px;padding:6px 12px;font-size:11px;font-weight:800;cursor:pointer;">Retry</button><button onclick="var u=new URL(location.href);u.searchParams.set(\\'alt\\',u.searchParams.get(\\'alt\\')===\\'1\\'?\\'0\\':\\'1\\');location.href=u.toString();" style="background:#1e293b;color:#fff;border:1px solid rgba(255,255,255,.2);border-radius:6px;padding:6px 12px;font-size:11px;font-weight:800;cursor:pointer;">Alt Source</button></div>';}catch(e){}}document.addEventListener('DOMContentLoaded',scanVids);if(window.MutationObserver){try{new MutationObserver(scanVids).observe(document.documentElement,{childList:true,subtree:true});}catch(e){}}setTimeout(scanVids,400);setTimeout(scanVids,1600);setTimeout(showDiag,6500);})();</script>`;
     return /<head([^>]*)>/i.test(cleaned)
       ? cleaned.replace(/<head([^>]*)>/i, `<head$1>${shim}`)
       : `${shim}${cleaned}`;
   };
+
+  // Relay proxy for upstream players injecting window.location.origin + /api/v/stream-relay?target=...
+  app.get('/api/v/stream-relay', async (req, res) => {
+    const rawTarget = String(req.query.target || '').trim();
+    if (!rawTarget) {
+      res.status(400).send('Missing target.');
+      return;
+    }
+    const cfg = getDiamondConfig();
+    if (!cfg.configured) {
+      res.status(503).send('Stream relay not configured.');
+      return;
+    }
+    let targetUrl: URL;
+    try {
+      targetUrl = await assertSafePublicUrl(rawTarget);
+    } catch {
+      res.status(400).send('Blocked target URL.');
+      return;
+    }
+    const targetHost = targetUrl.hostname.toLowerCase();
+    const diamondHost = new URL(cfg.baseUrl).hostname.toLowerCase();
+    if (
+      targetHost !== diamondHost &&
+      !isVerifiedTvStreamHost(targetHost) &&
+      !targetHost.endsWith('xfeed247.live') &&
+      !targetHost.endsWith('livestream11.com')
+    ) {
+      res.status(403).send('Disallowed stream relay target.');
+      return;
+    }
+    registerTvStreamHost(targetUrl.toString(), cfg.baseUrl);
+    try {
+      const upstreamRelay = new URL(`${cfg.baseUrl}/api/v/stream-relay`);
+      upstreamRelay.searchParams.set('target', targetUrl.toString());
+      upstreamRelay.searchParams.set('key', cfg.apiKey);
+      const r = await fetch(upstreamRelay.toString(), {
+        headers: {
+          'x-client-license-key': cfg.apiKey,
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36',
+          Referer: `${cfg.baseUrl}/`,
+          Origin: cfg.baseUrl,
+          Accept: '*/*',
+        },
+        signal: AbortSignal.timeout(10000),
+      });
+      const ct = r.headers.get('content-type') || 'application/octet-stream';
+      res.setHeader('Content-Type', ct);
+      res.setHeader('Cache-Control', 'no-store');
+      if (ct.toLowerCase().includes('mpegurl') || /\.m3u8(\?|$)/i.test(targetUrl.pathname + targetUrl.search)) {
+        const playlist = await r.text();
+        const rewritten = playlist
+          .split(/\r?\n/)
+          .map((line) => {
+            const tr = line.trim();
+            if (!tr) return line;
+            const rwLine = (uStr: string) => {
+              try {
+                const abs = new URL(uStr, targetUrl.toString());
+                if (abs.protocol !== 'http:' && abs.protocol !== 'https:') return uStr;
+                registerTvStreamHost(abs.toString(), targetUrl.origin);
+                return `/api/diamond/sports/tv-asset?u=${encodeURIComponent(abs.toString())}`;
+              } catch {
+                return uStr;
+              }
+            };
+            if (tr.startsWith('#')) return line.replace(/URI="([^"]+)"/gi, (_m, uri) => `URI="${rwLine(uri)}"`);
+            return rwLine(tr);
+          })
+          .join('\n');
+        res.status(r.status).send(rewritten);
+        return;
+      }
+      const buf = Buffer.from(await r.arrayBuffer());
+      res.status(r.status).send(buf);
+    } catch {
+      res.status(502).send('Stream relay failed.');
+    }
+  });
 
   // Same-origin media/HTML/HLS proxy strictly for diamondHost + server-verified match TV CDN hosts
   app.get('/api/diamond/sports/tv-asset', async (req, res) => {
@@ -15988,6 +16105,10 @@ async function startServer(): Promise<void> {
     const isDiamondTarget = targetHost === diamondHost;
     if (isDiamondTarget && !target.searchParams.get('key')) {
       target.searchParams.set('key', cfg.apiKey);
+    }
+    const relaySubTarget = target.searchParams.get('target');
+    if (isDiamondTarget && relaySubTarget) {
+      registerTvStreamHost(relaySubTarget, cfg.baseUrl);
     }
     const wantsHtml = String(req.headers.accept || '').toLowerCase().includes('text/html');
     const sendHtmlError = (status: number, headline: string, detail: string) => {

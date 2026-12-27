@@ -1312,8 +1312,6 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
   const [matchTvProxyStreamUrl, setMatchTvProxyStreamUrl] = useState<string | null>(null);
   const [matchTvSourceHost, setMatchTvSourceHost] = useState('');
   const [matchTvDiag, setMatchTvDiag] = useState('');
-  const [matchTvInspectText, setMatchTvInspectText] = useState('');
-  const [matchTvInspectLoading, setMatchTvInspectLoading] = useState(false);
   const [matchTvMuted, setMatchTvMuted] = useState(true);
   const [matchTvVideoReady, setMatchTvVideoReady] = useState(false);
   const [matchTvVideoError, setMatchTvVideoError] = useState('');
@@ -1463,8 +1461,6 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
     setMatchTvProxyStreamUrl(null);
     setMatchTvSourceHost('');
     setMatchTvDiag('');
-    setMatchTvInspectText('');
-    setMatchTvInspectLoading(false);
     setMatchTvMuted(true);
     setMatchTvVideoReady(false);
     setMatchTvVideoError('');
@@ -1851,6 +1847,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
       return `${Math.round(n)}`;
     };
 
+    const isCricketMatch = baseSelectedMatch.sport === 'cricket';
     const parseSections = (marketObj: any): OddsRunner[] | undefined => {
       const secs = Array.isArray(marketObj?.section)
         ? marketObj.section
@@ -1862,16 +1859,16 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
         const mSt = String(marketObj?.gstatus || marketObj?.status || marketObj?.marketStatus || '').trim().toUpperCase();
         const sSt = String(sec?.gstatus || sec?.GameStatus || sec?.status || sec?.bstatus || '').trim().toUpperCase();
         const rawSt = (mSt && mSt !== 'OPEN' && mSt !== 'ACTIVE' && mSt !== 'LIVE') ? mSt : sSt;
-        const isBall = rawSt.includes('BALL');
+        const isBall = isCricketMatch && rawSt.includes('BALL');
         const suspended =
-          isBall ||
+          rawSt.includes('BALL') ||
           rawSt.includes('SUSP') ||
           rawSt.includes('CLOSED') ||
           rawSt.includes('INACTIVE') ||
           rawSt.includes('LOCK') ||
           rawSt === '0' ||
           rawSt === 'FALSE';
-        const statusLabel = isBall ? 'BALL RUNNING' : suspended ? (rawSt === '0' || rawSt === 'FALSE' ? 'SUSPENDED' : rawSt) : undefined;
+        const statusLabel = isBall ? 'BALL RUNNING' : suspended ? (rawSt === '0' || rawSt === 'FALSE' || rawSt.includes('BALL') ? 'SUSPENDED' : rawSt) : undefined;
         const oddsList = Array.isArray(sec?.odds) ? sec.odds : [];
         const backEntry =
           oddsList.find((o: any) => String(o?.otype || o?.oname || '').toLowerCase().includes('back') && Number(o?.odds ?? 0) > 1) ||
@@ -2044,7 +2041,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                 yesPrice: back.rate,
                 locked: isSusp || (lay.run <= 0 && back.run <= 0),
                 ...(cat && cat !== 'FANCY' ? { category: cat } : {}),
-                ...(isSusp ? { statusLabel: st.includes('BALL') ? 'BALL RUNNING' : 'SUSPENDED' } : {}),
+                ...(isSusp ? { statusLabel: isCricketMatch && st.includes('BALL') ? 'BALL RUNNING' : 'SUSPENDED' } : {}),
               });
             };
             const fancyContainers = [
@@ -2092,19 +2089,25 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
             ? serverParsed.tossRunners
             : undefined;
 
-        const anyRunnerBallRunning =
+        const anyRunnerBallRunning = isCricketMatch && (
           (runners || []).some((r) => String(r.statusLabel || '').toUpperCase().includes('BALL')) ||
-          (bmRunners || []).some((r) => String(r.statusLabel || '').toUpperCase().includes('BALL'));
-        const marketBallRunning =
+          (bmRunners || []).some((r) => String(r.statusLabel || '').toUpperCase().includes('BALL'))
+        );
+        const marketBallRunning = isCricketMatch && (
           serverParsed?.marketBallRunning !== undefined
             ? Boolean(serverParsed.marketBallRunning || anyRunnerBallRunning)
-            : anyRunnerBallRunning;
-        const marketStatusLabel: string | undefined =
+            : anyRunnerBallRunning
+        );
+        const rawMktStatus =
           typeof serverParsed?.marketStatusLabel === 'string' && serverParsed.marketStatusLabel.trim()
             ? serverParsed.marketStatusLabel.trim()
             : marketBallRunning
               ? 'BALL RUNNING'
               : undefined;
+        const marketStatusLabel: string | undefined =
+          !isCricketMatch && rawMktStatus && rawMktStatus.toUpperCase().includes('BALL')
+            ? 'SUSPENDED'
+            : rawMktStatus;
         const marketRemark: string | undefined =
           typeof serverParsed?.marketRemark === 'string' && serverParsed.marketRemark.trim()
             ? serverParsed.marketRemark.trim()
@@ -4842,9 +4845,13 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                             selectedMatch.betLocked ||
                             Boolean(runner.suspended) ||
                             (runner.backPrice <= 1 && runner.layPrice <= 1);
-                          const lockLabel = selectedMatch.betLocked
+                          const rawLockLabel = selectedMatch.betLocked
                             ? 'SUSPENDED'
                             : runner.statusLabel || 'SUSPENDED';
+                          const lockLabel =
+                            selectedMatch.sport !== 'cricket' && rawLockLabel.toUpperCase().includes('BALL')
+                              ? 'SUSPENDED'
+                              : rawLockLabel;
                           const flashBack = flashedOddsKeys.has(`${cardKey}:${runner.name}:B`);
                           const flashLay = flashedOddsKeys.has(`${cardKey}:${runner.name}:L`);
                           return (
@@ -5135,44 +5142,49 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                       ''
                   ).trim();
 
-                  let s1 = { main: '', ov: '' };
-                  let s2 = { main: '', ov: '' };
-
-                  if (isTeam2Batting) {
-                    // Team 2 is actively batting
-                    s2 = splitScoreParts(activeLiveScoreStr);
-                    if (sc?.target && Number(sc.target) > 0) {
-                      const targetRuns = Number(sc.target);
-                      const s1Candidate = String(sc?.score1 || '').trim();
-                      if (s1Candidate && s1Candidate !== s2.main && !s1Candidate.startsWith(s2.main)) {
-                        s1 = splitScoreParts(s1Candidate);
-                      } else {
-                        s1 = { main: `${targetRuns - 1} runs`, ov: '' };
-                      }
-                    } else if (sc?.score1 && String(sc.score1).trim() !== s2.main && !String(sc.score1).includes(s2.main)) {
-                      s1 = splitScoreParts(sc.score1);
-                    } else {
-                      // Team 2 batting in 1st innings; Team 1 has not batted yet
-                      s1 = { main: 'YTB', ov: '' };
+                  const isCricketSport = selectedMatch.sport === 'cricket';
+                  const s1 = (() => {
+                    if (!isCricketSport) {
+                      return splitScoreParts(String(sc?.score1 || activeLiveScoreStr || '').trim());
                     }
-                  } else {
-                    // Team 1 is actively batting
-                    s1 = splitScoreParts(activeLiveScoreStr);
+                    if (isTeam2Batting) {
+                      const s2Tmp = splitScoreParts(activeLiveScoreStr);
+                      if (sc?.target && Number(sc.target) > 0) {
+                        const targetRuns = Number(sc.target);
+                        const s1Candidate = String(sc?.score1 || '').trim();
+                        if (s1Candidate && s1Candidate !== s2Tmp.main && !s1Candidate.startsWith(s2Tmp.main)) {
+                          return splitScoreParts(s1Candidate);
+                        }
+                        return { main: `${targetRuns - 1} runs`, ov: '' };
+                      }
+                      if (sc?.score1 && String(sc.score1).trim() !== s2Tmp.main && !String(sc.score1).includes(s2Tmp.main)) {
+                        return splitScoreParts(sc.score1);
+                      }
+                      return { main: 'YTB', ov: '' };
+                    }
+                    return splitScoreParts(activeLiveScoreStr);
+                  })();
+                  const s2 = (() => {
+                    if (!isCricketSport) {
+                      const raw2 = String(sc?.score2 || '').trim();
+                      return splitScoreParts(/^ytb$/i.test(raw2) ? '' : raw2);
+                    }
+                    if (isTeam2Batting) {
+                      return splitScoreParts(activeLiveScoreStr);
+                    }
                     if (sc?.target && Number(sc.target) > 0) {
                       const targetRuns = Number(sc.target);
                       const s2Candidate = String(sc?.score2 || '').trim();
                       if (s2Candidate && s2Candidate !== s1.main && !s2Candidate.startsWith(s1.main) && !/^ytb$/i.test(s2Candidate)) {
-                        s2 = splitScoreParts(s2Candidate);
-                      } else {
-                        s2 = { main: `${targetRuns - 1} runs`, ov: '' };
+                        return splitScoreParts(s2Candidate);
                       }
-                    } else if (sc?.score2 && String(sc.score2).trim() !== s1.main && !String(sc.score2).includes(s1.main) && !/^ytb$/i.test(sc.score2)) {
-                      s2 = splitScoreParts(sc.score2);
-                    } else {
-                      // Team 1 batting in 1st innings; Team 2 has not batted yet
-                      s2 = { main: 'YTB', ov: '' };
+                      return { main: `${targetRuns - 1} runs`, ov: '' };
                     }
-                  }
+                    if (sc?.score2 && String(sc.score2).trim() !== s1.main && !String(sc.score2).includes(s1.main) && !/^ytb$/i.test(sc.score2)) {
+                      return splitScoreParts(sc.score2);
+                    }
+                    return { main: 'YTB', ov: '' };
+                  })();
 
                   const displayScore1Ov =
                     !isTeam2Batting && s1.ov
@@ -5355,46 +5367,56 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                           : /\bFREE\s*HIT\b/.test(overlayRemarkUp)
                             ? { token: 'FREE HIT', kind: 'free_hit' }
                             : null;
-                  const isLiveBallRunning = Boolean(
+                  const isLiveBallRunning = isCricketSport && Boolean(
                     sc?.ballRunning ||
                       (diamondMatchOverlay?.matchId === selectedMatch.id && diamondMatchOverlay.marketBallRunning)
                   );
-                  const isThirdUmpireEvent =
+                  const isThirdUmpireEvent = isCricketSport && (
                     sc?.ballEventKind === 'third_umpire' ||
                     remarkLiveEvent?.kind === 'third_umpire' ||
-                    /\b(THIRD\s*UMPIRE|3RD\s*UMPIRE|^3RD$)\b/i.test(String(sc?.ballEventLabel || sc?.ballDecision || ''));
-                  const isBallAirEvent =
-                    sc?.ballEventKind === 'ball_air' || remarkLiveEvent?.kind === 'ball_air';
+                    /\b(THIRD\s*UMPIRE|3RD\s*UMPIRE|^3RD$)\b/i.test(String(sc?.ballEventLabel || sc?.ballDecision || ''))
+                  );
+                  const isBallAirEvent = isCricketSport && (
+                    sc?.ballEventKind === 'ball_air' || remarkLiveEvent?.kind === 'ball_air'
+                  );
                   const newestOverGroupBall =
-                    displayOverGroups[0]?.balls && displayOverGroups[0].balls.length > 0
+                    isCricketSport && displayOverGroups[0]?.balls && displayOverGroups[0].balls.length > 0
                       ? displayOverGroups[0].balls[displayOverGroups[0].balls.length - 1]
                       : undefined;
-                  const eventToken = isThirdUmpireEvent
-                    ? sc?.ballEventLabel || 'THIRD UMPIRE'
-                    : isBallAirEvent
-                      ? 'BALL IN AIR'
-                      : remarkLiveEvent?.token ||
-                        sc?.ballEventLabel ||
-                        sc?.ballDecision ||
-                        newestOverGroupBall ||
-                        (sc?.lastBalls && sc.lastBalls.length > 0 ? sc.lastBalls[sc.lastBalls.length - 1] : undefined);
-                  const eventKind = remarkLiveEvent?.kind || sc?.ballEventKind;
+                  const eventToken = !isCricketSport
+                    ? undefined
+                    : isThirdUmpireEvent
+                      ? sc?.ballEventLabel || 'THIRD UMPIRE'
+                      : isBallAirEvent
+                        ? 'BALL IN AIR'
+                        : remarkLiveEvent?.token ||
+                          sc?.ballEventLabel ||
+                          sc?.ballDecision ||
+                          newestOverGroupBall ||
+                          (sc?.lastBalls && sc.lastBalls.length > 0 ? sc.lastBalls[sc.lastBalls.length - 1] : undefined);
+                  const eventKind = isCricketSport ? (remarkLiveEvent?.kind || sc?.ballEventKind) : undefined;
 
-                  const activeBallBadge = matchHasStarted
-                    ? ballDecisionMeta(
-                        eventToken,
-                        !isThirdUmpireEvent && !isBallAirEvent && isLiveBallRunning,
-                        eventKind
-                      ) || (selectedMatch.isLive ? {
-                          label: 'BALL RUNNING',
-                          sub: 'Live Delivery',
-                          cls: 'bg-amber-500/90 border-amber-200 text-slate-950 font-extrabold animate-pulse shadow-sm',
-                        } : {
-                          label: 'DOT • 0',
-                          sub: 'In-Play',
-                          cls: 'bg-[#1b3442] border-cyan-400/40 text-cyan-200 font-bold',
-                        })
-                    : null;
+                  const activeBallBadge = !matchHasStarted
+                    ? null
+                    : isCricketSport
+                      ? ballDecisionMeta(
+                          eventToken,
+                          !isThirdUmpireEvent && !isBallAirEvent && isLiveBallRunning,
+                          eventKind
+                        ) || (selectedMatch.isLive ? {
+                            label: 'BALL RUNNING',
+                            sub: 'Live Delivery',
+                            cls: 'bg-amber-500/90 border-amber-200 text-slate-950 font-extrabold animate-pulse shadow-sm',
+                          } : {
+                            label: 'DOT • 0',
+                            sub: 'In-Play',
+                            cls: 'bg-[#1b3442] border-cyan-400/40 text-cyan-200 font-bold',
+                          })
+                      : {
+                          label: selectedMatch.isLive ? (selectedMatch.sport === 'football' ? 'IN-PLAY' : 'LIVE') : 'ACTIVE',
+                          sub: '',
+                          cls: 'bg-emerald-500/20 border-emerald-400/60 text-emerald-200 font-extrabold',
+                        };
 
                   const ballChipCls = (tk: string) => {
                     const up = tk.toUpperCase();
@@ -5536,9 +5558,9 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                       : 'text-[18px] sm:text-[22px] text-slate-100'
                                   }`}
                                 >
-                                  {s1.main || (isTeam2Batting ? (sc?.target ? `${Math.max(0, Number(sc.target) - 1)} runs` : '1st inns') : 'LIVE')}
+                                  {s1.main || (isCricketSport ? (isTeam2Batting ? (sc?.target ? `${Math.max(0, Number(sc.target) - 1)} runs` : '1st inns') : 'LIVE') : (matchHasStarted ? '0' : '—'))}
                                 </div>
-                                {(displayScore1Ov || (!isTeam2Batting && (sc?.crr1 || sc?.crr)) || (isTeam2Batting && sc?.rrr)) && (
+                                {isCricketSport && (displayScore1Ov || (!isTeam2Batting && (sc?.crr1 || sc?.crr)) || (isTeam2Batting && sc?.rrr)) && (
                                   <div className="mt-0.5 flex flex-col text-[11px] sm:text-[12px] font-bold text-slate-200 leading-tight tabular-nums">
                                     {displayScore1Ov && <span>{displayScore1Ov}</span>}
                                     {isTeam2Batting && sc?.rrr && <span className="text-slate-100">RRR {sc.rrr}</span>}
@@ -5548,7 +5570,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                               </div>
                             </div>
 
-                            {/* Center Ball-Running / Ball-Decision + Chase Equation Callout */}
+                            {/* Center Live Status / Cricket Ball-Running + Chase Equation Callout */}
                             <div className="flex flex-col items-center justify-center px-1 min-w-[96px] sm:min-w-[135px] text-center">
                               {activeBallBadge ? (
                                 <div
@@ -5564,14 +5586,14 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                   {cleanStatusText}
                                 </div>
                               )}
-                              {!isTeam2Batting && sc?.rrr && (
+                              {isCricketSport && !isTeam2Batting && sc?.rrr && (
                                 <div className="mt-0.5 text-[10px] font-bold text-slate-300 tabular-nums">
                                   RRR {sc.rrr}
                                 </div>
                               )}
                             </div>
 
-                            {/* Right Team Score / YTB */}
+                            {/* Right Team Score */}
                             <div className="flex items-center gap-2.5 min-w-0 justify-end">
                               <div className="text-right min-w-0">
                                 <div
@@ -5581,9 +5603,9 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                       : 'text-[18px] sm:text-[22px] text-slate-200'
                                   }`}
                                 >
-                                  {s2.main || 'YTB'}
+                                  {s2.main || (isCricketSport ? 'YTB' : (matchHasStarted ? '0' : '—'))}
                                 </div>
-                                {(displayScore2Ov || (isTeam2Batting && (sc?.crr2 || sc?.crr))) && (
+                                {isCricketSport && (displayScore2Ov || (isTeam2Batting && (sc?.crr2 || sc?.crr))) && (
                                   <div className="mt-0.5 flex flex-col text-[11px] sm:text-[12px] font-bold text-slate-200 leading-tight tabular-nums">
                                     {displayScore2Ov && <span>{displayScore2Ov}</span>}
                                     {isTeam2Batting && (sc?.crr2 || sc?.crr) && <span>CRR {sc?.crr2 || sc?.crr}</span>}
@@ -5595,21 +5617,27 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                           </div>
                         )}
 
-                        {/* Toss Announcement Banner (matching Diamond Exchange screenshot) */}
-                        {(sc?.toss || (selectedMatch as any).toss) && (
+                        {/* Toss Announcement Banner (Cricket only) */}
+                        {isCricketSport && (sc?.toss || (selectedMatch as any).toss) && (
                           <div className="mx-3 my-1.5 px-3 py-1.5 rounded bg-[#101920] border border-white/15 flex items-center justify-between text-[11.5px] font-bold text-amber-300">
                             <span className="truncate">{sc?.toss || (selectedMatch as any).toss}</span>
                             <ChevronDown className="w-4 h-4 text-slate-300 shrink-0" />
                           </div>
                         )}
 
-                        {/* Team Short Name Row with dynamic Bat (active batting team) & Red Ball (bowling team) */}
+                        {/* Team Short Name Row */}
                         <div className="px-3 pb-1.5 flex items-center justify-between text-[11.5px] sm:text-[12px] font-extrabold text-slate-100">
                           <div className="flex items-center gap-1.5 min-w-0">
-                            {!isTeam2Batting ? (
-                              <span className="text-[12px]" aria-hidden="true">🏏</span>
+                            {isCricketSport ? (
+                              !isTeam2Batting ? (
+                                <span className="text-[12px]" aria-hidden="true">🏏</span>
+                              ) : (
+                                <span className="w-3.5 h-3.5 rounded-full bg-gradient-to-br from-rose-400 via-red-600 to-red-900 border border-white/40 shrink-0 inline-block shadow-sm" />
+                              )
                             ) : (
-                              <span className="w-3.5 h-3.5 rounded-full bg-gradient-to-br from-rose-400 via-red-600 to-red-900 border border-white/40 shrink-0 inline-block shadow-sm" />
+                              <span className="text-[12px]" aria-hidden="true">
+                                {selectedMatch.sport === 'football' ? '⚽' : selectedMatch.sport === 'tennis' ? '🎾' : selectedMatch.sport === 'basketball' ? '🏀' : '●'}
+                              </span>
                             )}
                             <span className={`truncate uppercase ${!isTeam2Batting ? 'text-white' : 'text-slate-300'}`}>
                               {cleanTeam1 || teamACode}
@@ -5619,16 +5647,23 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                             <span className={`truncate uppercase ${isTeam2Batting ? 'text-white' : 'text-slate-300'}`}>
                               {cleanTeam2 || teamBCode}
                             </span>
-                            {isTeam2Batting ? (
-                              <span className="text-[12px]" aria-hidden="true">🏏</span>
+                            {isCricketSport ? (
+                              isTeam2Batting ? (
+                                <span className="text-[12px]" aria-hidden="true">🏏</span>
+                              ) : (
+                                <span className="w-3.5 h-3.5 rounded-full bg-gradient-to-br from-rose-400 via-red-600 to-red-900 border border-white/40 shrink-0 inline-block shadow-sm" />
+                              )
                             ) : (
-                              <span className="w-3.5 h-3.5 rounded-full bg-gradient-to-br from-rose-400 via-red-600 to-red-900 border border-white/40 shrink-0 inline-block shadow-sm" />
+                              <span className="text-[12px]" aria-hidden="true">
+                                {selectedMatch.sport === 'football' ? '⚽' : selectedMatch.sport === 'tennis' ? '🎾' : selectedMatch.sport === 'basketball' ? '🏀' : '●'}
+                              </span>
                             )}
                           </div>
                         </div>
 
-                        {/* Over-by-Over Ball History Strip + Collapse Chevron */}
+                        {/* Over-by-Over Ball History Strip (Cricket) or Clean Match Status Bar (Football/Other) */}
                         {matchHasStarted ? (
+                          isCricketSport ? (
                           <div className="border-y border-white/15 bg-[#112630] px-2.5 py-1.5 flex items-center gap-2">
                             <div className="flex-1 flex items-center gap-2.5 overflow-x-auto no-scrollbar min-w-0">
                               {displayOverGroups.length > 0 ? (
@@ -5713,10 +5748,16 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                               {scorecardExpanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
                             </button>
                           </div>
+                          ) : (
+                            <div className="border-y border-white/15 bg-[#112630] px-3 py-1.5 flex items-center justify-between gap-2 text-[11px] font-bold text-slate-200">
+                              <span className="truncate">{cleanStatusText || 'Match In-Play'}</span>
+                              <span className="text-[10px] font-extrabold uppercase text-emerald-300 shrink-0">{selectedMatch.league}</span>
+                            </div>
+                          )
                         ) : (
                           <div className="bg-black/40 border-y border-white/10 px-3 py-1 flex items-center justify-between gap-2 text-[11px] font-bold text-slate-200">
                             <span className="flex-1 text-center">Match not started</span>
-                            {(sc?.playingXI && sc.playingXI.length > 0) && (
+                            {isCricketSport && (sc?.playingXI && sc.playingXI.length > 0) && (
                               <button
                                 type="button"
                                 onClick={() => {
@@ -5732,8 +5773,8 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                           </div>
                         )}
 
-                        {/* Collapsible Batters & Bowler Table + EX/FOW/P'SHIP (auto-hidden when upstream feed omits players) + 6-Icon Toolbar */}
-                        {(matchHasStarted || (sc?.playingXI && sc.playingXI.length > 0)) && scorecardExpanded && (
+                        {/* Collapsible Batters & Bowler Table + EX/FOW/P'SHIP (Cricket only) */}
+                        {isCricketSport && (matchHasStarted || (sc?.playingXI && sc.playingXI.length > 0)) && scorecardExpanded && (
                           <>
                             {Boolean(
                               (sc?.batsmen && sc.batsmen.length > 0) ||
@@ -6541,41 +6582,6 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                               )}
                               <button
                                 type="button"
-                                onClick={async () => {
-                                  if (matchTvInspectText) {
-                                    setMatchTvInspectText('');
-                                    return;
-                                  }
-                                  const prefix = `dm-${selectedMatch.sport}-`;
-                                  const gmid = selectedMatch.id.startsWith(prefix) ? selectedMatch.id.slice(prefix.length) : '';
-                                  if (!gmid) return;
-                                  setMatchTvInspectLoading(true);
-                                  try {
-                                    const r = await fetch(`/api/diamond/sports/tv-player/${encodeURIComponent(gmid)}?inspect=1`);
-                                    const j = await r.json().catch(() => null);
-                                    if (j?.reports && Array.isArray(j.reports)) {
-                                      const fmtRep = (x: any): string =>
-                                        x.error
-                                          ? `${x.label || x.host} [ref:${x.ref || '?'} ${x.phase || '?'} ${x.ms ?? '?'}ms]: ERR(${x.error})`
-                                          : `${x.label || x.host} [${x.status} ${x.ms ?? '?'}ms ref:${x.ref || '?'} ${x.ct || ''} ${x.bodyLen}b${x.redirectTo ? ` -> ${x.redirectTo}` : ''}${x.xfo ? ` xfo:${x.xfo}` : ''}${x.hasVideo ? ' VIDEO' : ''}${x.hasM3u8 ? ' M3U8' : ''}${x.hasIframe ? ' IFRAME' : ''}] ${x.snippet || ''}`;
-                                      const originTag = j.appOrigin ? `[origin:${j.appOrigin}] ` : '';
-                                      setMatchTvInspectText(originTag + j.reports.slice(0, 6).map(fmtRep).join(' || '));
-                                    } else {
-                                      setMatchTvInspectText(`Check status ${r.status}: ${j?.error || 'no report'}`);
-                                    }
-                                  } catch {
-                                    setMatchTvInspectText('Inspect request failed.');
-                                  } finally {
-                                    setMatchTvInspectLoading(false);
-                                  }
-                                }}
-                                className="px-1.5 py-0.5 rounded bg-sky-500/30 hover:bg-sky-500/50 text-[10px] font-extrabold uppercase whitespace-nowrap"
-                                title="Check TV Source"
-                              >
-                                {matchTvInspectLoading ? '...' : 'Check'}
-                              </button>
-                              <button
-                                type="button"
                                 onClick={() => setMatchTvOpen(false)}
                                 className="px-1.5 py-0.5 rounded bg-black/25 hover:bg-black/45 text-[10px] font-extrabold"
                                 title="Close TV"
@@ -6584,11 +6590,6 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                               </button>
                             </div>
                           </div>
-                          {matchTvInspectText && (
-                            <div className="bg-[#0f172a] border-b border-slate-700 px-3 py-1.5 text-[10px] font-mono text-amber-200 break-words select-all">
-                              {matchTvInspectText}
-                            </div>
-                          )}
                           {matchTvLoading ? (
                             <div className="w-full aspect-video min-h-[240px] max-h-[380px] bg-black flex flex-col items-center justify-center gap-2 text-xs text-slate-200">
                               <div className="w-5 h-5 border-2 border-emerald-400 border-t-transparent rounded-full animate-spin" />
@@ -6671,12 +6672,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                 )}
                               </div>
                               <div className="bg-[#0b181f] text-slate-300 px-3 py-1 flex items-center justify-between gap-2 text-[10px]">
-                                <span className="truncate">
-                                  {matchTvStreamType === 'hls' ? 'HLS' : 'MP4'}{' '}
-                                  {matchTvMode === 'direct' ? 'Direct' : 'Proxy'}
-                                  {matchTvSourceHost ? ` · ${matchTvSourceHost}` : ''}
-                                  {matchTvDiag ? ` (${matchTvDiag})` : ''}
-                                </span>
+                                <span className="truncate font-semibold">Live TV Stream</span>
                                 <button
                                   type="button"
                                   onClick={() => void toggleMatchLiveTv(true)}
@@ -6741,11 +6737,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                 />
                               </div>
                               <div className="bg-[#0b181f] text-slate-300 px-3 py-1 flex items-center justify-between gap-2 text-[10px]">
-                                <span className="truncate">
-                                  {matchTvMode === 'direct' ? 'Direct' : 'Server Player'}
-                                  {matchTvSourceHost ? ` · ${matchTvSourceHost}` : ''}
-                                  {matchTvDiag ? ` (${matchTvDiag})` : ''}
-                                </span>
+                                <span className="truncate font-semibold">Live TV Stream</span>
                                 <button
                                   type="button"
                                   onClick={() => void toggleMatchLiveTv(true)}
@@ -7028,7 +7020,9 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                           </div>
                                           <div className="absolute inset-0 bg-slate-900/25 flex items-center justify-center pointer-events-none">
                                             <span className="text-[11px] font-extrabold tracking-wide text-red-600 drop-shadow-[0_1px_0_rgba(255,255,255,0.9)] uppercase">
-                                              {fl.statusLabel || 'SUSPENDED'}
+                                              {selectedMatch.sport !== 'cricket' && String(fl.statusLabel || '').toUpperCase().includes('BALL')
+                                                ? 'SUSPENDED'
+                                                : fl.statusLabel || 'SUSPENDED'}
                                             </span>
                                           </div>
                                         </div>
