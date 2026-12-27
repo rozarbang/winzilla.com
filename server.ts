@@ -1578,7 +1578,8 @@ function executeAtomicBatchSettlement<T>(
   affectedUserIds: string[],
   affectedBets: BetRecord[],
   affectedMatch: MatchMarket | undefined,
-  work: () => T
+  work: () => T,
+  options?: { allowNegativeBalance?: boolean }
 ): T {
   const userSnaps = new Map<
     string,
@@ -1616,8 +1617,10 @@ function executeAtomicBatchSettlement<T>(
     bet: b,
     status: b.status,
     pnl: b.pnl,
+    settledAt: b.settledAt,
     cashoutLocked: b.cashoutLocked,
     cashoutPayout: b.cashoutPayout,
+    cashoutPendingCredit: b.cashoutPendingCredit,
     cashoutCredited: b.cashoutCredited,
     cashoutCreditedAt: b.cashoutCreditedAt,
   }));
@@ -1626,9 +1629,19 @@ function executeAtomicBatchSettlement<T>(
     : null;
   const settledMarketsSnap = { ...(db.settledMarkets || {}) };
   const ledgerLenSnap = db.ledger.length;
+  const callbackLogsLenSnap = Array.isArray(db.diamondCallbackLogs) ? db.diamondCallbackLogs.length : 0;
 
   try {
-    return work();
+    const result = work();
+    for (const uid of affectedUserIds) {
+      const u = db.accounts.find((a) => a.id === uid);
+      if (!u) continue;
+      reconcileAccountExposure(u);
+      if (!options?.allowNegativeBalance) {
+        assertPositiveBalanceConstraint(u);
+      }
+    }
+    return result;
   } catch (err) {
     for (const [uid, s] of userSnaps.entries()) {
       const u = db.accounts.find((a) => a.id === uid);
@@ -1644,8 +1657,10 @@ function executeAtomicBatchSettlement<T>(
     for (const bs of betSnaps) {
       bs.bet.status = bs.status;
       bs.bet.pnl = bs.pnl;
+      bs.bet.settledAt = bs.settledAt;
       bs.bet.cashoutLocked = bs.cashoutLocked;
       bs.bet.cashoutPayout = bs.cashoutPayout;
+      bs.bet.cashoutPendingCredit = bs.cashoutPendingCredit;
       bs.bet.cashoutCredited = bs.cashoutCredited;
       bs.bet.cashoutCreditedAt = bs.cashoutCreditedAt;
     }
@@ -1655,6 +1670,9 @@ function executeAtomicBatchSettlement<T>(
     }
     db.settledMarkets = settledMarketsSnap;
     while (db.ledger.length > ledgerLenSnap) db.ledger.shift();
+    if (Array.isArray(db.diamondCallbackLogs)) {
+      while (db.diamondCallbackLogs.length > callbackLogsLenSnap) db.diamondCallbackLogs.shift();
+    }
     throw err;
   }
 }
@@ -4537,6 +4555,7 @@ async function startServer(): Promise<void> {
 
     bet.status = lockedPnl >= 0 ? 'SETTLED_WON' : 'SETTLED_LOST';
     bet.pnl = lockedPnl;
+    bet.settledAt = bet.settledAt || now;
     bet.cashoutPayout = Math.round((releasedAlready + payout) * 100) / 100;
     bet.cashoutCredited = true;
     bet.cashoutCreditedAt = now;
@@ -4594,6 +4613,7 @@ async function startServer(): Promise<void> {
         bet.status = 'VOID';
         bet.pnl = 0;
         bet.cashoutLocked = false;
+        bet.settledAt = now;
       } else {
         const runnerMatched =
           bet.runnerName.toLowerCase().trim() === String(winnerRunner || '').toLowerCase().trim();
@@ -4602,6 +4622,7 @@ async function startServer(): Promise<void> {
         const bPnl = clientWon ? bet.potentialProfit : -bet.liability;
         bet.status = clientWon ? 'SETTLED_WON' : 'SETTLED_LOST';
         bet.pnl = bPnl;
+        bet.settledAt = now;
         grossPnl += bPnl;
       }
     }
@@ -7551,6 +7572,9 @@ async function startServer(): Promise<void> {
 
     const { merged } = normalizeLoadedDb(rawSnapshot);
     db = merged;
+    cleanupAlreadySettledAndStaleExposures();
+    reconcileAllExposures();
+    reconcileAllUplinePL();
     saveDatabase();
     res.json({
       ok: true,
@@ -8074,37 +8098,51 @@ async function startServer(): Promise<void> {
 
     let voidedBetsCount = 0;
     if (voidOpenBets) {
-      const openBets = db.bets.filter((b) => branchScopeIds.has(b.userId) && b.status === 'MATCHED');
-      const expBeforeByUser = new Map<string, number>();
-      for (const bet of openBets) {
-        if (!expBeforeByUser.has(bet.userId)) {
-          expBeforeByUser.set(bet.userId, computeExpectedExposure(bet.userId));
-        }
-        bet.status = 'VOID';
-        bet.pnl = 0;
-        bet.cashoutLocked = false;
-        voidedBetsCount += 1;
-      }
-      for (const [uid, beforeExp] of expBeforeByUser.entries()) {
-        const user = db.accounts.find((a) => a.id === uid);
-        if (!user) continue;
-        const afterExp = computeExpectedExposure(user.id);
-        const releasedExp = Math.max(0, Math.round((beforeExp - afterExp) * 100) / 100);
-        user.exposure = afterExp;
-        user.chips = Math.round((user.chips + releasedExp) * 100) / 100;
-        if (releasedExp > 0) {
-          db.ledger.unshift({
-            id: `led-${Date.now()}-mv-${uid}`,
-            accountId: user.id,
-            username: user.username,
-            type: 'BET_SETTLED',
-            credit: releasedExp,
-            debit: 0,
-            balanceAfter: user.chips,
-            remark: `Branch Mass-Settle Void (${releasedExp} exposure returned)`,
-            counterparty: caller.username,
-            createdAt: now,
+      const openBets = db.bets.filter(
+        (b) => branchScopeIds.has(b.userId) && (b.status === 'MATCHED' || b.status === 'OPEN')
+      );
+      if (openBets.length > 0) {
+        const affectedUserIds = Array.from(new Set(openBets.map((b) => b.userId)));
+        try {
+          executeAtomicBatchSettlement(affectedUserIds, openBets, undefined, () => {
+            const expBeforeByUser = new Map<string, number>();
+            for (const bet of openBets) {
+              if (!expBeforeByUser.has(bet.userId)) {
+                expBeforeByUser.set(bet.userId, computeExpectedExposure(bet.userId));
+              }
+              bet.status = 'VOID';
+              bet.pnl = 0;
+              bet.cashoutLocked = false;
+              bet.cashoutPendingCredit = 0;
+              bet.settledAt = now;
+              voidedBetsCount += 1;
+            }
+            for (const [uid, beforeExp] of expBeforeByUser.entries()) {
+              const user = db.accounts.find((a) => a.id === uid);
+              if (!user) continue;
+              const afterExp = computeExpectedExposure(user.id);
+              const releasedExp = Math.max(0, Math.round((beforeExp - afterExp) * 100) / 100);
+              user.exposure = afterExp;
+              user.chips = Math.round((user.chips + releasedExp) * 100) / 100;
+              if (releasedExp > 0) {
+                db.ledger.unshift({
+                  id: `led-${Date.now()}-mv-${uid}`,
+                  accountId: user.id,
+                  username: user.username,
+                  type: 'BET_SETTLED',
+                  credit: releasedExp,
+                  debit: 0,
+                  balanceAfter: user.chips,
+                  remark: `Branch Mass-Settle Void (${releasedExp} exposure returned)`,
+                  counterparty: caller.username,
+                  createdAt: now,
+                });
+              }
+            }
           });
+        } catch (err: any) {
+          res.status(400).json({ error: err?.message || 'Failed to void open bets atomically.' });
+          return;
         }
       }
     }
@@ -8164,6 +8202,11 @@ async function startServer(): Promise<void> {
       ip: req.ip || '127.0.0.1',
       createdAt: now,
     });
+
+    if (voidedBetsCount > 0) {
+      reconcileAllExposures();
+      reconcileAllUplinePL();
+    }
 
     saveDatabase();
     res.json({
@@ -8327,73 +8370,118 @@ async function startServer(): Promise<void> {
       return;
     }
     const wasLive = match.isLive;
+    const wasLocked = match.betLocked;
     if (typeof req.body?.betLocked === 'boolean') match.betLocked = req.body.betLocked;
     if (typeof req.body?.isLive === 'boolean') match.isLive = req.body.isLive;
     if (typeof req.body?.hasBM === 'boolean') match.hasBM = req.body.hasBM;
     if (typeof req.body?.hasFancy === 'boolean') match.hasFancy = req.body.hasFancy;
     if (Array.isArray(req.body?.runners)) match.runners = req.body.runners;
 
-    // Credit any locked Cash Out bets AND finalize any equalized MO/BM books once the match is switched OFF (live -> off)
+    // Atomically finalize locked Cash Out bets, balanced MO/BM books, and unmatched OPEN orders
+    // whenever a match is switched OFF (live -> off) or locked
     let creditedCashoutCount = 0;
-    if (wasLive && match.isLive === false) {
+    const nowEnded = match.isLive === false || match.betLocked === true;
+    if ((wasLive && match.isLive === false) || (!wasLocked && match.betLocked === true)) {
       const now = new Date().toISOString();
-      const pendingCashouts = db.bets.filter(
-        (b) => b.matchId === match.id && b.status === 'MATCHED' && b.cashoutLocked
-      );
-      for (const bet of pendingCashouts) {
-        const user = db.accounts.find((a) => a.id === bet.userId);
-        if (!user) continue;
-        creditLockedCashoutBet(bet, user, req.auth?.username || 'EXCHANGE_CASHOUT', 'Match Off', now);
-        creditedCashoutCount += 1;
-      }
+      const pendingCashouts =
+        wasLive && match.isLive === false
+          ? db.bets.filter((b) => b.matchId === match.id && b.status === 'MATCHED' && b.cashoutLocked)
+          : [];
+      const activeMoBm =
+        wasLive && match.isLive === false
+          ? db.bets.filter(
+              (b) =>
+                b.matchId === match.id &&
+                b.status === 'MATCHED' &&
+                !b.cashoutLocked &&
+                (b.marketType === 'MO' || b.marketType === 'BM')
+            )
+          : [];
+      const unmatchedOpen = nowEnded
+        ? db.bets.filter((b) => b.matchId === match.id && b.status === 'OPEN' && b.marketType !== 'CASINO')
+        : [];
+      const batchBets = Array.from(new Set([...pendingCashouts, ...activeMoBm, ...unmatchedOpen]));
+      const affectedUids = Array.from(new Set(batchBets.map((b) => b.userId)));
 
-      // Also auto-finalize any balanced auto-hedged MO/BM market books where Profit_A == Profit_B
-      const activeMoBm = db.bets.filter(
-        (b) =>
-          b.matchId === match.id &&
-          b.status === 'MATCHED' &&
-          !b.cashoutLocked &&
-          (b.marketType === 'MO' || b.marketType === 'BM')
-      );
-      const userMktGroups = new Map<string, { userId: string; marketType: 'MO' | 'BM'; bets: BetRecord[] }>();
-      for (const b of activeMoBm) {
-        const mt = b.marketType === 'BM' ? 'BM' : 'MO';
-        const k = `${b.userId}::${mt}`;
-        let g = userMktGroups.get(k);
-        if (!g) {
-          g = { userId: b.userId, marketType: mt, bets: [] };
-          userMktGroups.set(k, g);
-        }
-        g.bets.push(b);
+      if (batchBets.length > 0) {
+        executeAtomicBatchSettlement(affectedUids, batchBets, match, () => {
+          for (const ob of unmatchedOpen) {
+            const user = db.accounts.find((a) => a.id === ob.userId);
+            if (!user) continue;
+            const beforeExp = computeExpectedExposure(user.id);
+            ob.status = 'VOID';
+            ob.pnl = 0;
+            ob.cashoutLocked = false;
+            ob.settledAt = now;
+            const afterExp = computeExpectedExposure(user.id);
+            const expDelta = Math.round((beforeExp - afterExp) * 100) / 100;
+            user.exposure = afterExp;
+            user.chips = Math.max(0, Math.round((user.chips + expDelta) * 100) / 100);
+            db.ledger.unshift({
+              id: `led-${Date.now()}-moffopen-${ob.id}`,
+              accountId: user.id,
+              username: user.username,
+              type: 'BET_SETTLED',
+              credit: Math.max(0, expDelta),
+              debit: 0,
+              balanceAfter: user.chips,
+              remark: `Unmatched Order Cancelled (Market Closed): ${ob.runnerName} (${ob.matchTitle})`,
+              counterparty: req.auth?.username || 'EXCHANGE_CASHOUT',
+              createdAt: now,
+            });
+          }
+
+          for (const bet of pendingCashouts) {
+            const user = db.accounts.find((a) => a.id === bet.userId);
+            if (!user) continue;
+            creditLockedCashoutBet(bet, user, req.auth?.username || 'EXCHANGE_CASHOUT', 'Match Off', now);
+            creditedCashoutCount += 1;
+          }
+
+          // Also auto-finalize any balanced auto-hedged MO/BM market books where Profit_A == Profit_B
+          const userMktGroups = new Map<string, { userId: string; marketType: 'MO' | 'BM'; bets: BetRecord[] }>();
+          for (const b of activeMoBm) {
+            const mt = b.marketType === 'BM' ? 'BM' : 'MO';
+            const k = `${b.userId}::${mt}`;
+            let g = userMktGroups.get(k);
+            if (!g) {
+              g = { userId: b.userId, marketType: mt, bets: [] };
+              userMktGroups.set(k, g);
+            }
+            g.bets.push(b);
+          }
+          for (const grp of userMktGroups.values()) {
+            const user = db.accounts.find((a) => a.id === grp.userId);
+            if (!user) continue;
+            const rNames = getMarketRunnerNamesFromMatches(match.id, grp.marketType, grp.bets, db.matches);
+            if (rNames.length < 2) continue;
+            const pnls = rNames.map((rName) =>
+              grp.bets.reduce((sum, b) => {
+                const won = (b.side === 'BACK' && b.runnerName === rName) || (b.side === 'LAY' && b.runnerName !== rName);
+                return sum + (won ? b.potentialProfit : -b.liability);
+              }, 0)
+            );
+            const minP = Math.min(...pnls);
+            const maxP = Math.max(...pnls);
+            if (Math.abs(maxP - minP) < 1) {
+              settleUserMatchMarketGroup(
+                user,
+                grp.bets,
+                match.id,
+                grp.marketType,
+                rNames[0],
+                false,
+                req.auth?.username || 'EXCHANGE_CASHOUT',
+                'Balanced Cashout Match Off',
+                now
+              );
+              creditedCashoutCount += grp.bets.length;
+            }
+          }
+        });
       }
-      for (const grp of userMktGroups.values()) {
-        const user = db.accounts.find((a) => a.id === grp.userId);
-        if (!user) continue;
-        const rNames = getMarketRunnerNamesFromMatches(match.id, grp.marketType, grp.bets, db.matches);
-        if (rNames.length < 2) continue;
-        const pnls = rNames.map((rName) =>
-          grp.bets.reduce((sum, b) => {
-            const won = (b.side === 'BACK' && b.runnerName === rName) || (b.side === 'LAY' && b.runnerName !== rName);
-            return sum + (won ? b.potentialProfit : -b.liability);
-          }, 0)
-        );
-        const minP = Math.min(...pnls);
-        const maxP = Math.max(...pnls);
-        if (Math.abs(maxP - minP) < 1) {
-          settleUserMatchMarketGroup(
-            user,
-            grp.bets,
-            match.id,
-            grp.marketType,
-            rNames[0],
-            false,
-            req.auth?.username || 'EXCHANGE_CASHOUT',
-            'Balanced Cashout Match Off',
-            now
-          );
-          creditedCashoutCount += grp.bets.length;
-        }
-      }
+      reconcileAllExposures();
+      reconcileAllUplinePL();
     }
 
     saveDatabase();
@@ -8437,11 +8525,11 @@ async function startServer(): Promise<void> {
       return;
     }
     const bet = db.bets.find((b) => b.id === req.params.id);
-    if (!bet || bet.status !== 'MATCHED') {
-      res.status(400).json({ error: 'Open matched bet not found.' });
+    if (!bet || (bet.status !== 'MATCHED' && bet.status !== 'OPEN')) {
+      res.status(400).json({ error: 'Open bet not found.' });
       return;
     }
-    const outcome = req.body?.outcome as 'WON' | 'LOST' | 'VOID';
+    const outcome = (bet.status === 'OPEN' ? 'VOID' : req.body?.outcome) as 'WON' | 'LOST' | 'VOID';
     if (!['WON', 'LOST', 'VOID'].includes(outcome)) {
       res.status(400).json({ error: 'Outcome must be WON, LOST, or VOID.' });
       return;
@@ -8453,95 +8541,102 @@ async function startServer(): Promise<void> {
       return;
     }
 
-    // Honor locked Cash Out payout when settling a cashed-out bet as WON/LOST
-    if (bet.cashoutLocked && (outcome === 'WON' || outcome === 'LOST')) {
-      creditLockedCashoutBet(bet, user, req.auth.username, 'Match Settled', new Date().toISOString());
+    const nowIso = new Date().toISOString();
+    try {
+      const cashoutSettled = executeAtomicBatchSettlement([user.id], [bet], undefined, () => {
+        // Honor locked Cash Out payout when settling a cashed-out bet as WON/LOST
+        if (bet.cashoutLocked && (outcome === 'WON' || outcome === 'LOST')) {
+          creditLockedCashoutBet(bet, user, req.auth!.username, 'Match Settled', nowIso);
+          return true;
+        }
+
+        const beforeExp = computeExpectedExposure(user.id);
+        let grossPnl = 0;
+        let isVoidOutcome = false;
+        if (outcome === 'WON') {
+          bet.status = 'SETTLED_WON';
+          grossPnl = bet.potentialProfit;
+          bet.pnl = grossPnl;
+        } else if (outcome === 'LOST') {
+          bet.status = 'SETTLED_LOST';
+          grossPnl = -bet.liability;
+          bet.pnl = grossPnl;
+        } else {
+          bet.status = 'VOID';
+          bet.pnl = 0;
+          bet.cashoutLocked = false;
+          isVoidOutcome = true;
+        }
+        bet.settledAt = nowIso;
+
+        const afterExp = computeExpectedExposure(user.id);
+        const expDelta = Math.round((beforeExp - afterExp) * 100) / 100;
+        const releasedExp = Math.max(0, expDelta);
+        user.exposure = afterExp;
+
+        if (isVoidOutcome) {
+          user.chips = Math.max(0, Math.round((user.chips + expDelta) * 100) / 100);
+          db.ledger.unshift({
+            id: `led-${Date.now()}`,
+            accountId: user.id,
+            username: user.username,
+            type: 'BET_SETTLED',
+            credit: releasedExp,
+            debit: 0,
+            balanceAfter: user.chips,
+            remark: `Bet VOID: ${bet.matchTitle} (${bet.runnerName})`,
+            counterparty: req.auth!.username,
+            createdAt: nowIso,
+          });
+        } else {
+          const commRate = bet.marketType === 'MO' && grossPnl > 0 ? getMatchOddsCommissionPct(user) : 0;
+          const commAmt = commRate > 0 ? Math.round(grossPnl * (commRate / 100) * 100) / 100 : 0;
+          const netClientPnl = Math.round((grossPnl - commAmt) * 100) / 100;
+          bet.pnl = netClientPnl;
+          const grossPayout = Math.max(0, Math.round((expDelta + grossPnl) * 100) / 100);
+
+          user.myPL = Math.round((user.myPL + netClientPnl) * 100) / 100;
+          user.settlementBalance = Math.round((user.settlementBalance + netClientPnl) * 100) / 100;
+          applyUplinePLFlow(user, grossPnl, { marketType: bet.marketType });
+          user.chips = Math.max(0, Math.round((user.chips + expDelta + netClientPnl) * 100) / 100);
+
+          db.ledger.unshift({
+            id: `led-${Date.now()}`,
+            accountId: user.id,
+            username: user.username,
+            type: 'BET_SETTLED',
+            credit: grossPayout,
+            debit: 0,
+            balanceAfter: Math.round((user.chips + commAmt) * 100) / 100,
+            remark: `Bet ${outcome}: ${bet.matchTitle} (${bet.runnerName})`,
+            counterparty: req.auth!.username,
+            createdAt: nowIso,
+          });
+          if (commAmt > 0) {
+            db.ledger.unshift({
+              id: `led-${Date.now()}-comm`,
+              accountId: user.id,
+              username: user.username,
+              type: 'COMMISSION',
+              credit: 0,
+              debit: commAmt,
+              balanceAfter: user.chips,
+              remark: `Diamond Commission (${commRate}% on Match Odds Net Profit +${grossPnl}): -${commAmt}`,
+              counterparty: req.auth!.username,
+              createdAt: nowIso,
+            });
+          }
+        }
+        return false;
+      });
+      reconcileAllExposures();
+      reconcileAllUplinePL();
       saveDatabase();
-      res.json({ bet, cashoutCredited: true });
-      return;
+      res.json({ bet, ...(cashoutSettled ? { cashoutCredited: true } : {}) });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Bet settlement failed and rolled back.';
+      res.status(400).json({ error: msg });
     }
-
-    const beforeExp = computeExpectedExposure(user.id);
-    let grossPnl = 0;
-    let isVoidOutcome = false;
-    if (outcome === 'WON') {
-      bet.status = 'SETTLED_WON';
-      grossPnl = bet.potentialProfit;
-      bet.pnl = grossPnl;
-    } else if (outcome === 'LOST') {
-      bet.status = 'SETTLED_LOST';
-      grossPnl = -bet.liability;
-      bet.pnl = grossPnl;
-    } else {
-      bet.status = 'VOID';
-      bet.pnl = 0;
-      bet.cashoutLocked = false;
-      isVoidOutcome = true;
-    }
-
-    const afterExp = computeExpectedExposure(user.id);
-    const expDelta = Math.round((beforeExp - afterExp) * 100) / 100;
-    const releasedExp = Math.max(0, expDelta);
-    user.exposure = afterExp;
-
-    if (isVoidOutcome) {
-      user.chips = Math.max(0, Math.round((user.chips + expDelta) * 100) / 100);
-      db.ledger.unshift({
-        id: `led-${Date.now()}`,
-        accountId: user.id,
-        username: user.username,
-        type: 'BET_SETTLED',
-        credit: releasedExp,
-        debit: 0,
-        balanceAfter: user.chips,
-        remark: `Bet VOID: ${bet.matchTitle} (${bet.runnerName})`,
-        counterparty: req.auth.username,
-        createdAt: new Date().toISOString(),
-      });
-    } else {
-      const commRate = bet.marketType === 'MO' && grossPnl > 0 ? getMatchOddsCommissionPct(user) : 0;
-      const commAmt = commRate > 0 ? Math.round(grossPnl * (commRate / 100) * 100) / 100 : 0;
-      const netClientPnl = Math.round((grossPnl - commAmt) * 100) / 100;
-      bet.pnl = netClientPnl;
-      const grossPayout = Math.max(0, Math.round((expDelta + grossPnl) * 100) / 100);
-
-      user.myPL = Math.round((user.myPL + netClientPnl) * 100) / 100;
-      user.settlementBalance = Math.round((user.settlementBalance + netClientPnl) * 100) / 100;
-      applyUplinePLFlow(user, grossPnl, { marketType: bet.marketType });
-      user.chips = Math.max(0, Math.round((user.chips + expDelta + netClientPnl) * 100) / 100);
-
-      const nowIso = new Date().toISOString();
-      db.ledger.unshift({
-        id: `led-${Date.now()}`,
-        accountId: user.id,
-        username: user.username,
-        type: 'BET_SETTLED',
-        credit: grossPayout,
-        debit: 0,
-        balanceAfter: Math.round((user.chips + commAmt) * 100) / 100,
-        remark: `Bet ${outcome}: ${bet.matchTitle} (${bet.runnerName})`,
-        counterparty: req.auth.username,
-        createdAt: nowIso,
-      });
-      if (commAmt > 0) {
-        db.ledger.unshift({
-          id: `led-${Date.now()}-comm`,
-          accountId: user.id,
-          username: user.username,
-          type: 'COMMISSION',
-          credit: 0,
-          debit: commAmt,
-          balanceAfter: user.chips,
-          remark: `Diamond Commission (${commRate}% on Match Odds Net Profit +${grossPnl}): -${commAmt}`,
-          counterparty: req.auth.username,
-          createdAt: nowIso,
-        });
-      }
-    }
-
-    reconcileAccountExposure(user);
-    saveDatabase();
-    res.json({ bet });
   });
 
   // Settle all open bets on a Match by declaring winning runner or VOID (Idempotent + Atomic Rollback)
@@ -8572,7 +8667,7 @@ async function startServer(): Promise<void> {
       (b) =>
         b.matchId === match.id &&
         (b.status === 'MATCHED' || b.status === 'OPEN') &&
-        (isVoid || b.marketType !== 'FANCY')
+        (isVoid || b.marketType !== 'FANCY' || b.status === 'OPEN')
     );
     if (openBets.length === 0 && db.settledMarkets?.[settleKey]) {
       res.status(409).json({ error: 'Market is already settled (double-settlement prevented).' });
@@ -8593,12 +8688,13 @@ async function startServer(): Promise<void> {
           const user = db.accounts.find((a) => a.id === bet.userId);
           if (!user) continue;
 
-          // Unmatched OPEN orders are always voided without profit/loss and exposure released
+          // Unmatched OPEN orders (including Fancy OPEN orders on ended match) are voided and exposure released
           if (bet.status === 'OPEN') {
             const beforeExp = computeExpectedExposure(user.id);
             bet.status = 'VOID';
             bet.pnl = 0;
             bet.cashoutLocked = false;
+            bet.settledAt = now;
             const afterExp = computeExpectedExposure(user.id);
             const expDelta = Math.round((beforeExp - afterExp) * 100) / 100;
             user.exposure = afterExp;
@@ -8641,6 +8737,7 @@ async function startServer(): Promise<void> {
           bet.status = 'VOID';
           bet.pnl = 0;
           bet.cashoutLocked = false;
+          bet.settledAt = now;
           const afterExp = computeExpectedExposure(user.id);
           const expDelta = Math.round((beforeExp - afterExp) * 100) / 100;
           user.exposure = afterExp;
@@ -8699,6 +8796,8 @@ async function startServer(): Promise<void> {
       settlementInFlight.delete(settleKey);
     }
 
+    reconcileAllExposures();
+    reconcileAllUplinePL();
     saveDatabase();
     res.json({ settledCount: openBets.length, creditedCashoutCount, voidedOpenOrdersCount });
   });
@@ -8775,6 +8874,7 @@ async function startServer(): Promise<void> {
               b.status = 'VOID';
               b.pnl = 0;
               b.cashoutLocked = false;
+              b.settledAt = now;
               continue;
             }
             const info = extractFancySessionInfo(b.runnerName);
@@ -8784,6 +8884,7 @@ async function startServer(): Promise<void> {
             const bPnl = won ? b.potentialProfit : -b.liability;
             b.status = won ? 'SETTLED_WON' : 'SETTLED_LOST';
             b.pnl = bPnl;
+            b.settledAt = now;
             netSessionPL = Math.round((netSessionPL + bPnl) * 100) / 100;
           }
 
@@ -8797,6 +8898,7 @@ async function startServer(): Promise<void> {
             user.settlementBalance = Math.round((user.settlementBalance + netSessionPL) * 100) / 100;
             applyUplinePLFlow(user, netSessionPL, { marketType: 'FANCY' });
           }
+          reconcileAccountExposure(user);
           assertPositiveBalanceConstraint(user);
 
           db.ledger.unshift({
@@ -8830,6 +8932,8 @@ async function startServer(): Promise<void> {
       settlementInFlight.delete(settleKey);
     }
 
+    reconcileAllExposures();
+    reconcileAllUplinePL();
     saveDatabase();
     res.json({ ok: true, settledCount: sessionBets.length, sessionKey: rawSessionKey, result: isVoid ? '__VOID__' : actualScore });
   });
@@ -8871,54 +8975,60 @@ async function startServer(): Promise<void> {
       );
 
       const affectedUserIds = Array.from(new Set(settledBets.map((b) => b.userId)));
-      executeAtomicBatchSettlement(affectedUserIds, settledBets, match, () => {
-        for (const bet of settledBets) {
-          const user = db.accounts.find((a) => a.id === bet.userId);
-          if (!user) continue;
+      executeAtomicBatchSettlement(
+        affectedUserIds,
+        settledBets,
+        match,
+        () => {
+          for (const bet of settledBets) {
+            const user = db.accounts.find((a) => a.id === bet.userId);
+            if (!user) continue;
 
-          const lastSettledLedger = db.ledger.find(
-            (l) => l.accountId === user.id && l.type === 'BET_SETTLED' && l.remark.includes(match.title) && !l.isReversed
-          );
+            const lastSettledLedger = db.ledger.find(
+              (l) => l.accountId === user.id && l.type === 'BET_SETTLED' && l.remark.includes(match.title) && !l.isReversed
+            );
 
-          // Full Net P&L Reversal (Rule 1: reverse previous P/L including commission effect)
-          const netPlReversal = -Number(bet.pnl || 0);
-          user.chips = Math.round((user.chips + netPlReversal) * 100) / 100; // Negative balance permitted per architecture rules
-          user.myPL = Math.round((user.myPL - (bet.pnl || 0)) * 100) / 100;
-          user.settlementBalance = Math.round((user.settlementBalance - (bet.pnl || 0)) * 100) / 100;
+            // Full Net P&L Reversal (Rule 1: reverse previous P/L including commission effect)
+            const netPlReversal = -Number(bet.pnl || 0);
+            user.chips = Math.round((user.chips + netPlReversal) * 100) / 100; // Negative balance permitted per architecture rules
+            user.myPL = Math.round((user.myPL - (bet.pnl || 0)) * 100) / 100;
+            user.settlementBalance = Math.round((user.settlementBalance - (bet.pnl || 0)) * 100) / 100;
 
-          if (lastSettledLedger) {
-            lastSettledLedger.isReversed = true;
+            if (lastSettledLedger) {
+              lastSettledLedger.isReversed = true;
+            }
+
+            bet.status = 'MATCHED';
+            bet.pnl = 0;
+            bet.cashoutLocked = false;
+            (bet as any).settledAt = undefined;
+
+            db.ledger.unshift({
+              id: `led-${Date.now()}-rb-${bet.id}`,
+              accountId: user.id,
+              username: user.username,
+              type: 'ROLLBACK',
+              credit: netPlReversal > 0 ? netPlReversal : 0,
+              debit: netPlReversal < 0 ? Math.abs(netPlReversal) : 0,
+              balanceAfter: user.chips,
+              remark: `Result Rollback / Reversal: ${match.title} (${bet.runnerName})`,
+              counterparty: req.auth!.username,
+              createdAt: now,
+            });
           }
 
-          bet.status = 'MATCHED';
-          bet.pnl = 0;
-          bet.cashoutLocked = false;
-          (bet as any).settledAt = undefined;
+          // Re-lock exposure for active matched bets
+          for (const uid of affectedUserIds) {
+            const user = db.accounts.find((a) => a.id === uid);
+            if (user) reconcileAccountExposure(user);
+          }
 
-          db.ledger.unshift({
-            id: `led-${Date.now()}-rb-${bet.id}`,
-            accountId: user.id,
-            username: user.username,
-            type: 'ROLLBACK',
-            credit: netPlReversal > 0 ? netPlReversal : 0,
-            debit: netPlReversal < 0 ? Math.abs(netPlReversal) : 0,
-            balanceAfter: user.chips,
-            remark: `Result Rollbarck / Reversal: ${match.title} (${bet.runnerName})`,
-            counterparty: req.auth!.username,
-            createdAt: now,
-          });
-        }
-
-        // Re-lock exposure for active matched bets
-        for (const uid of affectedUserIds) {
-          const user = db.accounts.find((a) => a.id === uid);
-          if (user) reconcileAccountExposure(user);
-        }
-
-        if (db.settledMarkets) delete db.settledMarkets[settleKey];
-        match.betLocked = false;
-        match.isLive = true;
-      });
+          if (db.settledMarkets) delete db.settledMarkets[settleKey];
+          match.betLocked = false;
+          match.isLive = true;
+        },
+        { allowNegativeBalance: true }
+      );
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Rollback failed and was aborted safely.';
       res.status(400).json({ error: msg });
@@ -8927,6 +9037,8 @@ async function startServer(): Promise<void> {
       settlementInFlight.delete(settleKey);
     }
 
+    reconcileAllExposures();
+    reconcileAllUplinePL();
     saveDatabase();
     res.json({ ok: true, message: 'Market settlement successfully rolled back. Market is reopened for re-settling.' });
   });
@@ -13102,6 +13214,10 @@ async function startServer(): Promise<void> {
         db.matches = [...enriched, ...archivedDiamondWithBets, ...nonDiamond];
         diamondLastSyncedAt = new Date().toISOString();
         diamondLastSportsError = null;
+        if (archivedDiamondWithBets.length > 0) {
+          cleanupAlreadySettledAndStaleExposures();
+          void autoCheckAndSettleDiamondMatches().catch(() => {});
+        }
         saveDatabase();
       } else {
         diamondLastSportsError =
@@ -13242,6 +13358,9 @@ async function startServer(): Promise<void> {
         db.matches = [...normalized, ...archivedWithBets, ...others];
         diamondLastSyncedAt = new Date().toISOString();
         diamondLastSportsError = null;
+        if (archivedWithBets.length > 0) {
+          cleanupAlreadySettledAndStaleExposures();
+        }
       }
     }
     res.json(result.data);
@@ -17295,132 +17414,6 @@ async function startServer(): Promise<void> {
     res.json(result.data);
   });
 
-  // Global API error guard (never leak stack traces or crash process)
-  app.use('/api', (err: unknown, _req: Request, res: Response, _next: NextFunction) => {
-    console.error('[API ERROR]', err);
-    if (!res.headersSent) {
-      res.status(500).json({ error: 'Server temporarily busy. Please try again.' });
-    }
-  });
-
-  if (process.env.NODE_ENV !== 'production') {
-    const vite = await createViteServer({
-      server: {
-        middlewareMode: true,
-        hmr: false,
-        ws: { server: httpServer },
-      },
-      appType: 'spa',
-    });
-    app.use(vite.middlewares);
-  } else {
-    const distPath = path.resolve(process.cwd(), 'dist');
-    const distClientPath = path.resolve(process.cwd(), 'dist-client');
-    const distMasterPath = path.resolve(process.cwd(), 'dist-master');
-    const hasSplitBuilds = fs.existsSync(distClientPath) && fs.existsSync(distMasterPath);
-
-    if (hasSplitBuilds) {
-      const clientStatic = express.static(distClientPath);
-      const masterStatic = express.static(distMasterPath);
-      const defaultStatic = express.static(distPath);
-
-      const resolveSiteTarget = (req: express.Request): 'client' | 'master' | 'default' => {
-        const host = String(req.headers['x-forwarded-host'] || req.headers.host || '')
-          .split(',')[0]
-          .trim()
-          .toLowerCase();
-        const isSubdomainClient = host.startsWith('client.') || host.startsWith('play.');
-        const isSubdomainMaster =
-          host.startsWith('sdm.') ||
-          host.startsWith('master.') ||
-          host.startsWith('dashboard.') ||
-          host.startsWith('dasbord.') ||
-          host.startsWith('admin.');
-
-        if (process.env.SITE_MODE === 'client') return 'client';
-        if (process.env.SITE_MODE === 'master') return 'master';
-        if (isSubdomainClient) return 'client';
-        if (isSubdomainMaster) return 'master';
-        if (
-          req.path === '/c' ||
-          req.path.startsWith('/c/') ||
-          req.path === '/play' ||
-          req.path.startsWith('/play/') ||
-          req.path === '/join' ||
-          req.path.startsWith('/client') ||
-          req.path.startsWith('/signup')
-        ) {
-          return 'client';
-        }
-        if (
-          req.path === '/m' ||
-          req.path.startsWith('/m/') ||
-          req.path.startsWith('/sdm') ||
-          req.path.startsWith('/master') ||
-          req.path.startsWith('/dashboard') ||
-          req.path.startsWith('/dasbord') ||
-          req.path.startsWith('/admin')
-        ) {
-          return 'master';
-        }
-        return 'default';
-      };
-
-      app.use('/m', masterStatic);
-      app.use('/sdm', masterStatic);
-      app.use('/master', masterStatic);
-      app.use('/dashboard', masterStatic);
-      app.use('/dasbord', masterStatic);
-      app.use('/admin', masterStatic);
-      app.use('/c', clientStatic);
-      app.use('/play', clientStatic);
-      app.use('/join', clientStatic);
-      app.use('/client', clientStatic);
-      app.use((req, res, next) => {
-        const target = resolveSiteTarget(req);
-        const primary =
-          target === 'client' ? clientStatic : target === 'master' ? masterStatic : defaultStatic;
-        const fallbacks =
-          target === 'client'
-            ? [masterStatic, defaultStatic]
-            : target === 'master'
-              ? [clientStatic, defaultStatic]
-              : [clientStatic, masterStatic];
-
-        primary(req, res, (err) => {
-          if (err) return next(err);
-          fallbacks[0](req, res, (err2) => {
-            if (err2) return next(err2);
-            fallbacks[1](req, res, next);
-          });
-        });
-      });
-      app.get('*', (req, res) => {
-        if (req.path.startsWith('/assets/')) {
-          res.status(404).end();
-          return;
-        }
-        const target = resolveSiteTarget(req);
-        if (target === 'client') {
-          res.sendFile(path.join(distClientPath, 'index.html'));
-        } else if (target === 'master') {
-          res.sendFile(path.join(distMasterPath, 'index.html'));
-        } else {
-          res.sendFile(path.join(distPath, 'index.html'));
-        }
-      });
-    } else {
-      app.use(express.static(distPath));
-      app.get('*', (req, res) => {
-        if (req.path.startsWith('/assets/')) {
-          res.status(404).end();
-          return;
-        }
-        res.sendFile(path.join(distPath, 'index.html'));
-      });
-    }
-  }
-
   // Automatic background Game API poller for connected endpoints
   let pollInFlight = false;
   setInterval(async () => {
@@ -18046,7 +18039,7 @@ async function startServer(): Promise<void> {
   };
 
   // Cleanup any leftover open/matched/cashoutLocked bets on markets ALREADY marked settled in db.settledMarkets,
-  // plus unmatched OPEN orders on locked/finished matches and stale ghost exposures.
+  // locked cashout bets on ended matches, unmatched OPEN orders on locked/finished matches, and stale ghost exposures.
   const cleanupAlreadySettledAndStaleExposures = (): {
     settledResidualBets: number;
     voidedOpenOrders: number;
@@ -18062,6 +18055,7 @@ async function startServer(): Promise<void> {
     // 1. Residual MO/BM or VOID bets on already-settled matches
     const residualMoBmByMatch = new Map<string, BetRecord[]>();
     const residualFancyByKey = new Map<string, BetRecord[]>();
+    const endedCashoutBets: BetRecord[] = [];
 
     for (const b of db.bets) {
       if (b.status !== 'MATCHED' && b.status !== 'OPEN') continue;
@@ -18089,6 +18083,14 @@ async function startServer(): Promise<void> {
             residualFancyByKey.set(fKey, list);
           }
           list.push(b);
+          continue;
+        }
+      }
+
+      if (b.status === 'MATCHED' && b.cashoutLocked) {
+        const m = db.matches.find((x) => x.id === b.matchId);
+        if (!m || !m.isLive) {
+          endedCashoutBets.push(b);
         }
       }
     }
@@ -18144,38 +18146,60 @@ async function startServer(): Promise<void> {
       }
     }
 
-    // 2. Unmatched OPEN orders on betLocked or vanished matches (never should lock exposure once market closes)
     const nowIso = new Date().toISOString();
-    for (const b of db.bets) {
-      if (b.status !== 'OPEN' || b.marketType === 'CASINO') continue;
+
+    // 1b. Finalize any cashoutLocked bets on matches that have ended / gone offline
+    const remainingCashoutBets = endedCashoutBets.filter((b) => b.status === 'MATCHED' && b.cashoutLocked);
+    if (remainingCashoutBets.length > 0) {
+      const affectedUids = Array.from(new Set(remainingCashoutBets.map((b) => b.userId)));
+      executeAtomicBatchSettlement(affectedUids, remainingCashoutBets, undefined, () => {
+        for (const b of remainingCashoutBets) {
+          const user = db.accounts.find((a) => a.id === b.userId);
+          if (!user) continue;
+          creditLockedCashoutBet(b, user, 'AUTO_EXPOSURE_RECONCILE', 'Match Ended', nowIso);
+          settledResidualBets += 1;
+          dirty = true;
+        }
+      });
+    }
+
+    // 2. Unmatched OPEN orders on betLocked, offline, or vanished matches (never should lock exposure once market closes)
+    const staleOpenBets = db.bets.filter((b) => {
+      if (b.status !== 'OPEN' || b.marketType === 'CASINO') return false;
       const match = db.matches.find((m) => m.id === b.matchId);
-      if (!match || match.betLocked || !match.isLive) {
-        const user = db.accounts.find((a) => a.id === b.userId);
-        if (!user) continue;
-        const beforeExp = computeExpectedExposure(user.id);
-        b.status = 'VOID';
-        b.pnl = 0;
-        b.cashoutLocked = false;
-        b.settledAt = nowIso;
-        const afterExp = computeExpectedExposure(user.id);
-        const expDelta = Math.round((beforeExp - afterExp) * 100) / 100;
-        user.exposure = afterExp;
-        user.chips = Math.max(0, Math.round((user.chips + expDelta) * 100) / 100);
-        db.ledger.unshift({
-          id: `led-${Date.now()}-staleopen-${b.id}`,
-          accountId: user.id,
-          username: user.username,
-          type: 'BET_SETTLED',
-          credit: Math.max(0, expDelta),
-          debit: 0,
-          balanceAfter: user.chips,
-          remark: `Unmatched Order Expired (Exposure Released): ${b.runnerName} (${b.matchTitle})`,
-          counterparty: 'AUTO_EXPOSURE_RECONCILE',
-          createdAt: nowIso,
-        });
-        voidedOpenOrders += 1;
-        dirty = true;
-      }
+      return !match || match.betLocked || !match.isLive;
+    });
+    if (staleOpenBets.length > 0) {
+      const openUids = Array.from(new Set(staleOpenBets.map((b) => b.userId)));
+      executeAtomicBatchSettlement(openUids, staleOpenBets, undefined, () => {
+        for (const b of staleOpenBets) {
+          const user = db.accounts.find((a) => a.id === b.userId);
+          if (!user) continue;
+          const beforeExp = computeExpectedExposure(user.id);
+          b.status = 'VOID';
+          b.pnl = 0;
+          b.cashoutLocked = false;
+          b.settledAt = nowIso;
+          const afterExp = computeExpectedExposure(user.id);
+          const expDelta = Math.round((beforeExp - afterExp) * 100) / 100;
+          user.exposure = afterExp;
+          user.chips = Math.max(0, Math.round((user.chips + expDelta) * 100) / 100);
+          db.ledger.unshift({
+            id: `led-${Date.now()}-staleopen-${b.id}`,
+            accountId: user.id,
+            username: user.username,
+            type: 'BET_SETTLED',
+            credit: Math.max(0, expDelta),
+            debit: 0,
+            balanceAfter: user.chips,
+            remark: `Unmatched Order Expired (Exposure Released): ${b.runnerName} (${b.matchTitle})`,
+            counterparty: 'AUTO_EXPOSURE_RECONCILE',
+            createdAt: nowIso,
+          });
+          voidedOpenOrders += 1;
+          dirty = true;
+        }
+      });
     }
 
     // 3. Ghost exposure reconciliation across all accounts
@@ -18558,27 +18582,89 @@ async function startServer(): Promise<void> {
     }
   };
 
+  const HARD_MATCH_OVER_TERMS = new Set([
+    'CLOSED',
+    'CLOSE',
+    'FINISHED',
+    'FINISH',
+    'ENDED',
+    'END',
+    'COMPLETE',
+    'COMPLETED',
+    'MATCH_OVER',
+    'MATCH OVER',
+  ]);
+  const MARKET_END_STATUS_TERMS = new Set([
+    ...Array.from(HARD_MATCH_OVER_TERMS),
+    'OVER',
+    'SETTLED',
+    'RESULT',
+    'DECLARED',
+    'RESULT_DECLARED',
+    'RESULT DECLARED',
+  ]);
+
+  const extractStructuredWinnerFromCallbackBody = (body: Record<string, any>): string => {
+    const nested = body.data && typeof body.data === 'object' && !Array.isArray(body.data) ? body.data : null;
+    const candidateArrays = [
+      body.runners,
+      body.selections,
+      body.marketRunners,
+      body.t1,
+      body.section,
+      nested?.runners,
+      nested?.selections,
+      nested?.t1,
+    ];
+    for (const arr of candidateArrays) {
+      if (!Array.isArray(arr)) continue;
+      for (const item of arr) {
+        if (!item || typeof item !== 'object') continue;
+        const st = String(item.status ?? item.gstatus ?? item.state ?? '').toUpperCase().trim();
+        const isWin =
+          item.winner === true ||
+          item.isWinner === true ||
+          item.win === true ||
+          st === 'WINNER' ||
+          st === 'WON' ||
+          st === 'WIN';
+        if (isWin) {
+          const val =
+            item.selectionId ??
+            item.selection_id ??
+            item.sid ??
+            item.runnerName ??
+            item.nat ??
+            item.name ??
+            '';
+          if (String(val).trim()) return String(val).trim();
+        }
+      }
+    }
+    return '';
+  };
+
   // =========================================================================
   // Diamond API Settlement Callback Endpoint
   // Configure this URL in Provider Panel: https://<your-domain>/api/v1/diamond-callback
+  // Supports single market objects AND batch arrays (markets / results / events / data[]).
   // =========================================================================
   const handleDiamondCallback = async (req: Request, res: Response) => {
-    const body = (
+    const rawInput: unknown =
       req.method === 'GET'
         ? req.query && typeof req.query === 'object'
           ? req.query
           : {}
-        : req.body && typeof req.body === 'object'
-          ? req.body
-          : {}
+        : req.body;
+    const rootObj = (
+      rawInput && typeof rawInput === 'object' && !Array.isArray(rawInput) ? rawInput : {}
     ) as Record<string, any>;
-    const nested = (body.data && typeof body.data === 'object' ? body.data : {}) as Record<string, any>;
-    const payloadSummary = redactCallbackForLog(body);
+    const payloadSummary = redactCallbackForLog(rawInput);
     console.log('[DIAMOND CALLBACK RECEIVED]', payloadSummary);
 
     const cfg = getDiamondConfig();
 
-    // 1. Authenticate callback via DIAMOND_CALLBACK_SECRET, matching DIAMOND_API_KEY, or SDM JWT
+    // 1. Authenticate callback via DIAMOND_CALLBACK_SECRET, matching DIAMOND_API_KEY, or SDM/SM JWT
     const headerSecret = String(
       req.headers['x-callback-secret'] ||
         req.headers['x-diamond-secret'] ||
@@ -18588,9 +18674,9 @@ async function startServer(): Promise<void> {
     const headerKey = String(req.headers['x-client-license-key'] || req.headers['x-api-key'] || '').trim();
     const bearerHeader = String(req.headers.authorization || '').trim();
     const bearerToken = bearerHeader.toLowerCase().startsWith('bearer ') ? bearerHeader.slice(7).trim() : '';
-    const presentedSecret = String(headerSecret || req.query.secret || body.secret || '').trim();
+    const presentedSecret = String(headerSecret || req.query.secret || rootObj.secret || '').trim();
     const presentedApiKey = String(
-      headerKey || req.query.key || body.key || body.apiKey || body.api_key || ''
+      headerKey || req.query.key || rootObj.key || rootObj.apiKey || rootObj.api_key || ''
     ).trim();
 
     let isAdminCaller = false;
@@ -18612,7 +18698,7 @@ async function startServer(): Promise<void> {
       if (!secretMatch) {
         recordDiamondCallbackLog({
           method: req.method,
-          marketId: String(body.marketId || body.mid || body.gmid || '-').slice(0, 64),
+          marketId: String(rootObj.marketId || rootObj.mid || rootObj.gmid || '-').slice(0, 64),
           verifiedBy: 'REJECTED',
           matchedBets: 0,
           settledCount: 0,
@@ -18625,7 +18711,7 @@ async function startServer(): Promise<void> {
       }
     }
 
-    let verifiedBy: DiamondCallbackLogItem['verifiedBy'] = isAdminCaller
+    const baseVerifiedBy: DiamondCallbackLogItem['verifiedBy'] = isAdminCaller
       ? 'ADMIN'
       : cfg.hasCallbackSecret
         ? 'SECRET'
@@ -18633,256 +18719,381 @@ async function startServer(): Promise<void> {
           ? 'API_KEY'
           : 'CALLBACK_PAYLOAD';
 
-    const directlyAuthenticated =
+    const directlyAuthenticated = Boolean(
       isAdminCaller ||
-      (cfg.hasCallbackSecret &&
-        ((presentedSecret && safeEqualUtf8(presentedSecret, cfg.callbackSecret)) ||
-          (bearerToken && safeEqualUtf8(bearerToken, cfg.callbackSecret)))) ||
-      (cfg.hasApiKey && presentedApiKey && safeEqualUtf8(presentedApiKey, cfg.apiKey));
+        (cfg.hasCallbackSecret &&
+          ((presentedSecret && safeEqualUtf8(presentedSecret, cfg.callbackSecret)) ||
+            (bearerToken && safeEqualUtf8(bearerToken, cfg.callbackSecret)))) ||
+        (cfg.hasApiKey && presentedApiKey && safeEqualUtf8(presentedApiKey, cfg.apiKey))
+    );
 
-    // 2. Extract market / event identifiers and Fancy names across all provider field conventions
-    const rawMarketIds = [
-      body.marketId,
-      body.market_id,
-      body.mid,
-      body.mId,
-      body.gmid,
-      body.eventId,
-      body.event_id,
-      body.matchId,
-      body.match_id,
-      body.fancyId,
-      body.fancy_id,
-      body.fid,
-      nested.marketId,
-      nested.market_id,
-      nested.mid,
-      nested.gmid,
-      nested.eventId,
-      nested.fancyId,
-    ]
-      .map((v) => (v === undefined || v === null ? '' : String(v).trim()))
-      .filter((v) => Boolean(v) && v.length <= 64);
-
-    const rawGmidList = [body.gmid, body.eventId, body.event_id, nested.gmid, nested.eventId]
-      .map((v) => (v === undefined || v === null ? '' : String(v).trim()))
-      .filter((v) => Boolean(v) && v.length <= 64);
-    const explicitGmid = rawGmidList[0];
-
-    const rawMarketNames = [
-      body.marketName,
-      body.market_name,
-      body.fancyName,
-      body.fancy_name,
-      body.nat,
-      body.runnerName,
-      body.RunnerName,
-      body.sessionName,
-      body.session_name,
-      body.title,
-      body.eventName,
-      body.event_name,
-      nested.marketName,
-      nested.market_name,
-      nested.fancyName,
-      nested.fancy_name,
-      nested.nat,
-      nested.runnerName,
-      nested.title,
-    ]
-      .map((v) => (v === undefined || v === null ? '' : String(v).trim()))
-      .filter((v) => Boolean(v) && v.length <= 160);
-    const fancyNameKeys = new Set<string>();
-    for (const nm of rawMarketNames) {
-      fancyNameKeys.add(nm.toUpperCase().trim());
-      fancyNameKeys.add(extractFancySessionInfo(nm).sessionKey);
-    }
-
-    if (rawMarketIds.length === 0 && rawMarketNames.length === 0) {
-      res.status(400).json({ success: false, status: false, message: 'Missing marketId' });
-      return;
-    }
-
-    const primaryMarketId = rawMarketIds[0] || rawMarketNames[0];
-    const idSet = new Set(rawMarketIds);
-    const statusRaw = String(
-      body.status ?? body.gstatus ?? body.marketStatus ?? body.state ?? body.resultStatus ?? nested.status ?? ''
-    )
-      .trim()
-      .toUpperCase();
-    const marketTypeHint = String(
-      body.marketType ?? body.market_type ?? body.gtype ?? body.type ?? nested.marketType ?? ''
-    )
-      .trim()
-      .toUpperCase();
-    const rawWinnerVal =
-      body.winner ??
-      body.winnerId ??
-      body.winner_id ??
-      body.winnerSelectionId ??
-      body.winnerName ??
-      body.winner_name ??
-      body.selectionId ??
-      body.selection_id ??
-      body.result ??
-      body.score ??
-      body.actualScore ??
-      body.actual_score ??
-      body.run ??
-      body.runs ??
-      body.outcome ??
-      nested.winner ??
-      nested.result ??
-      nested.score ??
-      nested.actualScore;
-    const rawWinnerStr = rawWinnerVal === undefined || rawWinnerVal === null ? '' : String(rawWinnerVal).trim();
-
-    // 3. Resolve matching Match & Pending Bets (MATCHED or OPEN)
-    const matchedMatchIds = new Set<string>();
-    const matchedMoBmMatchIds = new Set<string>();
-    for (const m of db.matches) {
-      const mGmid = m.id.startsWith('dm-') ? m.id.split('-').slice(2).join('-') : '';
-      const hasMoMatch = Boolean(m.moMarketId && idSet.has(m.moMarketId));
-      const hasBmMatch = Boolean(m.bmMarketId && idSet.has(m.bmMarketId));
-      const hasFancyLineMatch = Boolean(m.fancyLines && m.fancyLines.some((fl) => idSet.has(fl.id)));
-      if (hasMoMatch || hasBmMatch) matchedMoBmMatchIds.add(m.id);
-      if (
-        idSet.has(m.id) ||
-        (mGmid && idSet.has(mGmid)) ||
-        hasMoMatch ||
-        hasBmMatch ||
-        hasFancyLineMatch
-      ) {
-        matchedMatchIds.add(m.id);
+    const callbackItems: Record<string, any>[] = (() => {
+      if (Array.isArray(rawInput)) {
+        return rawInput.filter((x) => x && typeof x === 'object');
       }
-    }
-
-    const pendingBets = db.bets.filter((b) => {
-      if (b.status !== 'MATCHED' && b.status !== 'OPEN') return false;
-      if (b.marketType === 'CASINO') return false;
-      if (b.marketId && idSet.has(b.marketId)) return true;
-      if (b.selectionId && idSet.has(b.selectionId) && b.marketType === 'FANCY') return true;
-      if (matchedMatchIds.has(b.matchId)) return true;
-      for (const cid of idSet) {
-        if (b.matchId === cid) return true;
-        if (b.matchId.startsWith('dm-') && b.matchId.endsWith(`-${cid}`)) return true;
-      }
-      if (b.marketType === 'FANCY' && fancyNameKeys.size > 0) {
-        const sKey = extractFancySessionInfo(b.runnerName).sessionKey;
-        const rawUpper = b.runnerName.toUpperCase().trim();
-        if (fancyNameKeys.has(sKey) || fancyNameKeys.has(rawUpper)) {
-          if (rawMarketIds.length === 0 || (explicitGmid && b.matchId.endsWith(`-${explicitGmid}`))) {
-            return true;
-          }
-          if (matchedMatchIds.size === 0) return true;
+      for (const arrKey of ['markets', 'results', 'events', 'settlements', 'data']) {
+        if (Array.isArray(rootObj[arrKey])) {
+          return (rootObj[arrKey] as any[]).filter((x) => x && typeof x === 'object');
         }
       }
-      return false;
-    });
+      return [rootObj];
+    })();
 
-    // Idempotent 200 OK if already settled or no pending bets exist
-    if (pendingBets.length === 0) {
-      const cleaned = cleanupAlreadySettledAndStaleExposures();
-      recordDiamondCallbackLog({
-        method: req.method,
-        marketId: primaryMarketId.slice(0, 64),
-        ...(explicitGmid ? { gmid: explicitGmid.slice(0, 48) } : {}),
-        ...(rawMarketNames[0] ? { marketName: rawMarketNames[0].slice(0, 100) } : {}),
-        ...(marketTypeHint ? { marketType: marketTypeHint.slice(0, 24) } : {}),
-        ...(statusRaw ? { statusRaw: statusRaw.slice(0, 32) } : {}),
-        ...(rawWinnerStr ? { winnerOrScore: rawWinnerStr.slice(0, 64) } : {}),
-        verifiedBy,
-        matchedBets: 0,
-        settledCount: cleaned.settledResidualBets + cleaned.voidedOpenOrders,
-        outcome:
-          cleaned.settledResidualBets + cleaned.voidedOpenOrders > 0
-            ? `Reconciled ${cleaned.settledResidualBets + cleaned.voidedOpenOrders} residual bet(s)`
-            : 'No open bets matched (already settled or unknown market)',
-        payloadSummary,
-      });
-      saveDatabase();
-      res.status(200).json({
-        success: true,
-        status: true,
-        message: 'No pending bets or already settled',
-        reconciledAccounts: cleaned.reconciledAccounts,
-      });
+    if (callbackItems.length === 0) {
+      res.status(400).json({ success: false, status: false, message: 'Empty callback payload' });
       return;
     }
 
-    // 4. Cross-check upstream Diamond API when available; if callback wasn't signed with secret,
-    // still honor explicit settlement outcomes when upstream lacks per-over Fancy history.
-    const targetMatchId = pendingBets[0].matchId;
-    const matchObj = db.matches.find((m) => m.id === targetMatchId);
-    const isVoidCallback =
-      VOID_RESULT_TERMS.has(statusRaw) || VOID_RESULT_TERMS.has(rawWinnerStr.toUpperCase());
+    const processSingleDiamondCallbackItem = async (
+      body: Record<string, any>
+    ): Promise<{ ok: boolean; statusCode: number; payload: Record<string, unknown> }> => {
+      const nested = (
+        body.data && typeof body.data === 'object' && !Array.isArray(body.data) ? body.data : {}
+      ) as Record<string, any>;
+      const itemSummary = callbackItems.length > 1 ? redactCallbackForLog(body) : payloadSummary;
+      let verifiedBy: DiamondCallbackLogItem['verifiedBy'] = baseVerifiedBy;
 
-    let effectiveIsVoid = isVoidCallback;
-    let effectiveWinnerRaw = rawWinnerStr;
+      // 2. Extract market / event identifiers and Fancy names across all provider field conventions
+      const rawMarketIds = [
+        body.marketId,
+        body.market_id,
+        body.mid,
+        body.mId,
+        body.gmid,
+        body.eventId,
+        body.event_id,
+        body.matchId,
+        body.match_id,
+        body.fancyId,
+        body.fancy_id,
+        body.fid,
+        body.sid,
+        nested.marketId,
+        nested.market_id,
+        nested.mid,
+        nested.gmid,
+        nested.eventId,
+        nested.fancyId,
+        nested.fid,
+        nested.sid,
+      ]
+        .map((v) => (v === undefined || v === null ? '' : String(v).trim()))
+        .filter((v) => Boolean(v) && v.length <= 64);
 
-    if (!directlyAuthenticated) {
+      const rawGmidList = [
+        body.gmid,
+        body.eventId,
+        body.event_id,
+        nested.gmid,
+        nested.eventId,
+        rootObj.gmid,
+        rootObj.eventId,
+      ]
+        .map((v) => (v === undefined || v === null ? '' : String(v).trim()))
+        .filter((v) => Boolean(v) && v.length <= 64);
+      const explicitGmid = rawGmidList[0];
+
+      const rawMarketNames = [
+        body.marketName,
+        body.market_name,
+        body.fancyName,
+        body.fancy_name,
+        body.nat,
+        body.runnerName,
+        body.RunnerName,
+        body.sessionName,
+        body.session_name,
+        body.title,
+        body.eventName,
+        body.event_name,
+        nested.marketName,
+        nested.market_name,
+        nested.fancyName,
+        nested.fancy_name,
+        nested.nat,
+        nested.runnerName,
+        nested.title,
+      ]
+        .map((v) => (v === undefined || v === null ? '' : String(v).trim()))
+        .filter((v) => Boolean(v) && v.length <= 160);
+      const fancyNameKeys = new Set<string>();
+      for (const nm of rawMarketNames) {
+        fancyNameKeys.add(nm.toUpperCase().trim());
+        fancyNameKeys.add(extractFancySessionInfo(nm).sessionKey);
+      }
+
+      if (rawMarketIds.length === 0 && rawMarketNames.length === 0) {
+        return {
+          ok: false,
+          statusCode: 400,
+          payload: { success: false, status: false, message: 'Missing marketId' },
+        };
+      }
+
+      const primaryMarketId = rawMarketIds[0] || rawMarketNames[0];
+      const idSet = new Set(rawMarketIds);
+      if (explicitGmid) idSet.add(explicitGmid);
+
+      const statusRaw = String(
+        body.status ??
+          body.gstatus ??
+          body.marketStatus ??
+          body.matchStatus ??
+          body.match_status ??
+          body.state ??
+          body.resultStatus ??
+          nested.status ??
+          nested.gstatus ??
+          ''
+      )
+        .trim()
+        .toUpperCase();
+      const marketTypeHint = String(
+        body.marketType ?? body.market_type ?? body.gtype ?? body.type ?? nested.marketType ?? ''
+      )
+        .trim()
+        .toUpperCase();
+      const rawWinnerVal =
+        body.winner ??
+        body.winnerId ??
+        body.winner_id ??
+        body.winnerSelectionId ??
+        body.winnerName ??
+        body.winner_name ??
+        body.winnerTeam ??
+        body.declaredWinner ??
+        body.selectionId ??
+        body.selection_id ??
+        body.result ??
+        body.score ??
+        body.finalScore ??
+        body.final_score ??
+        body.actualScore ??
+        body.actual_score ??
+        body.run ??
+        body.runs ??
+        body.outcome ??
+        nested.winner ??
+        nested.winnerId ??
+        nested.winnerName ??
+        nested.result ??
+        nested.score ??
+        nested.actualScore;
+      let rawWinnerStr = rawWinnerVal === undefined || rawWinnerVal === null ? '' : String(rawWinnerVal).trim();
+      if (!rawWinnerStr) {
+        rawWinnerStr = extractStructuredWinnerFromCallbackBody(body);
+      }
+
+      const isMatchEndSignal = MARKET_END_STATUS_TERMS.has(statusRaw);
+      const isHardMatchOverSignal = HARD_MATCH_OVER_TERMS.has(statusRaw);
+
+      // 3. Resolve matching Match & Pending Bets (MATCHED or OPEN)
+      const matchedMatches: MatchMarket[] = [];
+      const matchedMatchIds = new Set<string>();
+      const matchedMoBmMatchIds = new Set<string>();
+      for (const m of db.matches) {
+        const mGmid = m.id.startsWith('dm-') ? m.id.split('-').slice(2).join('-') : '';
+        const hasMoMatch = Boolean(m.moMarketId && idSet.has(m.moMarketId));
+        const hasBmMatch = Boolean(m.bmMarketId && idSet.has(m.bmMarketId));
+        const hasFancyLineMatch = Boolean(m.fancyLines && m.fancyLines.some((fl) => idSet.has(fl.id)));
+        if (hasMoMatch || hasBmMatch) matchedMoBmMatchIds.add(m.id);
+        if (
+          idSet.has(m.id) ||
+          (mGmid && idSet.has(mGmid)) ||
+          hasMoMatch ||
+          hasBmMatch ||
+          hasFancyLineMatch
+        ) {
+          matchedMatchIds.add(m.id);
+          matchedMatches.push(m);
+        }
+      }
+
+      const pendingBets = db.bets.filter((b) => {
+        if (b.status !== 'MATCHED' && b.status !== 'OPEN') return false;
+        if (b.marketType === 'CASINO') return false;
+        if (b.marketId && idSet.has(b.marketId)) return true;
+        if (b.selectionId && idSet.has(b.selectionId) && b.marketType === 'FANCY') return true;
+        if (matchedMatchIds.has(b.matchId)) return true;
+        for (const cid of idSet) {
+          if (b.matchId === cid) return true;
+          if (b.matchId.startsWith('dm-') && b.matchId.endsWith(`-${cid}`)) return true;
+        }
+        if (b.marketType === 'FANCY' && fancyNameKeys.size > 0) {
+          const sKey = extractFancySessionInfo(b.runnerName).sessionKey;
+          const rawUpper = b.runnerName.toUpperCase().trim();
+          if (fancyNameKeys.has(sKey) || fancyNameKeys.has(rawUpper)) {
+            if (rawMarketIds.length === 0 || (explicitGmid && b.matchId.endsWith(`-${explicitGmid}`))) {
+              return true;
+            }
+            if (matchedMatchIds.size === 0) return true;
+          }
+        }
+        return false;
+      });
+
+      const isExplicitFancyHint =
+        (marketTypeHint.includes('FANCY') || marketTypeHint.includes('SESSION')) &&
+        marketTypeHint !== 'MO' &&
+        marketTypeHint !== 'BM';
+
+      // When provider signals match/market ended (CLOSED / FINISHED / ENDED / MATCH_OVER),
+      // immediately lock/deactivate non-Fancy matches so OPEN orders and cashout holds release immediately.
+      if (isHardMatchOverSignal && !isExplicitFancyHint) {
+        for (const m of matchedMatches) {
+          m.isLive = false;
+          m.betLocked = true;
+        }
+      }
+
+      // Idempotent 200 OK if already settled or no pending bets exist
+      if (pendingBets.length === 0) {
+        const cleaned = cleanupAlreadySettledAndStaleExposures();
+        recordDiamondCallbackLog({
+          method: req.method,
+          marketId: primaryMarketId.slice(0, 64),
+          ...(explicitGmid ? { gmid: explicitGmid.slice(0, 48) } : {}),
+          ...(rawMarketNames[0] ? { marketName: rawMarketNames[0].slice(0, 100) } : {}),
+          ...(marketTypeHint ? { marketType: marketTypeHint.slice(0, 24) } : {}),
+          ...(statusRaw ? { statusRaw: statusRaw.slice(0, 32) } : {}),
+          ...(rawWinnerStr ? { winnerOrScore: rawWinnerStr.slice(0, 64) } : {}),
+          verifiedBy,
+          matchedBets: 0,
+          settledCount: cleaned.settledResidualBets + cleaned.voidedOpenOrders,
+          outcome:
+            cleaned.settledResidualBets + cleaned.voidedOpenOrders > 0
+              ? `Reconciled ${cleaned.settledResidualBets + cleaned.voidedOpenOrders} residual bet(s)`
+              : 'No open bets matched (already settled or unknown market)',
+          payloadSummary: itemSummary,
+        });
+        return {
+          ok: true,
+          statusCode: 200,
+          payload: {
+            success: true,
+            status: true,
+            marketId: primaryMarketId,
+            settledCount: cleaned.settledResidualBets + cleaned.voidedOpenOrders,
+            message: 'No pending bets or already settled',
+            reconciledAccounts: cleaned.reconciledAccounts,
+          },
+        };
+      }
+
+      // 4. Parse structured callback body and/or verify with upstream Diamond API whenever outcome
+      // isn't explicitly supplied OR caller isn't directly authenticated.
+      const targetMatchId = pendingBets[0].matchId;
+      const matchObj = db.matches.find((m) => m.id === targetMatchId);
+      const isVoidCallback =
+        VOID_RESULT_TERMS.has(statusRaw) || VOID_RESULT_TERMS.has(rawWinnerStr.toUpperCase());
+
+      let effectiveIsVoid = isVoidCallback;
+      let effectiveWinnerRaw = rawWinnerStr;
+      let upstreamVerifyPayload: any = null;
       let upstreamVerified = false;
-      if (cfg.configured && targetMatchId.startsWith('dm-')) {
-        const parts = targetMatchId.split('-');
-        const sport = parts[1];
-        const gmid = parts.slice(2).join('-');
-        const sid = DIAMOND_SPORT_TO_ETID[sport];
-        if (sid && isValidDiamondGmid(gmid, 48)) {
-          const resObj = await diamondFetchJson('/api/v/get_result', { sid, gmid });
-          const resMidObj =
-            !resObj?.ok && primaryMarketId && primaryMarketId !== gmid && /^[a-zA-Z0-9._-]{1,48}$/.test(primaryMarketId)
-              ? await diamondFetchJson('/api/v/get_result', { sid, gmid, mid: primaryMarketId })
-              : null;
-          const gdObj =
-            !resObj?.ok && !resMidObj?.ok
-              ? await diamondFetchJson('/api/v/gamedataPrivate', { etId: sid, gmid })
-              : null;
-          const verifyPayload = resObj?.ok
-            ? resObj.data
-            : resMidObj?.ok
-              ? resMidObj.data
-              : gdObj?.ok
-                ? gdObj.data
-                : null;
 
-          if (verifyPayload) {
-            const runnersForVerify: Array<{ name: string; selectionId?: string }> = [
-              ...(matchObj?.runners || []),
-              ...(matchObj?.bmRunners || []),
-            ];
-            const verifiedMoBm = parseDiamondOfficialResult(verifyPayload, runnersForVerify, pendingBets);
-            const hasOnlyFancy = pendingBets.every((b) => b.marketType === 'FANCY');
-            if (verifiedMoBm.decided && !hasOnlyFancy && marketTypeHint !== 'FANCY') {
-              effectiveIsVoid = verifiedMoBm.isVoid;
-              effectiveWinnerRaw = verifiedMoBm.winnerRunner || '';
-              upstreamVerified = true;
-              verifiedBy = 'UPSTREAM_API';
-            } else {
-              const targetFancyBet =
-                pendingBets.find(
-                  (b) =>
-                    b.marketType === 'FANCY' &&
-                    ((b.marketId && idSet.has(b.marketId)) ||
-                      (b.selectionId && idSet.has(b.selectionId)) ||
-                      fancyNameKeys.has(extractFancySessionInfo(b.runnerName).sessionKey))
-                ) || pendingBets.find((b) => b.marketType === 'FANCY');
-              if (targetFancyBet) {
-                const sKey = extractFancySessionInfo(targetFancyBet.runnerName).sessionKey;
-                const fancyIds = pendingBets
-                  .filter((b) => b.marketType === 'FANCY')
-                  .map((b) => b.selectionId || b.marketId || '')
-                  .filter(Boolean);
-                const verifiedFancy = parseDiamondFancyResult(
-                  verifyPayload,
-                  sKey,
-                  fancyIds,
-                  Boolean(resMidObj?.ok)
-                );
-                if (verifiedFancy.decided) {
-                  effectiveIsVoid = verifiedFancy.isVoid;
-                  effectiveWinnerRaw = verifiedFancy.isVoid ? 'VOID' : String(verifiedFancy.actualScore ?? '');
-                  upstreamVerified = true;
-                  verifiedBy = 'UPSTREAM_API';
+      // Try structured MO/BM or Fancy parsing on the callback body itself if winner string wasn't resolved
+      if (!effectiveIsVoid && (!effectiveWinnerRaw || NON_WINNER_STATUS_TERMS.has(effectiveWinnerRaw.toLowerCase()))) {
+        const runnersSelf: Array<{ name: string; selectionId?: string }> = [
+          ...(matchObj?.runners || []),
+          ...(matchObj?.bmRunners || []),
+        ];
+        const hasOnlyFancyPending = pendingBets.every((b) => b.marketType === 'FANCY');
+        if (!hasOnlyFancyPending && !isExplicitFancyHint) {
+          const parsedBodyMo = parseDiamondOfficialResult(body, runnersSelf, pendingBets);
+          if (parsedBodyMo.decided) {
+            effectiveIsVoid = parsedBodyMo.isVoid;
+            effectiveWinnerRaw = parsedBodyMo.winnerRunner || '';
+          }
+        } else {
+          const firstFancy = pendingBets.find((b) => b.marketType === 'FANCY');
+          if (firstFancy) {
+            const sKey = extractFancySessionInfo(firstFancy.runnerName).sessionKey;
+            const fIds = pendingBets
+              .filter((b) => b.marketType === 'FANCY')
+              .map((b) => b.selectionId || b.marketId || '')
+              .filter(Boolean);
+            const parsedBodyFancy = parseDiamondFancyResult(body, sKey, fIds, true);
+            if (parsedBodyFancy.decided) {
+              effectiveIsVoid = parsedBodyFancy.isVoid;
+              effectiveWinnerRaw = parsedBodyFancy.isVoid ? 'VOID' : String(parsedBodyFancy.actualScore ?? '');
+            }
+          }
+        }
+      }
+
+      const needsUpstreamLookup =
+        !directlyAuthenticated ||
+        (!effectiveIsVoid &&
+          (!effectiveWinnerRaw || NON_WINNER_STATUS_TERMS.has(effectiveWinnerRaw.toLowerCase())));
+
+      if (needsUpstreamLookup) {
+        if (cfg.configured && targetMatchId.startsWith('dm-')) {
+          const parts = targetMatchId.split('-');
+          const sport = parts[1];
+          const gmid = parts.slice(2).join('-');
+          const sid = DIAMOND_SPORT_TO_ETID[sport];
+          if (sid && isValidDiamondGmid(gmid, 48)) {
+            const resObj = await diamondFetchJson('/api/v/get_result', { sid, gmid });
+            const resMidObj =
+              !resObj?.ok &&
+              primaryMarketId &&
+              primaryMarketId !== gmid &&
+              /^[a-zA-Z0-9._-]{1,48}$/.test(primaryMarketId)
+                ? await diamondFetchJson('/api/v/get_result', { sid, gmid, mid: primaryMarketId })
+                : null;
+            const gdObj =
+              !resObj?.ok && !resMidObj?.ok
+                ? await diamondFetchJson('/api/v/gamedataPrivate', { etId: sid, gmid })
+                : null;
+            const verifyPayload = resObj?.ok
+              ? resObj.data
+              : resMidObj?.ok
+                ? resMidObj.data
+                : gdObj?.ok
+                  ? gdObj.data
+                  : null;
+            upstreamVerifyPayload = verifyPayload;
+
+            if (verifyPayload) {
+              const runnersForVerify: Array<{ name: string; selectionId?: string }> = [
+                ...(matchObj?.runners || []),
+                ...(matchObj?.bmRunners || []),
+              ];
+              const verifiedMoBm = parseDiamondOfficialResult(verifyPayload, runnersForVerify, pendingBets);
+              const hasOnlyFancy = pendingBets.every((b) => b.marketType === 'FANCY');
+              if (verifiedMoBm.decided && !hasOnlyFancy && !isExplicitFancyHint) {
+                effectiveIsVoid = verifiedMoBm.isVoid;
+                effectiveWinnerRaw = verifiedMoBm.winnerRunner || '';
+                upstreamVerified = true;
+                verifiedBy = 'UPSTREAM_API';
+              } else {
+                const targetFancyBet =
+                  pendingBets.find(
+                    (b) =>
+                      b.marketType === 'FANCY' &&
+                      ((b.marketId && idSet.has(b.marketId)) ||
+                        (b.selectionId && idSet.has(b.selectionId)) ||
+                        fancyNameKeys.has(extractFancySessionInfo(b.runnerName).sessionKey))
+                  ) || pendingBets.find((b) => b.marketType === 'FANCY');
+                if (targetFancyBet) {
+                  const sKey = extractFancySessionInfo(targetFancyBet.runnerName).sessionKey;
+                  const fancyIds = pendingBets
+                    .filter((b) => b.marketType === 'FANCY')
+                    .map((b) => b.selectionId || b.marketId || '')
+                    .filter(Boolean);
+                  const verifiedFancy = parseDiamondFancyResult(
+                    verifyPayload,
+                    sKey,
+                    fancyIds,
+                    Boolean(resMidObj?.ok)
+                  );
+                  if (verifiedFancy.decided) {
+                    effectiveIsVoid = verifiedFancy.isVoid;
+                    effectiveWinnerRaw = verifiedFancy.isVoid ? 'VOID' : String(verifiedFancy.actualScore ?? '');
+                    upstreamVerified = true;
+                    verifiedBy = 'UPSTREAM_API';
+                  }
                 }
               }
             }
@@ -18890,7 +19101,14 @@ async function startServer(): Promise<void> {
         }
       }
 
-      if (!upstreamVerified && !effectiveIsVoid && !effectiveWinnerRaw) {
+      // On market/match-end callbacks, immediately release unmatched OPEN orders and ended-match cashouts
+      let preCleanedCount = 0;
+      if (isMatchEndSignal) {
+        const preClean = cleanupAlreadySettledAndStaleExposures();
+        preCleanedCount += preClean.settledResidualBets + preClean.voidedOpenOrders;
+      }
+
+      if (!directlyAuthenticated && !upstreamVerified && !effectiveIsVoid && !effectiveWinnerRaw) {
         recordDiamondCallbackLog({
           method: req.method,
           marketId: primaryMarketId.slice(0, 64),
@@ -18900,217 +19118,345 @@ async function startServer(): Promise<void> {
           ...(statusRaw ? { statusRaw: statusRaw.slice(0, 32) } : {}),
           verifiedBy: 'UNVERIFIED',
           matchedBets: pendingBets.length,
-          settledCount: 0,
-          outcome: 'Awaiting winner/score or upstream result confirmation',
-          payloadSummary,
+          settledCount: preCleanedCount,
+          outcome:
+            preCleanedCount > 0
+              ? `Cleared ${preCleanedCount} expired order(s); awaiting winner/score confirmation`
+              : 'Awaiting winner/score or upstream result confirmation',
+          payloadSummary: itemSummary,
         });
-        saveDatabase();
-        res.status(200).json({
-          success: true,
-          status: true,
-          verified: false,
-          message: 'Callback logged; awaiting winner/score or upstream result confirmation',
-        });
-        return;
+        return {
+          ok: true,
+          statusCode: 200,
+          payload: {
+            success: true,
+            status: true,
+            verified: false,
+            settledCount: preCleanedCount,
+            message: 'Callback logged; awaiting winner/score or upstream result confirmation',
+          },
+        };
       }
-    }
 
-    // 5. Group pending bets by matchId and execute atomic settlement + exposure release
-    let totalSettledCount = 0;
-    const betsByMatch = new Map<string, BetRecord[]>();
-    for (const b of pendingBets) {
-      let arr = betsByMatch.get(b.matchId);
-      if (!arr) {
-        arr = [];
-        betsByMatch.set(b.matchId, arr);
+      // 5. Group remaining pending bets by matchId and execute atomic settlement + exposure release
+      let totalSettledCount = preCleanedCount;
+      const betsByMatch = new Map<string, BetRecord[]>();
+      for (const b of pendingBets) {
+        if (b.status !== 'MATCHED' && b.status !== 'OPEN') continue;
+        let arr = betsByMatch.get(b.matchId);
+        if (!arr) {
+          arr = [];
+          betsByMatch.set(b.matchId, arr);
+        }
+        arr.push(b);
       }
-      arr.push(b);
-    }
 
-    for (const [mId, mBets] of betsByMatch.entries()) {
-      const mObj = db.matches.find((m) => m.id === mId);
-      const moBmBets = mBets.filter(
-        (b) =>
-          b.marketType !== 'FANCY' &&
-          (marketTypeHint !== 'FANCY' || effectiveIsVoid)
-      );
-      const fancyBets = mBets.filter((b) => b.marketType === 'FANCY');
+      for (const [mId, mBets] of betsByMatch.entries()) {
+        const mObj = db.matches.find((m) => m.id === mId);
+        const moBmBets = mBets.filter(
+          (b) => b.marketType !== 'FANCY' && (marketTypeHint !== 'FANCY' || effectiveIsVoid)
+        );
+        const fancyBets = mBets.filter((b) => b.marketType === 'FANCY');
 
-      // Identify targeted Fancy subset if callback carries Fancy marketId/selectionId/name
-      const directIdFancy = fancyBets.filter(
-        (b) =>
-          (b.marketId && idSet.has(b.marketId)) ||
-          (b.selectionId && idSet.has(b.selectionId)) ||
-          Boolean(mObj?.fancyLines?.some((fl) => idSet.has(fl.id) && fl.title.toUpperCase().trim() === extractFancySessionInfo(b.runnerName).sessionKey))
-      );
-      const nameMatchedFancy =
-        directIdFancy.length > 0 || fancyNameKeys.size === 0
-          ? []
-          : fancyBets.filter((b) => {
-              const sk = extractFancySessionInfo(b.runnerName).sessionKey;
-              return fancyNameKeys.has(sk) || fancyNameKeys.has(b.runnerName.toUpperCase().trim());
-            });
-      const targetedFancyBets =
-        directIdFancy.length > 0
-          ? directIdFancy
-          : nameMatchedFancy.length > 0
-            ? nameMatchedFancy
-            : fancyBets;
+        // Identify targeted Fancy subset if callback carries Fancy marketId/selectionId/name
+        const directIdFancy = fancyBets.filter(
+          (b) =>
+            (b.marketId && idSet.has(b.marketId)) ||
+            (b.selectionId && idSet.has(b.selectionId)) ||
+            Boolean(
+              mObj?.fancyLines?.some(
+                (fl) =>
+                  idSet.has(fl.id) &&
+                  fl.title.toUpperCase().trim() === extractFancySessionInfo(b.runnerName).sessionKey
+              )
+            )
+        );
+        const nameMatchedFancy =
+          directIdFancy.length > 0 || fancyNameKeys.size === 0
+            ? []
+            : fancyBets.filter((b) => {
+                const sk = extractFancySessionInfo(b.runnerName).sessionKey;
+                return fancyNameKeys.has(sk) || fancyNameKeys.has(b.runnerName.toUpperCase().trim());
+              });
+        const targetedFancyBets =
+          directIdFancy.length > 0
+            ? directIdFancy
+            : nameMatchedFancy.length > 0
+              ? nameMatchedFancy
+              : fancyBets;
 
-      const distinctFancySessions = new Set(
-        fancyBets.map((fb) => extractFancySessionInfo(fb.runnerName).sessionKey)
-      );
-      const isExplicitFancyTarget = Boolean(
-        fancyBets.length > 0 &&
-          (marketTypeHint.includes('FANCY') ||
-            marketTypeHint.includes('SESSION') ||
-            directIdFancy.length > 0 ||
-            nameMatchedFancy.length > 0) &&
-          !matchedMoBmMatchIds.has(mId) &&
-          marketTypeHint !== 'MO' &&
-          marketTypeHint !== 'BM'
-      );
+        const distinctFancySessions = new Set(
+          fancyBets.map((fb) => extractFancySessionInfo(fb.runnerName).sessionKey)
+        );
+        const isExplicitFancyTarget = Boolean(
+          fancyBets.length > 0 &&
+            (marketTypeHint.includes('FANCY') ||
+              marketTypeHint.includes('SESSION') ||
+              directIdFancy.length > 0 ||
+              nameMatchedFancy.length > 0) &&
+            !matchedMoBmMatchIds.has(mId) &&
+            marketTypeHint !== 'MO' &&
+            marketTypeHint !== 'BM'
+        );
 
-      // 5a. Void whole match or settle MO/BM (do NOT void MO/BM on a Fancy-only VOID callback)
-      if ((moBmBets.length > 0 || (effectiveIsVoid && !isExplicitFancyTarget && mBets.length > 0)) && !isExplicitFancyTarget) {
-        const targetMoBm = effectiveIsVoid ? mBets : moBmBets;
-        const moSettleKey = `${mId}::MO_BM`;
-        if (!settlementInFlight.has(moSettleKey)) {
-          let allRunners: Array<{ name: string; selectionId?: string }> = [
-            ...(mObj?.runners || []),
-            ...(mObj?.bmRunners || []),
-          ];
-          if (
-            !effectiveIsVoid &&
-            effectiveWinnerRaw &&
-            /^\d+$/.test(effectiveWinnerRaw) &&
-            !allRunners.some((r) => r.selectionId === effectiveWinnerRaw) &&
-            !targetMoBm.some((b) => b.selectionId === effectiveWinnerRaw) &&
-            cfg.configured &&
-            mId.startsWith('dm-')
-          ) {
-            const p = mId.split('-');
-            const etId = DIAMOND_SPORT_TO_ETID[p[1]];
-            const gm = p.slice(2).join('-');
-            if (etId && gm) {
-              const gd = await diamondFetchJson('/api/v/gamedataPrivate', { etId, gmid: gm });
-              if (gd.ok && gd.data) {
-                const parsedGd = parseDiamondGameDataMarkets(gd.data, { etId });
-                allRunners = [...allRunners, ...(parsedGd.runners || []), ...(parsedGd.bmRunners || [])];
+        // 5a. Void whole match or settle MO/BM (do NOT void MO/BM on a Fancy-only VOID callback)
+        if ((moBmBets.length > 0 || (effectiveIsVoid && !isExplicitFancyTarget && mBets.length > 0)) && !isExplicitFancyTarget) {
+          const targetMoBm = effectiveIsVoid ? mBets : moBmBets;
+          const moSettleKey = `${mId}::MO_BM`;
+          if (!settlementInFlight.has(moSettleKey)) {
+            let allRunners: Array<{ name: string; selectionId?: string }> = [
+              ...(mObj?.runners || []),
+              ...(mObj?.bmRunners || []),
+            ];
+            if (
+              !effectiveIsVoid &&
+              effectiveWinnerRaw &&
+              /^\d+$/.test(effectiveWinnerRaw) &&
+              !allRunners.some((r) => r.selectionId === effectiveWinnerRaw) &&
+              !targetMoBm.some((b) => b.selectionId === effectiveWinnerRaw) &&
+              cfg.configured &&
+              mId.startsWith('dm-')
+            ) {
+              const p = mId.split('-');
+              const etId = DIAMOND_SPORT_TO_ETID[p[1]];
+              const gm = p.slice(2).join('-');
+              if (etId && gm) {
+                const gd = await diamondFetchJson('/api/v/gamedataPrivate', { etId, gmid: gm });
+                if (gd.ok && gd.data) {
+                  const parsedGd = parseDiamondGameDataMarkets(gd.data, { etId });
+                  allRunners = [...allRunners, ...(parsedGd.runners || []), ...(parsedGd.bmRunners || [])];
+                }
+              }
+            }
+
+            const resolvedWinner = effectiveIsVoid
+              ? '__VOID__'
+              : resolveDiamondWinnerFromCandidates([effectiveWinnerRaw], allRunners, targetMoBm, true);
+
+            if (effectiveIsVoid || resolvedWinner) {
+              settlementInFlight.add(moSettleKey);
+              try {
+                const r = settleMatchMoBmBetsInternal(
+                  mId,
+                  targetMoBm,
+                  resolvedWinner || '__VOID__',
+                  effectiveIsVoid,
+                  'DIAMOND_CALLBACK',
+                  'Diamond Callback',
+                  true
+                );
+                totalSettledCount += r.settledBets;
+              } finally {
+                settlementInFlight.delete(moSettleKey);
+              }
+            }
+          }
+        }
+
+        // 5b. Settle targeted Fancy bets (numeric score OR targeted Fancy VOID)
+        const remainingFancyForMatch = db.bets.filter(
+          (b) =>
+            b.matchId === mId &&
+            (b.status === 'MATCHED' || b.status === 'OPEN') &&
+            b.marketType === 'FANCY'
+        );
+        if (remainingFancyForMatch.length > 0 && marketTypeHint !== 'MO' && marketTypeHint !== 'BM') {
+          const activeTargetFancy = targetedFancyBets.filter(
+            (b) => b.status === 'MATCHED' || b.status === 'OPEN'
+          );
+          const numericScore =
+            !effectiveIsVoid && effectiveWinnerRaw !== '' && /^-?\d+(\.\d+)?$/.test(effectiveWinnerRaw)
+              ? Number(effectiveWinnerRaw)
+              : NaN;
+          const canSettleTargetedFancy =
+            activeTargetFancy.length > 0 &&
+            ((effectiveIsVoid && (isExplicitFancyTarget || distinctFancySessions.size === 1)) ||
+              (Number.isFinite(numericScore) &&
+                numericScore >= 0 &&
+                numericScore <= 100000 &&
+                (directIdFancy.length > 0 || nameMatchedFancy.length > 0 || distinctFancySessions.size === 1)));
+
+          if (canSettleTargetedFancy) {
+            const bySession = new Map<string, BetRecord[]>();
+            for (const fb of activeTargetFancy) {
+              const sk = extractFancySessionInfo(fb.runnerName).sessionKey;
+              let list = bySession.get(sk);
+              if (!list) {
+                list = [];
+                bySession.set(sk, list);
+              }
+              list.push(fb);
+            }
+            for (const [sKey, sBets] of bySession.entries()) {
+              const fKey = `${mId}::FANCY::${sKey}`;
+              if (settlementInFlight.has(fKey)) continue;
+              settlementInFlight.add(fKey);
+              try {
+                totalSettledCount += settleMatchFancySessionInternal(
+                  mId,
+                  sKey,
+                  sBets,
+                  effectiveIsVoid,
+                  effectiveIsVoid ? undefined : numericScore,
+                  'DIAMOND_CALLBACK',
+                  effectiveIsVoid ? 'Diamond Fancy Callback VOID' : 'Diamond Fancy Callback'
+                );
+              } finally {
+                settlementInFlight.delete(fKey);
               }
             }
           }
 
-          const resolvedWinner = effectiveIsVoid
-            ? '__VOID__'
-            : resolveDiamondWinnerFromCandidates([effectiveWinnerRaw], allRunners, targetMoBm, true);
-
-          if (effectiveIsVoid || resolvedWinner) {
-            settlementInFlight.add(moSettleKey);
-            try {
-              const r = settleMatchMoBmBetsInternal(
-                mId,
-                targetMoBm,
-                resolvedWinner || '__VOID__',
-                effectiveIsVoid,
-                'DIAMOND_CALLBACK',
-                'Diamond Callback',
-                true
+          // If upstream payload was loaded (or match ended), also check any still-open Fancy sessions
+          // on this match against upstream result data so ended matches clear all decided Fancy sessions immediately.
+          const leftoverFancy = db.bets.filter(
+            (b) =>
+              b.matchId === mId &&
+              (b.status === 'MATCHED' || b.status === 'OPEN') &&
+              b.marketType === 'FANCY'
+          );
+          if (leftoverFancy.length > 0 && (upstreamVerifyPayload || isMatchEndSignal)) {
+            const leftoverBySession = new Map<string, BetRecord[]>();
+            for (const fb of leftoverFancy) {
+              const sk = extractFancySessionInfo(fb.runnerName).sessionKey;
+              let list = leftoverBySession.get(sk);
+              if (!list) {
+                list = [];
+                leftoverBySession.set(sk, list);
+              }
+              list.push(fb);
+            }
+            for (const [sKey, sBets] of leftoverBySession.entries()) {
+              const fKey = `${mId}::FANCY::${sKey}`;
+              if (settlementInFlight.has(fKey) || db.settledMarkets?.[fKey]) continue;
+              const fIds = Array.from(
+                new Set(sBets.map((x) => x.selectionId || x.marketId || '').filter(Boolean))
               );
-              totalSettledCount += r.settledBets;
-            } finally {
-              settlementInFlight.delete(moSettleKey);
+              let fRes = upstreamVerifyPayload
+                ? parseDiamondFancyResult(upstreamVerifyPayload, sKey, fIds)
+                : { decided: false, isVoid: false };
+              if (!fRes.decided && cfg.configured && mId.startsWith('dm-') && fIds.length > 0) {
+                const p = mId.split('-');
+                const sid = DIAMOND_SPORT_TO_ETID[p[1]];
+                const gm = p.slice(2).join('-');
+                if (sid && isValidDiamondGmid(gm, 48)) {
+                  for (const fMid of fIds.slice(0, 2)) {
+                    if (fMid === gm || fMid.startsWith('dm-f-')) continue;
+                    const midRes = await diamondFetchJson('/api/v/get_result', { sid, gmid: gm, mid: fMid });
+                    if (midRes.ok && midRes.data) {
+                      fRes = parseDiamondFancyResult(midRes.data, sKey, fIds, true);
+                      if (fRes.decided) break;
+                    }
+                  }
+                }
+              }
+              if (!fRes.decided) continue;
+              settlementInFlight.add(fKey);
+              try {
+                totalSettledCount += settleMatchFancySessionInternal(
+                  mId,
+                  sKey,
+                  sBets,
+                  fRes.isVoid,
+                  fRes.actualScore,
+                  'DIAMOND_CALLBACK',
+                  fRes.isVoid ? 'Diamond Fancy Callback VOID' : 'Diamond Fancy Upstream Settled'
+                );
+              } finally {
+                settlementInFlight.delete(fKey);
+              }
             }
           }
         }
       }
 
-      // 5b. Settle targeted Fancy bets (numeric score OR targeted Fancy VOID)
-      if (
-        targetedFancyBets.length > 0 &&
-        marketTypeHint !== 'MO' &&
-        marketTypeHint !== 'BM'
-      ) {
-        const numericScore =
-          !effectiveIsVoid && effectiveWinnerRaw !== '' && /^-?\d+(\.\d+)?$/.test(effectiveWinnerRaw)
-            ? Number(effectiveWinnerRaw)
-            : NaN;
-        const canSettleFancy =
-          (effectiveIsVoid && (isExplicitFancyTarget || distinctFancySessions.size === 1)) ||
-          (Number.isFinite(numericScore) &&
-            numericScore >= 0 &&
-            numericScore <= 100000 &&
-            (directIdFancy.length > 0 || nameMatchedFancy.length > 0 || distinctFancySessions.size === 1));
-
-        if (canSettleFancy) {
-          const bySession = new Map<string, BetRecord[]>();
-          for (const fb of targetedFancyBets) {
-            const sk = extractFancySessionInfo(fb.runnerName).sessionKey;
-            let list = bySession.get(sk);
-            if (!list) {
-              list = [];
-              bySession.set(sk, list);
-            }
-            list.push(fb);
-          }
-          for (const [sKey, sBets] of bySession.entries()) {
-            const fKey = `${mId}::FANCY::${sKey}`;
-            if (settlementInFlight.has(fKey)) continue;
-            settlementInFlight.add(fKey);
-            try {
-              totalSettledCount += settleMatchFancySessionInternal(
-                mId,
-                sKey,
-                sBets,
-                effectiveIsVoid,
-                effectiveIsVoid ? undefined : numericScore,
-                'DIAMOND_CALLBACK',
-                effectiveIsVoid ? 'Diamond Fancy Callback VOID' : 'Diamond Fancy Callback'
-              );
-            } finally {
-              settlementInFlight.delete(fKey);
-            }
-          }
-        }
+      // If match ended via callback and Fancy bets still remain pending, kick off a non-blocking auto-settlement sweep
+      if (isMatchEndSignal) {
+        void autoCheckAndSettleDiamondMatches().catch(() => {});
       }
+
+      recordDiamondCallbackLog({
+        method: req.method,
+        marketId: primaryMarketId.slice(0, 64),
+        ...(explicitGmid ? { gmid: explicitGmid.slice(0, 48) } : {}),
+        ...(rawMarketNames[0] ? { marketName: rawMarketNames[0].slice(0, 100) } : {}),
+        ...(marketTypeHint ? { marketType: marketTypeHint.slice(0, 24) } : {}),
+        ...(statusRaw ? { statusRaw: statusRaw.slice(0, 32) } : {}),
+        ...(effectiveWinnerRaw || (effectiveIsVoid ? 'VOID' : '')
+          ? { winnerOrScore: (effectiveIsVoid ? 'VOID' : effectiveWinnerRaw).slice(0, 64) }
+          : {}),
+        verifiedBy,
+        matchedBets: pendingBets.length,
+        settledCount: totalSettledCount,
+        outcome:
+          totalSettledCount > 0
+            ? `Settled ${totalSettledCount} bet(s) & released exposure`
+            : 'Callback matched open bets; waiting for specific session/runner score',
+        payloadSummary: itemSummary,
+      });
+
+      return {
+        ok: true,
+        statusCode: 200,
+        payload: {
+          success: true,
+          status: true,
+          marketId: primaryMarketId,
+          settledCount: totalSettledCount,
+          verifiedBy,
+          message: totalSettledCount > 0 ? 'Bets settled and exposures released' : 'Callback processed',
+        },
+      };
+    };
+
+    const itemResults: Array<{ ok: boolean; statusCode: number; payload: Record<string, unknown> }> = [];
+    for (const item of callbackItems) {
+      itemResults.push(await processSingleDiamondCallbackItem(item));
     }
 
+    cleanupAlreadySettledAndStaleExposures();
     reconcileAllExposures();
     reconcileAllUplinePL();
-    recordDiamondCallbackLog({
-      method: req.method,
-      marketId: primaryMarketId.slice(0, 64),
-      ...(explicitGmid ? { gmid: explicitGmid.slice(0, 48) } : {}),
-      ...(rawMarketNames[0] ? { marketName: rawMarketNames[0].slice(0, 100) } : {}),
-      ...(marketTypeHint ? { marketType: marketTypeHint.slice(0, 24) } : {}),
-      ...(statusRaw ? { statusRaw: statusRaw.slice(0, 32) } : {}),
-      ...(effectiveWinnerRaw || (effectiveIsVoid ? 'VOID' : '')
-        ? { winnerOrScore: (effectiveIsVoid ? 'VOID' : effectiveWinnerRaw).slice(0, 64) }
-        : {}),
-      verifiedBy,
-      matchedBets: pendingBets.length,
-      settledCount: totalSettledCount,
-      outcome:
-        totalSettledCount > 0
-          ? `Settled ${totalSettledCount} bet(s) & released exposure`
-          : 'Callback matched open bets; waiting for specific session/runner score',
-      payloadSummary,
-    });
     saveDatabase();
 
+    if (itemResults.length === 1) {
+      res.status(itemResults[0].statusCode).json(itemResults[0].payload);
+      return;
+    }
+
+    const totalSettledBatch = itemResults.reduce(
+      (s, r) => s + (Number((r.payload as any).settledCount) || 0),
+      0
+    );
     res.status(200).json({
       success: true,
       status: true,
-      marketId: primaryMarketId,
-      settledCount: totalSettledCount,
-      verifiedBy,
-      message: totalSettledCount > 0 ? 'Bets settled and exposures released' : 'Callback processed',
+      batchCount: itemResults.length,
+      settledCount: totalSettledBatch,
+      verifiedBy: baseVerifiedBy,
+      results: itemResults.map((r) => r.payload),
+      message:
+        totalSettledBatch > 0
+          ? `Processed ${itemResults.length} callbacks, settled ${totalSettledBatch} bet(s) & released exposure`
+          : `Processed ${itemResults.length} callbacks`,
     });
   };
 
   app.get('/api/v1/diamond-callback', (req: Request, res: Response) => {
     const q = (req.query && typeof req.query === 'object' ? req.query : {}) as Record<string, any>;
-    const hasCallbackParams = Boolean(q.marketId || q.market_id || q.mid || q.gmid || q.eventId || q.matchId);
+    const hasCallbackParams = Boolean(
+      q.marketId ||
+        q.market_id ||
+        q.mid ||
+        q.gmid ||
+        q.eventId ||
+        q.matchId ||
+        q.fancyId ||
+        q.fid ||
+        q.marketName ||
+        q.fancyName ||
+        q.nat
+    );
     if (!hasCallbackParams) {
       res.status(200).json({ success: true, status: true, active: true, endpoint: '/api/v1/diamond-callback' });
       return;
@@ -19143,6 +19489,132 @@ async function startServer(): Promise<void> {
     });
     res.json(result);
   });
+
+  // Global API error guard & Vite / Static SPA fallback (registered AFTER all /api routes)
+  app.use('/api', (err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    console.error('[API ERROR]', err);
+    if (!res.headersSent) {
+      res.status(500).json({ error: 'Server temporarily busy. Please try again.' });
+    }
+  });
+
+  if (process.env.NODE_ENV !== 'production') {
+    const vite = await createViteServer({
+      server: {
+        middlewareMode: true,
+        hmr: false,
+        ws: { server: httpServer },
+      },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distPath = path.resolve(process.cwd(), 'dist');
+    const distClientPath = path.resolve(process.cwd(), 'dist-client');
+    const distMasterPath = path.resolve(process.cwd(), 'dist-master');
+    const hasSplitBuilds = fs.existsSync(distClientPath) && fs.existsSync(distMasterPath);
+
+    if (hasSplitBuilds) {
+      const clientStatic = express.static(distClientPath);
+      const masterStatic = express.static(distMasterPath);
+      const defaultStatic = express.static(distPath);
+
+      const resolveSiteTarget = (req: express.Request): 'client' | 'master' | 'default' => {
+        const host = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+          .split(',')[0]
+          .trim()
+          .toLowerCase();
+        const isSubdomainClient = host.startsWith('client.') || host.startsWith('play.');
+        const isSubdomainMaster =
+          host.startsWith('sdm.') ||
+          host.startsWith('master.') ||
+          host.startsWith('dashboard.') ||
+          host.startsWith('dasbord.') ||
+          host.startsWith('admin.');
+
+        if (process.env.SITE_MODE === 'client') return 'client';
+        if (process.env.SITE_MODE === 'master') return 'master';
+        if (isSubdomainClient) return 'client';
+        if (isSubdomainMaster) return 'master';
+        if (
+          req.path === '/c' ||
+          req.path.startsWith('/c/') ||
+          req.path === '/play' ||
+          req.path.startsWith('/play/') ||
+          req.path === '/join' ||
+          req.path.startsWith('/client') ||
+          req.path.startsWith('/signup')
+        ) {
+          return 'client';
+        }
+        if (
+          req.path === '/m' ||
+          req.path.startsWith('/m/') ||
+          req.path.startsWith('/sdm') ||
+          req.path.startsWith('/master') ||
+          req.path.startsWith('/dashboard') ||
+          req.path.startsWith('/dasbord') ||
+          req.path.startsWith('/admin')
+        ) {
+          return 'master';
+        }
+        return 'default';
+      };
+
+      app.use('/m', masterStatic);
+      app.use('/sdm', masterStatic);
+      app.use('/master', masterStatic);
+      app.use('/dashboard', masterStatic);
+      app.use('/dasbord', masterStatic);
+      app.use('/admin', masterStatic);
+      app.use('/c', clientStatic);
+      app.use('/play', clientStatic);
+      app.use('/join', clientStatic);
+      app.use('/client', clientStatic);
+      app.use((req, res, next) => {
+        const target = resolveSiteTarget(req);
+        const primary =
+          target === 'client' ? clientStatic : target === 'master' ? masterStatic : defaultStatic;
+        const fallbacks =
+          target === 'client'
+            ? [masterStatic, defaultStatic]
+            : target === 'master'
+              ? [clientStatic, defaultStatic]
+              : [clientStatic, masterStatic];
+
+        primary(req, res, (err) => {
+          if (err) return next(err);
+          fallbacks[0](req, res, (err2) => {
+            if (err2) return next(err2);
+            fallbacks[1](req, res, next);
+          });
+        });
+      });
+      app.get('*', (req, res) => {
+        if (req.path.startsWith('/assets/')) {
+          res.status(404).end();
+          return;
+        }
+        const target = resolveSiteTarget(req);
+        if (target === 'client') {
+          res.sendFile(path.join(distClientPath, 'index.html'));
+        } else if (target === 'master') {
+          res.sendFile(path.join(distMasterPath, 'index.html'));
+        } else {
+          res.sendFile(path.join(distPath, 'index.html'));
+        }
+      });
+    } else {
+      app.use(express.static(distPath));
+      app.get('*', (req, res) => {
+        if (req.path.startsWith('/assets/')) {
+          res.status(404).end();
+          return;
+        }
+        res.sendFile(path.join(distPath, 'index.html'));
+      });
+    }
+  }
 
   checkAndRunMondayAutoSettlement();
   setInterval(checkAndRunMondayAutoSettlement, 15000);

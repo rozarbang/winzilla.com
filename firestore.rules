@@ -264,7 +264,11 @@ service cloud.firestore {
           'ownerUid', 'id', 'userId', 'username', 'branchName', 'sport',
           'matchId', 'matchTitle', 'marketType', 'runnerName', 'side',
           'odds', 'stake', 'potentialProfit', 'liability', 'status', 'pnl',
-          'placedAt', 'fbCreatedAt', 'fbUpdatedAt'
+          'placedAt', 'settledAt', 'marketId', 'selectionId', 'requestId',
+          'cashoutLocked', 'cashoutPnl', 'cashoutPayout', 'cashoutHeldExposure',
+          'cashoutReleasedNow', 'cashoutPendingCredit', 'cashoutAt',
+          'cashoutCredited', 'cashoutCreditedAt', 'isCashoutHedge',
+          'fbCreatedAt', 'fbUpdatedAt'
         ]) &&
         isValidId(data.ownerUid) &&
         data.ownerUid == request.auth.uid &&
@@ -282,9 +286,23 @@ service cloud.firestore {
         data.stake is number &&
         data.potentialProfit is number &&
         data.liability is number &&
-        data.status in ['MATCHED', 'SETTLED_WON', 'SETTLED_LOST', 'VOID'] &&
+        data.status in ['OPEN', 'MATCHED', 'SETTLED_WON', 'SETTLED_LOST', 'VOID'] &&
         data.pnl is number &&
         data.placedAt is string && data.placedAt.size() <= 64 &&
+        optStr(data, 'settledAt', 64) &&
+        optStr(data, 'marketId', 128) &&
+        optStr(data, 'selectionId', 128) &&
+        optStr(data, 'requestId', 128) &&
+        optBool(data, 'cashoutLocked') &&
+        optNum(data, 'cashoutPnl') &&
+        optNum(data, 'cashoutPayout') &&
+        optNum(data, 'cashoutHeldExposure') &&
+        optNum(data, 'cashoutReleasedNow') &&
+        optNum(data, 'cashoutPendingCredit') &&
+        optStr(data, 'cashoutAt', 64) &&
+        optBool(data, 'cashoutCredited') &&
+        optStr(data, 'cashoutCreditedAt', 64) &&
+        optBool(data, 'isCashoutHedge') &&
         data.fbCreatedAt is timestamp &&
         data.fbUpdatedAt is timestamp;
     }
@@ -352,7 +370,8 @@ service cloud.firestore {
         data.keys().hasOnly([
           'ownerUid', 'id', 'sport', 'league', 'title', 'startTime', 'scoreText',
           'isLive', 'hasMO', 'hasBM', 'hasFancy', 'betLocked', 'source',
-          'runners', 'bmRunners', 'fancyLines', 'fbCreatedAt', 'fbUpdatedAt'
+          'runners', 'bmRunners', 'fancyLines', 'moMarketId', 'bmMarketId',
+          'fbCreatedAt', 'fbUpdatedAt'
         ]) &&
         isValidId(data.ownerUid) &&
         data.ownerUid == request.auth.uid &&
@@ -372,6 +391,8 @@ service cloud.firestore {
         (data.runners.size() == 0 || data.runners[0] is map) &&
         (!('bmRunners' in data) || (data.bmRunners is list && data.bmRunners.size() <= 25 && (data.bmRunners.size() == 0 || data.bmRunners[0] is map))) &&
         (!('fancyLines' in data) || (data.fancyLines is list && data.fancyLines.size() <= 50 && (data.fancyLines.size() == 0 || data.fancyLines[0] is map))) &&
+        optStr(data, 'moMarketId', 128) &&
+        optStr(data, 'bmMarketId', 128) &&
         data.fbCreatedAt is timestamp &&
         data.fbUpdatedAt is timestamp;
     }
@@ -620,11 +641,15 @@ service cloud.firestore {
           incoming().id == existing().id &&
           incoming().fbCreatedAt == existing().fbCreatedAt &&
           incoming().fbUpdatedAt == request.time &&
-          (existing().status == 'MATCHED' || isAdmin()) &&
+          (existing().status in ['OPEN', 'MATCHED'] || isAdmin()) &&
           incoming().diff(existing()).affectedKeys().hasOnly([
             'userId', 'username', 'branchName', 'sport', 'matchId', 'matchTitle',
             'marketType', 'runnerName', 'side', 'odds', 'stake', 'potentialProfit',
-            'liability', 'status', 'pnl', 'placedAt', 'fbUpdatedAt'
+            'liability', 'status', 'pnl', 'placedAt', 'settledAt', 'marketId',
+            'selectionId', 'requestId', 'cashoutLocked', 'cashoutPnl', 'cashoutPayout',
+            'cashoutHeldExposure', 'cashoutReleasedNow', 'cashoutPendingCredit',
+            'cashoutAt', 'cashoutCredited', 'cashoutCreditedAt', 'isCashoutHedge',
+            'fbUpdatedAt'
           ]);
         allow delete: if isValidId(workspaceId) && isValidId(betDocId) &&
           isBootstrappedOwner() && existing().ownerUid == request.auth.uid && isWorkspaceOwner(workspaceId);
@@ -703,7 +728,7 @@ service cloud.firestore {
           incoming().diff(existing()).affectedKeys().hasOnly([
             'sport', 'league', 'title', 'startTime', 'scoreText', 'isLive',
             'hasMO', 'hasBM', 'hasFancy', 'betLocked', 'source',
-            'runners', 'bmRunners', 'fancyLines', 'fbUpdatedAt'
+            'runners', 'bmRunners', 'fancyLines', 'moMarketId', 'bmMarketId', 'fbUpdatedAt'
           ]);
         allow delete: if isValidId(workspaceId) && isValidId(matchDocId) &&
           isBootstrappedOwner() && existing().ownerUid == request.auth.uid && isWorkspaceOwner(workspaceId);

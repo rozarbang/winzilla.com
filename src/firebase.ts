@@ -407,6 +407,10 @@ function buildSubcollectionItems(
 
   const bets = (snapshot.bets || []).map((b) => {
     const docId = toSafeId(b.id, 'bet');
+    const optFiniteNum = (v: unknown): number | undefined =>
+      v !== undefined && v !== null && v !== '' && Number.isFinite(Number(v)) ? Number(v) : undefined;
+    const optBoolean = (v: unknown): boolean | undefined =>
+      typeof v === 'boolean' ? v : undefined;
     return {
       docId,
       data: stripUndefined({
@@ -425,11 +429,25 @@ function buildSubcollectionItems(
         stake: numVal(b.stake, 0),
         potentialProfit: numVal(b.potentialProfit, 0),
         liability: numVal(b.liability, 0),
-        status: ['MATCHED', 'SETTLED_WON', 'SETTLED_LOST', 'VOID'].includes(b.status)
+        status: ['OPEN', 'MATCHED', 'SETTLED_WON', 'SETTLED_LOST', 'VOID'].includes(b.status)
           ? b.status
           : 'MATCHED',
         pnl: numVal(b.pnl, 0),
         placedAt: clipStr(b.placedAt || new Date().toISOString(), 64),
+        settledAt: b.settledAt ? clipStr(b.settledAt, 64) : undefined,
+        marketId: b.marketId ? clipStr(b.marketId, 128) : undefined,
+        selectionId: b.selectionId ? clipStr(b.selectionId, 128) : undefined,
+        requestId: b.requestId ? clipStr(b.requestId, 128) : undefined,
+        cashoutLocked: optBoolean(b.cashoutLocked),
+        cashoutPnl: optFiniteNum(b.cashoutPnl),
+        cashoutPayout: optFiniteNum(b.cashoutPayout),
+        cashoutHeldExposure: optFiniteNum(b.cashoutHeldExposure),
+        cashoutReleasedNow: optFiniteNum(b.cashoutReleasedNow),
+        cashoutPendingCredit: optFiniteNum(b.cashoutPendingCredit),
+        cashoutAt: b.cashoutAt ? clipStr(b.cashoutAt, 64) : undefined,
+        cashoutCredited: optBoolean(b.cashoutCredited),
+        cashoutCreditedAt: b.cashoutCreditedAt ? clipStr(b.cashoutCreditedAt, 64) : undefined,
+        isCashoutHedge: optBoolean(b.isCashoutHedge),
       }),
     };
   });
@@ -496,6 +514,8 @@ function buildSubcollectionItems(
         runners: Array.isArray(m.runners) ? m.runners.slice(0, 25) : [],
         bmRunners: Array.isArray(m.bmRunners) ? m.bmRunners.slice(0, 25) : undefined,
         fancyLines: Array.isArray(m.fancyLines) ? m.fancyLines.slice(0, 50) : undefined,
+        moMarketId: m.moMarketId ? clipStr(m.moMarketId, 128) : undefined,
+        bmMarketId: m.bmMarketId ? clipStr(m.bmMarketId, 128) : undefined,
       }),
     };
   });
