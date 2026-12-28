@@ -136,8 +136,20 @@ export interface OddsRunner {
   backSize: string;
   layPrice: number;
   laySize: string;
+  backLevels?: Array<{ price: number; size: string }>;
+  layLevels?: Array<{ price: number; size: string }>;
   suspended?: boolean;
   statusLabel?: string;
+}
+
+export interface ExtraExchangeMarket {
+  id: string;
+  title: string;
+  marketType: 'MO' | 'BM';
+  min?: number;
+  max?: number;
+  hasDepth?: boolean;
+  runners: OddsRunner[];
 }
 
 export interface FancyLine {
@@ -166,6 +178,14 @@ export interface MatchMarket {
   hasFancy: boolean;
   moMarketId?: string;
   bmMarketId?: string;
+  moMin?: number;
+  moMax?: number;
+  bmMin?: number;
+  bmMax?: number;
+  miniBmMin?: number;
+  miniBmMax?: number;
+  tossMin?: number;
+  tossMax?: number;
   betLocked: boolean;
   source: 'api' | 'managed';
   runners: OddsRunner[];
@@ -173,6 +193,7 @@ export interface MatchMarket {
   miniBmRunners?: OddsRunner[];
   miniBmTitle?: string;
   tossRunners?: OddsRunner[];
+  extraMarkets?: ExtraExchangeMarket[];
   fancyLines?: FancyLine[];
 }
 

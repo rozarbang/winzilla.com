@@ -69,6 +69,7 @@ import type {
   ClientExchangeBootstrap,
   DepositWithdrawRequest,
   DiamondCasinoGameItem,
+  ExtraExchangeMarket,
   FancyLine,
   LedgerEntry,
   MatchMarket,
@@ -1447,13 +1448,24 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
     miniBmRunners?: OddsRunner[];
     miniBmTitle?: string;
     tossRunners?: OddsRunner[];
+    moMin?: number;
+    moMax?: number;
+    bmMin?: number;
+    bmMax?: number;
+    miniBmMin?: number;
+    miniBmMax?: number;
+    tossMin?: number;
+    tossMax?: number;
+    extraMarkets?: ExtraExchangeMarket[];
     fancyLines?: FancyLine[];
     marketBallRunning?: boolean;
     marketStatusLabel?: string;
     marketRemark?: string;
   } | null>(null);
+  const autoTvMatchIdRef = useRef<string | null>(null);
 
   useEffect(() => {
+    autoTvMatchIdRef.current = null;
     setMatchTvOpen(false);
     setMatchTvUrl(null);
     setMatchTvAltUrl(null);
@@ -1845,19 +1857,83 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
         const s = String(raw ?? '').trim();
         return s && s !== '0' ? s : '';
       }
+      if (n >= 1000000) return `${Math.round((n / 1000000) * 10) / 10}M`;
       if (n >= 1000) return `${n >= 100000 ? Math.round(n / 1000) : Math.round((n / 1000) * 10) / 10}K`;
-      return `${Math.round(n)}`;
+      return n % 1 === 0 ? `${Math.round(n)}` : `${Math.round(n * 100) / 100}`;
+    };
+
+    const extractNum = (raw: unknown): number | undefined => {
+      const n = Number(raw);
+      return Number.isFinite(n) && n > 0 ? n : undefined;
     };
 
     const isCricketMatch = baseSelectedMatch.sport === 'cricket';
-    const parseSections = (marketObj: any): OddsRunner[] | undefined => {
+    const parseOddsLadder = (
+      oddsList: any[],
+      side: 'back' | 'lay',
+      fallbackPrice: unknown,
+      fallbackSize: unknown,
+      suspended: boolean
+    ): { levels: Array<{ price: number; size: string }>; bestPrice: number; bestSize: string } => {
+      if (suspended) {
+        return { levels: [], bestPrice: 0, bestSize: '' };
+      }
+      const sideItems = oddsList.filter((o: any) => {
+        const t = String(o?.otype || o?.oname || o?.type || '').toLowerCase();
+        return t.includes(side);
+      });
+      const getRank = (o: any): number => {
+        const on = String(o?.oname || '').toLowerCase();
+        const m = on.match(/(\d+)$/);
+        if (m) return Number(m[1]);
+        const tno = Number(o?.tno);
+        if (Number.isFinite(tno)) return side === 'back' ? Math.max(1, 3 - tno) : tno + 1;
+        return 99;
+      };
+      const byRank = new Map<number, { price: number; size: string }>();
+      for (const o of sideItems) {
+        const rk = getRank(o);
+        const rawP = Number(o?.odds ?? o?.price ?? 0);
+        const price = Number.isFinite(rawP) && rawP > 1 ? Math.round(rawP * 100) / 100 : 0;
+        const size = price > 1 ? formatOddsSize(o?.size ?? o?.amount) : '';
+        if (rk >= 1 && rk <= 3) {
+          if (!byRank.has(rk) || (byRank.get(rk)!.price <= 1 && price > 1)) {
+            byRank.set(rk, { price, size });
+          }
+        }
+      }
+      let levels: Array<{ price: number; size: string }> = [];
+      if (byRank.size >= 2 || sideItems.length >= 2) {
+        const r1 = byRank.get(1) || { price: 0, size: '' };
+        const r2 = byRank.get(2) || { price: 0, size: '' };
+        const r3 = byRank.get(3) || { price: 0, size: '' };
+        levels = side === 'back' ? [r3, r2, r1] : [r1, r2, r3];
+      } else if (byRank.has(1)) {
+        levels = [byRank.get(1)!];
+      } else if (sideItems[0]) {
+        const rawP = Number(sideItems[0]?.odds ?? sideItems[0]?.price ?? 0);
+        const price = Number.isFinite(rawP) && rawP > 1 ? Math.round(rawP * 100) / 100 : 0;
+        levels = [{ price, size: price > 1 ? formatOddsSize(sideItems[0]?.size ?? sideItems[0]?.amount) : '' }];
+      } else {
+        const rawP = Number(fallbackPrice ?? 0);
+        const price = Number.isFinite(rawP) && rawP > 1 ? Math.round(rawP * 100) / 100 : 0;
+        levels = [{ price, size: price > 1 ? formatOddsSize(fallbackSize) : '' }];
+      }
+      const bestObj =
+        byRank.get(1)?.price && byRank.get(1)!.price > 1
+          ? byRank.get(1)!
+          : levels.find((l) => l.price > 1) || { price: 0, size: '' };
+      return { levels, bestPrice: bestObj.price, bestSize: bestObj.size };
+    };
+
+    const parseSections = (marketObj: any, maxRunners = 4): OddsRunner[] | undefined => {
       const secs = Array.isArray(marketObj?.section)
         ? marketObj.section
         : Array.isArray(marketObj?.runners)
           ? marketObj.runners
           : [];
       if (secs.length === 0) return undefined;
-      return secs.slice(0, 4).map((sec: any, idx: number) => {
+      return secs.slice(0, maxRunners).map((sec: any, idx: number) => {
         const mSt = String(marketObj?.gstatus || marketObj?.status || marketObj?.marketStatus || '').trim().toUpperCase();
         const sSt = String(sec?.gstatus || sec?.GameStatus || sec?.status || sec?.bstatus || '').trim().toUpperCase();
         const rawSt = (mSt && mSt !== 'OPEN' && mSt !== 'ACTIVE' && mSt !== 'LIVE') ? mSt : sSt;
@@ -1872,25 +1948,48 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
           rawSt === 'FALSE';
         const statusLabel = isBall ? 'BALL RUNNING' : suspended ? (rawSt === '0' || rawSt === 'FALSE' || rawSt.includes('BALL') ? 'SUSPENDED' : rawSt) : undefined;
         const oddsList = Array.isArray(sec?.odds) ? sec.odds : [];
-        const backEntry =
-          oddsList.find((o: any) => String(o?.otype || o?.oname || '').toLowerCase().includes('back') && Number(o?.odds ?? 0) > 1) ||
-          oddsList.find((o: any) => String(o?.otype || '').toLowerCase() === 'back');
-        const layEntry =
-          oddsList.find((o: any) => String(o?.otype || o?.oname || '').toLowerCase().includes('lay') && Number(o?.odds ?? 0) > 1) ||
-          oddsList.find((o: any) => String(o?.otype || '').toLowerCase() === 'lay');
-        const rawBack = suspended ? 0 : Number(backEntry?.odds ?? sec?.backPrice ?? sec?.b1 ?? 0);
-        const rawLay = suspended ? 0 : Number(layEntry?.odds ?? sec?.layPrice ?? sec?.l1 ?? 0);
-        const backPrice = Number.isFinite(rawBack) && rawBack > 1 ? Math.round(rawBack * 100) / 100 : 0;
-        const layPrice = Number.isFinite(rawLay) && rawLay > 1 ? Math.round(rawLay * 100) / 100 : 0;
+        const backInfo = parseOddsLadder(oddsList, 'back', sec?.backPrice ?? sec?.b1, sec?.backSize ?? sec?.bs1, suspended);
+        const layInfo = parseOddsLadder(oddsList, 'lay', sec?.layPrice ?? sec?.l1, sec?.laySize ?? sec?.ls1, suspended);
+        const selId = String(sec?.sid ?? sec?.selectionId ?? sec?.SelectionId ?? sec?.id ?? '').trim();
         return {
           name: String(sec?.nat || sec?.name || sec?.rname || `Runner ${idx + 1}`),
-          backPrice,
-          backSize: backPrice > 1 ? formatOddsSize(backEntry?.size ?? sec?.backSize ?? sec?.bs1) : '',
-          layPrice,
-          laySize: layPrice > 1 ? formatOddsSize(layEntry?.size ?? sec?.laySize ?? sec?.ls1) : '',
+          ...(selId ? { selectionId: selId } : {}),
+          backPrice: backInfo.bestPrice,
+          backSize: backInfo.bestSize,
+          layPrice: layInfo.bestPrice,
+          laySize: layInfo.bestSize,
+          ...(backInfo.levels.length > 0 ? { backLevels: backInfo.levels } : {}),
+          ...(layInfo.levels.length > 0 ? { layLevels: layInfo.levels } : {}),
           ...(suspended ? { suspended: true, statusLabel: statusLabel || 'SUSPENDED' } : {}),
         };
       });
+    };
+
+    const unwrapDiamondMarkets = (json: any): { root: any; markets: any[] } => {
+      let cur = json?.data ?? json;
+      let guard = 0;
+      while (
+        cur &&
+        !Array.isArray(cur) &&
+        typeof cur === 'object' &&
+        'data' in cur &&
+        cur.data &&
+        typeof cur.data === 'object' &&
+        guard < 4
+      ) {
+        cur = cur.data;
+        guard++;
+      }
+      const root = cur && typeof cur === 'object' && !Array.isArray(cur) ? cur : {};
+      const toArr = (v: unknown): any[] => (Array.isArray(v) ? v : []);
+      const markets = Array.isArray(cur)
+        ? cur
+        : [
+            ...toArr(root?.t1),
+            ...toArr(root?.markets),
+            ...toArr(json?.t1),
+          ];
+      return { root, markets };
     };
 
     let oddsInFlight = false;
@@ -1904,15 +2003,121 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
         if (!res.ok || cancelled) return;
         const json = await res.json();
 
+        const { root: rawRoot, markets: rawMarkets } = unwrapDiamondMarkets(json);
+        const toArr = (v: unknown): any[] => (Array.isArray(v) ? v : []);
+        const isPrimaryMo = (m: any) => {
+          const mn = String(m?.mname || '').toUpperCase().trim();
+          const gt = String(m?.gtype || '').toLowerCase().trim();
+          return (mn === 'MATCH_ODDS' || mn === 'MATCH ODDS' || mn === 'ODDS') && (gt === 'match' || gt === '' || !gt.includes('fancy'));
+        };
+        const isPrimaryBm = (m: any) => {
+          const mn = String(m?.mname || '').toUpperCase().trim();
+          return (mn.includes('BOOKMAKER') || mn === 'BM') && !mn.includes('MINI') && !mn.includes('SET') && !mn.includes('OVER');
+        };
+        const isMiniBmMkt = (m: any) => {
+          const mn = String(m?.mname || '').toUpperCase().trim();
+          return mn.includes('MINIBM') || mn.includes('MINI BM') || mn.includes('MINI BOOKMAKER') || mn === 'BM2' || mn.includes('BOOKMAKER 2');
+        };
+        const isTossMkt = (m: any) => {
+          const mn = String(m?.mname || '').toUpperCase().trim();
+          return mn.includes('TOSS');
+        };
+        const isExchangeExtraMkt = (m: any) => {
+          if (!m || typeof m !== 'object') return false;
+          if (isPrimaryMo(m) || isPrimaryBm(m) || isMiniBmMkt(m) || isTossMkt(m)) return false;
+          const gt = String(m?.gtype || '').toLowerCase().trim();
+          const mn = String(m?.mname || '').toUpperCase().trim();
+          if (gt === 'fancy' || gt === 'fancy1' || gt === 'fancy2' || gt === 'meter' || gt === 'khado' || gt === 'oddeven') {
+            return false;
+          }
+          if (mn === 'NORMAL' || mn === 'OVER BY OVER' || mn === 'W/P MARKET' || mn === 'METER' || mn === 'KHADO' || mn === 'ODD/EVEN' || mn === 'ODD EVEN' || mn === 'BALL BY BALL') {
+            return false;
+          }
+          const secs = toArr(m?.section).length > 0 ? toArr(m?.section) : toArr(m?.runners);
+          if (secs.length === 0) return false;
+          return (
+            gt === 'match' ||
+            gt === 'match1' ||
+            mn.includes('OVER_UNDER') ||
+            mn.includes('BM_') ||
+            mn.includes('NEXT GOAL') ||
+            mn.includes('BOTH TEAMS TO SCORE') ||
+            mn.includes('SET WINNER') ||
+            mn.includes('GAME WINNER') ||
+            mn.includes('GAME TO DEUCE') ||
+            mn.includes('POINT WINNER') ||
+            mn.includes('HALF') ||
+            mn.includes('HANDICAP') ||
+            mn.includes('DRAW NO BET') ||
+            mn.includes('DOUBLE CHANCE') ||
+            mn.includes('CORRECT SCORE')
+          );
+        };
+
+        const rawMo = rawMarkets.find(isPrimaryMo);
+        const rawBm = rawMarkets.find(isPrimaryBm) || toArr(rawRoot?.t2)[0];
+        const rawMiniBm = rawMarkets.find(isMiniBmMkt);
+        const rawToss = rawMarkets.find(isTossMkt);
+
+        const moMin = extractNum(rawMo?.min);
+        const moMax = extractNum(rawMo?.max);
+        const bmMin = extractNum(rawBm?.min);
+        const bmMax = extractNum(rawBm?.max);
+        const miniBmMin = extractNum(rawMiniBm?.min);
+        const miniBmMax = extractNum(rawMiniBm?.max);
+        const tossMin = extractNum(rawToss?.min);
+        const tossMax = extractNum(rawToss?.max);
+
+        const rawMoRunners = rawMo ? parseSections(rawMo, 4) : undefined;
+        const rawBmRunners = rawBm ? parseSections(rawBm, 4) : undefined;
+        const rawMiniBmRunners = rawMiniBm ? parseSections(rawMiniBm, 4) : undefined;
+        const rawTossRunners = rawToss ? parseSections(rawToss, 4) : undefined;
+
         const serverParsed = json?._parsed && typeof json._parsed === 'object' ? json._parsed : null;
         let runners: OddsRunner[] | undefined =
-          Array.isArray(serverParsed?.runners) && serverParsed.runners.length > 0
+          rawMoRunners && rawMoRunners.length > 0
+            ? rawMoRunners
+            : Array.isArray(serverParsed?.runners) && serverParsed.runners.length > 0
             ? serverParsed.runners
             : undefined;
         let bmRunners: OddsRunner[] | undefined =
-          Array.isArray(serverParsed?.bmRunners) && serverParsed.bmRunners.length > 0
+          rawBmRunners && rawBmRunners.length > 0
+            ? rawBmRunners
+            : Array.isArray(serverParsed?.bmRunners) && serverParsed.bmRunners.length > 0
             ? serverParsed.bmRunners
             : undefined;
+
+        const extraMarkets: ExtraExchangeMarket[] = [];
+        const extraRunnerTitles = new Set<string>();
+        for (let i = 0; i < rawMarkets.length && extraMarkets.length < 24; i++) {
+          const mk = rawMarkets[i];
+          if (!isExchangeExtraMkt(mk)) continue;
+          const mkTitle = String(mk?.mname || '').trim();
+          if (!mkTitle) continue;
+          const parsedRunners = parseSections(mk, 6);
+          if (!parsedRunners || parsedRunners.length === 0) continue;
+          const gt = String(mk?.gtype || '').toLowerCase();
+          const up = mkTitle.toUpperCase();
+          const isBm = gt === 'match1' || up.startsWith('BM ') || up.startsWith('BM_') || up.includes('BOOKMAKER');
+          const hasDepth = parsedRunners.some(
+            (r) => (r.backLevels && r.backLevels.length > 1) || (r.layLevels && r.layLevels.length > 1)
+          );
+          extraMarkets.push({
+            id: String(mk?.mid || `ex-${i}-${mkTitle}`),
+            title: mkTitle,
+            marketType: isBm ? 'BM' : 'MO',
+            ...(extractNum(mk?.min) ? { min: extractNum(mk?.min) } : {}),
+            ...(extractNum(mk?.max) ? { max: extractNum(mk?.max) } : {}),
+            hasDepth,
+            runners: parsedRunners,
+          });
+          extraRunnerTitles.add(mkTitle.toLowerCase());
+          for (const pr of parsedRunners) {
+            extraRunnerTitles.add(`${mkTitle}:${pr.name}`.toLowerCase());
+            if (!isCricketMatch) extraRunnerTitles.add(pr.name.toLowerCase());
+          }
+        }
+
         let fancyLines: FancyLine[] =
           Array.isArray(serverParsed?.fancyLines) && serverParsed.fancyLines.length > 0
             ? serverParsed.fancyLines
@@ -1920,12 +2125,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
 
         // Client fallback parser for cached/raw responses without _parsed
         if (!runners || !bmRunners || fancyLines.length === 0) {
-          const toArr = (v: unknown): any[] => (Array.isArray(v) ? v : []);
-          const root =
-            (json?.data?.data && typeof json.data.data === 'object' ? json.data.data : null) ||
-            (json?.data && typeof json.data === 'object' ? json.data : null) ||
-            json ||
-            {};
+          const root = rawRoot;
           const isFancyLabel = (raw: string): boolean => {
             const mn = raw.toUpperCase();
             return (
@@ -1947,23 +2147,18 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
               mn.includes('PLAYER')
             );
           };
-          const markets: any[] = [
-            ...toArr(root?.t1),
-            ...toArr(root?.markets),
-            ...(Array.isArray(json?.data) ? json.data : []),
-            ...toArr(json?.t1),
-          ];
+          const markets: any[] = rawMarkets;
           if (!runners) {
             const mo =
-              markets.find((m) => String(m?.mname || '').toUpperCase().includes('MATCH_ODDS')) ||
-              markets[0];
-            runners = parseSections(mo);
+              markets.find(isPrimaryMo) ||
+              markets.find((m) => !isExchangeExtraMkt(m) && !isPrimaryBm(m) && !isMiniBmMkt(m) && !isFancyLabel(String(m?.mname || m?.gtype || '')));
+            runners = mo ? parseSections(mo, 4) : undefined;
           }
           if (!bmRunners) {
             const bm =
-              markets.find((m) => String(m?.mname || '').toUpperCase().includes('BOOKMAKER')) ||
+              markets.find(isPrimaryBm) ||
               toArr(root?.t2)[0];
-            bmRunners = parseSections(bm);
+            bmRunners = bm ? parseSections(bm, 4) : undefined;
           }
           if (fancyLines.length === 0) {
             const collected: FancyLine[] = [];
@@ -2030,7 +2225,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
               const back = pick('back');
               const st = String(s?.gstatus ?? s?.GameStatus ?? s?.status ?? '').trim().toUpperCase();
               const isSusp = st.includes('SUSPEND') || st.includes('BALL') || st.includes('CLOSED') || st.includes('LOCK');
-              const cat = String(s?.gtype || s?.mname || fallbackCat || 'FANCY')
+              const cat = String(fallbackCat || s?.mname || s?.gtype || 'FANCY')
                 .replace(/_/g, ' ')
                 .trim()
                 .toUpperCase();
@@ -2048,6 +2243,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
             };
             const fancyContainers = [
               ...markets.filter((m) => {
+                if (isExchangeExtraMkt(m)) return false;
                 const mn = String(m?.mname || m?.gtype || '').toUpperCase();
                 return !mn.includes('BOOKMAKER') && !mn.includes('MATCH_ODDS') && isFancyLabel(mn);
               }),
@@ -2078,16 +2274,34 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
           }
         }
 
+        // Remove Football/Tennis/extra exchange markets from fancyLines so they render cleanly as dedicated cards only
+        if (extraMarkets.length > 0 && fancyLines.length > 0) {
+          fancyLines = fancyLines.filter((fl) => {
+            const catLow = String(fl.category || '').trim().toLowerCase();
+            const titleLow = String(fl.title || '').trim().toLowerCase();
+            if (extraRunnerTitles.has(catLow)) return false;
+            if (extraRunnerTitles.has(`${catLow}:${titleLow}`)) return false;
+            if (!isCricketMatch && extraRunnerTitles.has(titleLow)) return false;
+            return true;
+          });
+        }
+
         const miniBmRunners: OddsRunner[] | undefined =
-          Array.isArray(serverParsed?.miniBmRunners) && serverParsed.miniBmRunners.length > 0
+          rawMiniBmRunners && rawMiniBmRunners.length > 0
+            ? rawMiniBmRunners
+            : Array.isArray(serverParsed?.miniBmRunners) && serverParsed.miniBmRunners.length > 0
             ? serverParsed.miniBmRunners
             : undefined;
         const miniBmTitle: string | undefined =
-          typeof serverParsed?.miniBmTitle === 'string' && serverParsed.miniBmTitle.trim()
+          typeof rawMiniBm?.mname === 'string' && rawMiniBm.mname.trim()
+            ? rawMiniBm.mname.trim()
+            : typeof serverParsed?.miniBmTitle === 'string' && serverParsed.miniBmTitle.trim()
             ? serverParsed.miniBmTitle.trim()
             : undefined;
         const tossRunners: OddsRunner[] | undefined =
-          Array.isArray(serverParsed?.tossRunners) && serverParsed.tossRunners.length > 0
+          rawTossRunners && rawTossRunners.length > 0
+            ? rawTossRunners
+            : Array.isArray(serverParsed?.tossRunners) && serverParsed.tossRunners.length > 0
             ? serverParsed.tossRunners
             : undefined;
 
@@ -2117,7 +2331,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
 
         if (
           !cancelled &&
-          (runners || bmRunners || miniBmRunners || tossRunners || fancyLines.length > 0 || marketBallRunning || marketStatusLabel)
+          (runners || bmRunners || miniBmRunners || tossRunners || extraMarkets.length > 0 || fancyLines.length > 0 || marketBallRunning || marketStatusLabel)
         ) {
           const prevBallRun = prevMarketBallRunningRef;
           const ballJustEnded = prevBallRun && !marketBallRunning;
@@ -2161,6 +2375,20 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
               miniBmRunners || (prev?.matchId === matchId ? prev.miniBmRunners : undefined),
             miniBmTitle: miniBmTitle || (prev?.matchId === matchId ? prev.miniBmTitle : undefined),
             tossRunners: tossRunners || (prev?.matchId === matchId ? prev.tossRunners : undefined),
+            moMin: moMin ?? (prev?.matchId === matchId ? prev.moMin : undefined),
+            moMax: moMax ?? (prev?.matchId === matchId ? prev.moMax : undefined),
+            bmMin: bmMin ?? (prev?.matchId === matchId ? prev.bmMin : undefined),
+            bmMax: bmMax ?? (prev?.matchId === matchId ? prev.bmMax : undefined),
+            miniBmMin: miniBmMin ?? (prev?.matchId === matchId ? prev.miniBmMin : undefined),
+            miniBmMax: miniBmMax ?? (prev?.matchId === matchId ? prev.miniBmMax : undefined),
+            tossMin: tossMin ?? (prev?.matchId === matchId ? prev.tossMin : undefined),
+            tossMax: tossMax ?? (prev?.matchId === matchId ? prev.tossMax : undefined),
+            extraMarkets:
+              extraMarkets.length > 0
+                ? extraMarkets
+                : prev?.matchId === matchId
+                ? prev.extraMarkets
+                : undefined,
             fancyLines: fancyLines.length > 0 ? fancyLines : prev?.matchId === matchId ? prev.fancyLines : undefined,
             marketBallRunning,
             marketStatusLabel,
@@ -2352,6 +2580,15 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
           }
         : {}),
       ...(diamondMatchOverlay.tossRunners ? { tossRunners: diamondMatchOverlay.tossRunners } : {}),
+      ...(diamondMatchOverlay.moMin ? { moMin: diamondMatchOverlay.moMin } : {}),
+      ...(diamondMatchOverlay.moMax ? { moMax: diamondMatchOverlay.moMax } : {}),
+      ...(diamondMatchOverlay.bmMin ? { bmMin: diamondMatchOverlay.bmMin } : {}),
+      ...(diamondMatchOverlay.bmMax ? { bmMax: diamondMatchOverlay.bmMax } : {}),
+      ...(diamondMatchOverlay.miniBmMin ? { miniBmMin: diamondMatchOverlay.miniBmMin } : {}),
+      ...(diamondMatchOverlay.miniBmMax ? { miniBmMax: diamondMatchOverlay.miniBmMax } : {}),
+      ...(diamondMatchOverlay.tossMin ? { tossMin: diamondMatchOverlay.tossMin } : {}),
+      ...(diamondMatchOverlay.tossMax ? { tossMax: diamondMatchOverlay.tossMax } : {}),
+      ...(diamondMatchOverlay.extraMarkets ? { extraMarkets: diamondMatchOverlay.extraMarkets } : {}),
       ...(diamondMatchOverlay.fancyLines ? { fancyLines: diamondMatchOverlay.fancyLines, hasFancy: true } : {}),
     };
   }, [baseSelectedMatch, diamondMatchOverlay]);
@@ -2360,6 +2597,88 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
     () => clientBets.filter((b) => b.status === 'MATCHED' || b.status === 'OPEN'),
     [clientBets]
   );
+
+  // Auto-open live video stream on Virtual Cricket matches (matching Virtual exchange layout)
+  useEffect(() => {
+    if (!baseSelectedMatch || activeBottomTab === 'casino') return;
+    if (!isVirtualMatch(baseSelectedMatch) || !baseSelectedMatch.id.startsWith('dm-')) return;
+    if (autoTvMatchIdRef.current === baseSelectedMatch.id) return;
+    autoTvMatchIdRef.current = baseSelectedMatch.id;
+    const prefix = `dm-${baseSelectedMatch.sport}-`;
+    const gmid = baseSelectedMatch.id.startsWith(prefix)
+      ? baseSelectedMatch.id.slice(prefix.length)
+      : '';
+    if (!gmid) return;
+    let cancelled = false;
+    setMatchTvOpen(true);
+    setMatchTvLoading(true);
+    setMatchTvFrameReady(false);
+    setMatchTvStalled(false);
+    setMatchTvVideoReady(false);
+    setMatchTvVideoError('');
+    setMatchTvMuted(true);
+    setMatchTvError('');
+    const sportEtMap: Record<string, string> = {
+      cricket: '4',
+      football: '1',
+      tennis: '2',
+      horserace: '7',
+      greyhound: '4339',
+      basketball: '7522',
+      baseball: '7511',
+    };
+    const tvEtId = sportEtMap[baseSelectedMatch.sport] || '';
+    const tvQs = new URLSearchParams();
+    if (tvEtId) tvQs.set('etId', tvEtId);
+    fetch(`/api/diamond/sports/tv/${encodeURIComponent(gmid)}${tvQs.toString() ? `?${tvQs.toString()}` : ''}`)
+      .then((res) => res.json().then((json) => ({ ok: res.ok, json })).catch(() => ({ ok: false, json: null })))
+      .then(({ ok, json }) => {
+        if (cancelled) return;
+        const rawStreamType =
+          json?.streamType === 'hls' || json?.streamType === 'mp4' ? json.streamType : 'iframe';
+        const safeProxyStreamUrl = sanitizeExternalHref(json?.streamUrl, true);
+        const safeDirectStreamUrl = sanitizeExternalHref(json?.directStreamUrl, false);
+        const safeUrl = sanitizeExternalHref(
+          json?.playerUrl || json?.iframeUrl || json?.tvUrl,
+          true
+        );
+        const safeAlt = sanitizeExternalHref(
+          json?.altPlayerUrl || (json?.proxyUrl !== safeUrl ? json?.proxyUrl : ''),
+          true
+        );
+        if (ok && (safeDirectStreamUrl || safeProxyStreamUrl || safeUrl)) {
+          setMatchTvSourceHost(String(json?.sourceHost || '').trim());
+          setMatchTvDiag(String(json?.diag || '').trim());
+          if ((rawStreamType === 'hls' || rawStreamType === 'mp4') && (safeDirectStreamUrl || safeProxyStreamUrl)) {
+            const preferredStream = safeDirectStreamUrl || safeProxyStreamUrl;
+            setMatchTvStreamType(rawStreamType);
+            setMatchTvProxyStreamUrl(safeProxyStreamUrl || null);
+            setMatchTvStreamUrl(preferredStream || null);
+            setMatchTvUrl(safeUrl || null);
+            setMatchTvAltUrl(safeAlt || safeUrl || null);
+            setMatchTvMode(safeDirectStreamUrl ? 'direct' : 'proxy');
+          } else {
+            setMatchTvStreamType('iframe');
+            setMatchTvProxyStreamUrl(null);
+            setMatchTvStreamUrl(null);
+            setMatchTvUrl(safeUrl || null);
+            setMatchTvAltUrl(safeAlt || null);
+            setMatchTvMode(json?.mode === 'direct' ? 'direct' : 'proxy');
+          }
+        } else {
+          setMatchTvError(json?.error || 'Live / Virtual TV stream unavailable right now.');
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setMatchTvError('Unable to load TV player right now.');
+      })
+      .finally(() => {
+        if (!cancelled) setMatchTvLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [baseSelectedMatch?.id, activeBottomTab]);
 
   const getBookmakerRunners = (match: MatchMarket): OddsRunner[] => {
     if (match.bmRunners && match.bmRunners.length > 0) return match.bmRunners;
@@ -3660,8 +3979,8 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
         </section>
       ) : (
         <>
-          {/* Gold News Ticker (hidden on Home where cricbet99 brown-gold ticker + search bar renders) */}
-          {!(activeBottomTab === 'home' && selectedSport === 'all') && (
+          {/* Gold News Ticker (hidden on Home and in full-page match view) */}
+          {!(activeBottomTab === 'home' && selectedSport === 'all') && !(activeBottomTab !== 'casino' && selectedMatch) && (
             <div className="bg-[#f5cc2e] text-[#14120a] text-xs font-semibold py-1.5 overflow-hidden border-b border-black/15">
               <div className="max-w-[1440px] mx-auto px-4 flex items-center gap-3">
                 <span className="inline-flex items-center gap-1 font-bold uppercase tracking-wide shrink-0 bg-[#14120a] text-[#f5cc2e] px-2 py-0.5 rounded">
@@ -3677,8 +3996,8 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
             </div>
           )}
 
-          {/* Prominent Full-Width DEPOSIT (Green) & WITHDRAWAL (Red) Bar */}
-          {(clientAccount || (activeBottomTab === 'home' && selectedSport === 'all')) && (
+          {/* Prominent Full-Width DEPOSIT (Green) & WITHDRAWAL (Red) Bar (hidden in full-page match view) */}
+          {(clientAccount || (activeBottomTab === 'home' && selectedSport === 'all')) && !(activeBottomTab !== 'casino' && selectedMatch) && (
             <div className="max-w-[1440px] mx-auto px-2 sm:px-4 pt-2">
               <div className="grid grid-cols-2 gap-2">
                 <button
@@ -3718,7 +4037,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
           )}
 
           {/* Full-Width Main Content Container (Permanent right Bet Slip sidebar removed) */}
-          <div className="max-w-[1440px] mx-auto px-2 sm:px-4 pt-2 pb-4">
+          <div className={activeBottomTab !== 'casino' && selectedMatch ? 'w-full max-w-[1440px] mx-auto px-0 sm:px-3 pt-0 sm:pt-1.5 pb-6' : 'max-w-[1440px] mx-auto px-2 sm:px-4 pt-2 pb-4'}>
         <main className="w-full space-y-3">
           {activeBottomTab === 'preferences' ? (
             <section className="rounded-xl bg-[#252110] border border-[#f5cc2e]/20 p-5 space-y-5">
@@ -4371,8 +4690,8 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
             </section>
           ) : (
             <>
-              {/* Main Page Single-Line Bonus Bar + Cricbet99 Header Strip (stays visible on same page when match opens) */}
-              {activeBottomTab === 'home' && selectedSport === 'all' && (
+              {/* Main Page Single-Line Bonus Bar + Cricbet99 Header Strip (hidden in full-page match view) */}
+              {activeBottomTab === 'home' && selectedSport === 'all' && !selectedMatch && (
                 <>
                   {/* Single-Line Compact Bonus Strip */}
                   {(liveBonusConfig.enabled || (clientAccount?.bonusLocked ?? 0) > 0) && (
@@ -4580,8 +4899,8 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                 </>
               )}
 
-              {/* Sports / In-Play Navigation Strips (kept on same page whether match is open or closed) */}
-              {activeBottomTab !== 'casino' && !(activeBottomTab === 'home' && selectedSport === 'all') && (() => {
+              {/* Sports / In-Play Navigation Strips (hidden in full-page match view) */}
+              {activeBottomTab !== 'casino' && !selectedMatch && !(activeBottomTab === 'home' && selectedSport === 'all') && (() => {
                 const sportsNavTabs = enabledSports.filter((s) => s.sport !== 'casino' && s.sport !== 'fantasy');
                 return (
                   <div className="rounded-t-md overflow-hidden border border-gray-300 shadow-sm">
@@ -4784,15 +5103,36 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                     matchesFancyTab(fl, matchFancyMode, matchFancyCat)
                   );
 
+                  const formatLimitNum = (n: number): string => {
+                    if (n >= 100000) {
+                      const l = n / 100000;
+                      return `${l % 1 === 0 ? l : Math.round(l * 10) / 10}L`;
+                    }
+                    if (n >= 1000) {
+                      const k = n / 1000;
+                      return `${k % 1 === 0 ? k : Math.round(k * 10) / 10}K`;
+                    }
+                    return String(Math.round(n));
+                  };
+                  const formatMarketLimit = (minVal?: number, maxVal?: number, fallback = 'Min: 100 Max: 50K'): string => {
+                    if (minVal && maxVal) return `Min: ${formatLimitNum(minVal)} Max: ${formatLimitNum(maxVal)}`;
+                    if (maxVal) return `Max: ${formatLimitNum(maxVal)}`;
+                    if (minVal) return `Min: ${formatLimitNum(minVal)}`;
+                    return fallback;
+                  };
+
                   const renderClassicMarketCard = (
                     cardKey: string,
                     title: string,
                     limitLabel: string,
                     runnersList: OddsRunner[],
                     marketType: 'MO' | 'BM',
-                    showBookPos: boolean
+                    showBookPos: boolean,
+                    opts?: { marketId?: string; forceDepth?: boolean; allowCashout?: boolean }
                   ) => {
-                    const showCornerCashout = cardKey === 'mo' || cardKey === 'bm' || cardKey === 'minibm';
+                    const showCornerCashout =
+                      opts?.allowCashout !== false &&
+                      (cardKey === 'mo' || cardKey === 'bm' || cardKey === 'minibm');
                     const eligibleCashoutBets = showCornerCashout
                       ? matchOpenBets.filter((b) => b.marketType === marketType && !b.cashoutLocked)
                       : [];
@@ -4802,17 +5142,40 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                     const cashoutState = showCornerCashout
                       ? getMarketDiamondCashoutState(eligibleCashoutBets, marketType, runnersList, 100)
                       : null;
+                    const hasDepthData = runnersList.some(
+                      (r) =>
+                        (r.backLevels && r.backLevels.length > 1) ||
+                        (r.layLevels && r.layLevels.length > 1)
+                    );
+                    const showDepth = Boolean(opts?.forceDepth || hasDepthData);
+                    const padBackLevels = (runner: OddsRunner): Array<{ price: number; size: string }> => {
+                      const src = runner.backLevels && runner.backLevels.length > 0 ? runner.backLevels : [];
+                      if (src.length === 3) return src;
+                      if (src.length === 2) return [{ price: 0, size: '' }, src[0], src[1]];
+                      const best = src[0] || { price: runner.backPrice, size: runner.backSize };
+                      return [{ price: 0, size: '' }, { price: 0, size: '' }, best];
+                    };
+                    const padLayLevels = (runner: OddsRunner): Array<{ price: number; size: string }> => {
+                      const src = runner.layLevels && runner.layLevels.length > 0 ? runner.layLevels : [];
+                      if (src.length === 3) return src;
+                      if (src.length === 2) return [src[0], src[1], { price: 0, size: '' }];
+                      const best = src[0] || { price: runner.layPrice, size: runner.laySize };
+                      return [best, { price: 0, size: '' }, { price: 0, size: '' }];
+                    };
+                    const resolvedMeta = opts?.marketId ? { marketId: opts.marketId } : undefined;
+                    const backDepthBg = ['bg-[#c9e7fb] hover:bg-[#b5dcf8]', 'bg-[#a7d8f8] hover:bg-[#8fcbef]', 'bg-[#72bbef] hover:bg-[#52acee] active:bg-[#3a9ee8]'];
+                    const layDepthBg = ['bg-[#faa9ba] hover:bg-[#f78da4] active:bg-[#f3728d]', 'bg-[#fbc4d0] hover:bg-[#f8aec0]', 'bg-[#fdd9e1] hover:bg-[#fac6d2]'];
 
                     return (
-                    <div key={cardKey} className="bg-white border-b-2 border-[#e5e7eb] overflow-hidden">
-                      {/* Purple Section Header with Diamond Exchange Corner Cashout Button (visible only while Profit_A != Profit_B) */}
-                      <div className="bg-[#9333ea] text-white px-2.5 py-1.5 flex items-center justify-between gap-2">
+                    <div key={cardKey} className="bg-white border-b border-slate-300 overflow-hidden">
+                      {/* SDM Dark Market Header with Corner Cashout Button */}
+                      <div className="bg-[#252110] text-white px-2.5 py-1.5 flex items-center justify-between gap-2 border-b border-[#f5cc2e]/25">
                         <div className="flex items-center gap-1.5 min-w-0">
-                          <span className="text-[13px] font-bold tracking-wide leading-none truncate">
+                          <span className="text-[12.5px] sm:text-[13px] font-extrabold tracking-wide leading-none truncate text-[#f5cc2e]">
                             {title}
                           </span>
                           <span
-                            className="w-4 h-4 rounded-full bg-white text-[#9333ea] flex items-center justify-center text-[10px] font-extrabold shrink-0"
+                            className="w-4 h-4 rounded-full bg-[#f5cc2e] text-[#14120a] flex items-center justify-center text-[10px] font-black shrink-0"
                             title={limitLabel}
                           >
                             i
@@ -4846,22 +5209,38 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                           </button>
                         )}
                       </div>
-                      {/* Column Header */}
-                      <div className="grid grid-cols-12 items-center bg-white border-b border-slate-300 text-[11px] font-extrabold text-slate-900">
-                        <div className="col-span-6 px-2 py-1 text-[10.5px] font-bold text-slate-800 truncate">
+
+                      {/* Sub-Header: Min/Max + Back / Lay Columns */}
+                      <div className="flex items-stretch bg-[#f5f6f7] border-b border-slate-300 text-[11px] font-extrabold text-slate-950">
+                        <div className="flex-1 min-w-0 px-2.5 py-1 flex items-center text-[10.5px] font-bold text-[#14120a] truncate tabular-nums">
                           {limitLabel}
                         </div>
-                        <div className="col-span-3 bg-[#72bbef] py-1 text-center uppercase">BACK</div>
-                        <div className="col-span-3 bg-[#faa9ba] py-1 text-center uppercase">LAY</div>
+                        {showDepth ? (
+                          <div className="w-[228px] sm:w-[342px] md:w-[432px] shrink-0 grid grid-cols-6">
+                            <div className="col-span-2 hidden sm:block" />
+                            <div className="col-span-3 sm:col-span-1 bg-[#72bbef] py-1 text-center border-l border-white/60">Back</div>
+                            <div className="col-span-3 sm:col-span-1 bg-[#faa9ba] py-1 text-center border-l border-white/60">Lay</div>
+                            <div className="col-span-2 hidden sm:block" />
+                          </div>
+                        ) : (
+                          <div className="w-[152px] sm:w-[196px] md:w-[228px] shrink-0 grid grid-cols-2">
+                            <div className="bg-[#72bbef] py-1 text-center border-l border-white/60">Back</div>
+                            <div className="bg-[#faa9ba] py-1 text-center border-l border-white/60">Lay</div>
+                          </div>
+                        )}
                       </div>
+
                       {/* Runner Rows */}
-                      <div className="divide-y divide-slate-300">
+                      <div className="divide-y divide-slate-200">
                         {runnersList.map((runner) => {
                           const pos = marketBook ? marketBook[runner.name] : undefined;
                           const isSuspended =
                             selectedMatch.betLocked ||
                             Boolean(runner.suspended) ||
-                            (runner.backPrice <= 1 && runner.layPrice <= 1);
+                            (runner.backPrice <= 1 &&
+                              runner.layPrice <= 1 &&
+                              !(runner.backLevels?.some((l) => l.price > 1)) &&
+                              !(runner.layLevels?.some((l) => l.price > 1)));
                           const rawLockLabel = selectedMatch.betLocked
                             ? 'SUSPENDED'
                             : runner.statusLabel || 'SUSPENDED';
@@ -4871,13 +5250,16 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                               : rawLockLabel;
                           const flashBack = flashedOddsKeys.has(`${cardKey}:${runner.name}:B`);
                           const flashLay = flashedOddsKeys.has(`${cardKey}:${runner.name}:L`);
+                          const backLvls = padBackLevels(runner);
+                          const layLvls = padLayLevels(runner);
+
                           return (
                             <div
-                              key={`${cardKey}-${runner.name}`}
-                              className="grid grid-cols-12 items-stretch bg-white min-h-[42px]"
+                              key={`${cardKey}-${runner.selectionId || runner.name}`}
+                              className="flex items-stretch bg-white hover:bg-slate-50/70 min-h-[44px] transition-colors"
                             >
-                              <div className="col-span-6 px-2 py-1.5 flex flex-col justify-center min-w-0">
-                                <div className="text-[12.5px] font-bold text-slate-900 truncate leading-tight">
+                              <div className="flex-1 min-w-0 px-2.5 py-1.5 flex flex-col justify-center">
+                                <div className="text-[12px] sm:text-[13px] font-bold text-slate-900 truncate leading-tight">
                                   {runner.name}
                                 </div>
                                 {pos && (pos.current !== 0 || pos.projected !== pos.current) && (
@@ -4893,33 +5275,124 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                   </div>
                                 )}
                               </div>
+
                               {isSuspended ? (
-                                <div className="col-span-6 relative grid grid-cols-2">
-                                  <div className="bg-[#72bbef]/45 border-l border-white/70 flex flex-col items-center justify-center py-1 text-slate-600 font-mono text-[11px]">
-                                    <span>-</span>
-                                    <span className="text-[9px]">0.0</span>
-                                  </div>
-                                  <div className="bg-[#faa9ba]/45 border-l border-white/70 flex flex-col items-center justify-center py-1 text-slate-600 font-mono text-[11px]">
-                                    <span>-</span>
-                                    <span className="text-[9px]">0.0</span>
-                                  </div>
-                                  <div className="absolute inset-0 bg-slate-900/25 flex items-center justify-center pointer-events-none">
-                                    <span
-                                      className={`text-[11.5px] font-extrabold tracking-wide drop-shadow-[0_1px_0_rgba(255,255,255,0.9)] uppercase ${
-                                        lockLabel.includes('BALL') ? 'text-amber-700' : 'text-red-600'
-                                      }`}
-                                    >
+                                <div
+                                  className={`relative shrink-0 grid ${
+                                    showDepth
+                                      ? 'w-[228px] sm:w-[342px] md:w-[432px] grid-cols-6'
+                                      : 'w-[152px] sm:w-[196px] md:w-[228px] grid-cols-2'
+                                  }`}
+                                >
+                                  {showDepth ? (
+                                    <>
+                                      {[0, 1, 2].map((i) => (
+                                        <div key={`sb-${i}`} className="bg-[#a7d8f8]/40 border-l border-white/60 flex items-center justify-center text-slate-500 font-mono text-[11px]">-</div>
+                                      ))}
+                                      {[0, 1, 2].map((i) => (
+                                        <div key={`sl-${i}`} className="bg-[#fbc4d0]/40 border-l border-white/60 flex items-center justify-center text-slate-500 font-mono text-[11px]">-</div>
+                                      ))}
+                                    </>
+                                  ) : (
+                                    <>
+                                      <div className="bg-[#72bbef]/35 border-l border-white/60 flex items-center justify-center text-slate-500 font-mono text-[11px]">-</div>
+                                      <div className="bg-[#faa9ba]/35 border-l border-white/60 flex items-center justify-center text-slate-500 font-mono text-[11px]">-</div>
+                                    </>
+                                  )}
+                                  <div className="absolute inset-0 bg-[#2b2d30]/75 flex items-center justify-center pointer-events-none">
+                                    <span className="text-[11px] sm:text-[12px] font-black tracking-wider text-[#ff2b2b] uppercase">
                                       {lockLabel}
                                     </span>
                                   </div>
                                 </div>
+                              ) : showDepth ? (
+                                <div className="w-[228px] sm:w-[342px] md:w-[432px] shrink-0 grid grid-cols-6">
+                                  {backLvls.map((lvl, idx) => {
+                                    const isBest = idx === 2;
+                                    return (
+                                      <button
+                                        key={`b-${idx}`}
+                                        type="button"
+                                        disabled={lvl.price <= 1}
+                                        onClick={() =>
+                                          handleSelectOdds(
+                                            selectedMatch,
+                                            runner,
+                                            'BACK',
+                                            marketType,
+                                            lvl.price,
+                                            {
+                                              ...(resolvedMeta || {}),
+                                              ...(runner.selectionId ? { selectionId: runner.selectionId } : {}),
+                                            }
+                                          )
+                                        }
+                                        className={`border-l border-white text-slate-950 flex flex-col items-center justify-center py-1 px-0.5 font-mono tabular-nums disabled:cursor-default transition-colors duration-150 ${
+                                          isBest && flashBack ? 'bg-[#ffe066]' : backDepthBg[idx]
+                                        }`}
+                                      >
+                                        <span className="text-[11px] sm:text-[12.5px] font-extrabold leading-tight">
+                                          {lvl.price > 1 ? lvl.price : '-'}
+                                        </span>
+                                        <span className="text-[8px] sm:text-[9.5px] font-semibold text-slate-700 leading-tight truncate max-w-full">
+                                          {lvl.price > 1 ? lvl.size || '' : ''}
+                                        </span>
+                                      </button>
+                                    );
+                                  })}
+                                  {layLvls.map((lvl, idx) => {
+                                    const isBest = idx === 0;
+                                    return (
+                                      <button
+                                        key={`l-${idx}`}
+                                        type="button"
+                                        disabled={lvl.price <= 1}
+                                        onClick={() =>
+                                          handleSelectOdds(
+                                            selectedMatch,
+                                            runner,
+                                            'LAY',
+                                            marketType,
+                                            lvl.price,
+                                            {
+                                              ...(resolvedMeta || {}),
+                                              ...(runner.selectionId ? { selectionId: runner.selectionId } : {}),
+                                            }
+                                          )
+                                        }
+                                        className={`border-l border-white text-slate-950 flex flex-col items-center justify-center py-1 px-0.5 font-mono tabular-nums disabled:cursor-default transition-colors duration-150 ${
+                                          isBest && flashLay ? 'bg-[#ffe066]' : layDepthBg[idx]
+                                        }`}
+                                      >
+                                        <span className="text-[11px] sm:text-[12.5px] font-extrabold leading-tight">
+                                          {lvl.price > 1 ? lvl.price : '-'}
+                                        </span>
+                                        <span className="text-[8px] sm:text-[9.5px] font-semibold text-slate-700 leading-tight truncate max-w-full">
+                                          {lvl.price > 1 ? lvl.size || '' : ''}
+                                        </span>
+                                      </button>
+                                    );
+                                  })}
+                                </div>
                               ) : (
-                                <>
+                                <div className="w-[152px] sm:w-[196px] md:w-[228px] shrink-0 grid grid-cols-2">
                                   <button
                                     type="button"
                                     disabled={runner.backPrice <= 1}
-                                    onClick={() => handleSelectOdds(selectedMatch, runner, 'BACK', marketType)}
-                                    className={`col-span-3 border-l border-white text-slate-950 flex flex-col items-center justify-center py-1 font-mono tabular-nums disabled:opacity-50 disabled:cursor-not-allowed transition-colors duration-200 ${
+                                    onClick={() =>
+                                      handleSelectOdds(
+                                        selectedMatch,
+                                        runner,
+                                        'BACK',
+                                        marketType,
+                                        runner.backPrice,
+                                        {
+                                          ...(resolvedMeta || {}),
+                                          ...(runner.selectionId ? { selectionId: runner.selectionId } : {}),
+                                        }
+                                      )
+                                    }
+                                    className={`border-l border-white text-slate-950 flex flex-col items-center justify-center py-1 font-mono tabular-nums disabled:opacity-60 disabled:cursor-not-allowed transition-colors duration-150 ${
                                       flashBack
                                         ? 'bg-[#ffe066]'
                                         : 'bg-[#72bbef] hover:bg-[#52acee] active:bg-[#3a9ee8]'
@@ -4929,14 +5402,26 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                       {runner.backPrice > 1 ? runner.backPrice : '-'}
                                     </span>
                                     <span className="text-[9.5px] font-semibold text-slate-800 leading-tight">
-                                      {runner.backPrice > 1 ? runner.backSize || '0.0' : '0.0'}
+                                      {runner.backPrice > 1 ? runner.backSize || '' : ''}
                                     </span>
                                   </button>
                                   <button
                                     type="button"
                                     disabled={runner.layPrice <= 1}
-                                    onClick={() => handleSelectOdds(selectedMatch, runner, 'LAY', marketType)}
-                                    className={`col-span-3 border-l border-white text-slate-950 flex flex-col items-center justify-center py-1 font-mono tabular-nums disabled:opacity-50 disabled:cursor-not-allowed transition-colors duration-200 ${
+                                    onClick={() =>
+                                      handleSelectOdds(
+                                        selectedMatch,
+                                        runner,
+                                        'LAY',
+                                        marketType,
+                                        runner.layPrice,
+                                        {
+                                          ...(resolvedMeta || {}),
+                                          ...(runner.selectionId ? { selectionId: runner.selectionId } : {}),
+                                        }
+                                      )
+                                    }
+                                    className={`border-l border-white text-slate-950 flex flex-col items-center justify-center py-1 font-mono tabular-nums disabled:opacity-60 disabled:cursor-not-allowed transition-colors duration-150 ${
                                       flashLay
                                         ? 'bg-[#ffe066]'
                                         : 'bg-[#faa9ba] hover:bg-[#f78da4] active:bg-[#f3728d]'
@@ -4946,10 +5431,10 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                       {runner.layPrice > 1 ? runner.layPrice : '-'}
                                     </span>
                                     <span className="text-[9.5px] font-semibold text-slate-800 leading-tight">
-                                      {runner.layPrice > 1 ? runner.laySize || '0.0' : '0.0'}
+                                      {runner.layPrice > 1 ? runner.laySize || '' : ''}
                                     </span>
                                   </button>
-                                </>
+                                </div>
                               )}
                             </div>
                           );
@@ -5502,28 +5987,67 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                   };
 
                   return (
-                    <section ref={inlineMatchPanelRef} className="rounded-lg overflow-hidden bg-white text-slate-900 shadow-lg border border-[#f5cc2e]/60">
-                      {/* Dark Slate Top Match Title Bar with exact IST Date & Time */}
-                      <div className="bg-[#233742] text-white px-2.5 py-2 flex items-center justify-between gap-2 border-b border-black/40">
+                    <section ref={inlineMatchPanelRef} className="sm:rounded-lg overflow-hidden bg-white text-slate-900 shadow-xl border-y sm:border border-[#f5cc2e]/40">
+                      {/* SDM Obsidian Top Match Title Bar with Back button & IST Timestamp */}
+                      <div className="bg-[#0b0b0b] text-white px-2.5 py-2 flex items-center justify-between gap-2 border-b border-[#f5cc2e]/25">
                         <div className="flex items-center gap-2 min-w-0">
                           <button
                             type="button"
                             onClick={() => setSelectedMatchId(null)}
-                            className="px-2 py-0.5 rounded bg-white/10 hover:bg-white/20 text-[11px] font-bold text-[#38bdf8] hover:text-white whitespace-nowrap shrink-0 transition-colors"
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[#252110] hover:bg-[#403513] border border-[#f5cc2e]/35 text-[11px] font-extrabold text-[#f5cc2e] hover:text-white whitespace-nowrap shrink-0 transition-colors"
                           >
-                            ✕ Close
+                            <ArrowLeft className="w-3.5 h-3.5" />
+                            <span>Back</span>
                           </button>
-                          <span className="font-extrabold text-[12.5px] sm:text-[13px] uppercase tracking-wide truncate">
+                          <span className="font-extrabold text-[12px] sm:text-[13.5px] uppercase tracking-wide truncate text-white">
                             {selectedMatch.title}
                           </span>
                         </div>
-                        <div className="text-[11px] font-bold text-white/95 shrink-0 tabular-nums">
+                        <div className="text-[10.5px] sm:text-[11px] font-bold text-[#e5dec2] shrink-0 tabular-nums whitespace-nowrap">
                           {istHeaderDate}
                         </div>
                       </div>
 
-                      {/* Dark Broadcast Match Panel (matching screenshot layout) */}
-                      <div className="bg-[#0e1f27] text-white">
+                      {/* SDM Tab Bar right below header: ODDS | MATCHED BET (n) | TV Icon */}
+                      <div className="bg-[#14120a] text-white grid grid-cols-12 items-stretch divide-x divide-white/10 border-b border-[#f5cc2e]/25">
+                        <button
+                          type="button"
+                          onClick={() => setMatchDetailTab('ODDS')}
+                          className={`col-span-4 py-2.5 text-[11.5px] sm:text-[12px] font-extrabold uppercase tracking-wide border-b-[3px] transition-colors whitespace-nowrap ${
+                            matchDetailTab === 'ODDS'
+                              ? 'border-[#f5cc2e] text-[#f5cc2e] bg-[#252110]'
+                              : 'border-transparent text-[#e5dec2]/80 hover:text-white hover:bg-white/5'
+                          }`}
+                        >
+                          ODDS
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setMatchDetailTab('BETS')}
+                          className={`col-span-5 py-2.5 text-[11.5px] sm:text-[12px] font-extrabold uppercase tracking-wide border-b-[3px] transition-colors whitespace-nowrap ${
+                            matchDetailTab === 'BETS'
+                              ? 'border-[#f5cc2e] text-[#f5cc2e] bg-[#252110]'
+                              : 'border-transparent text-[#e5dec2]/80 hover:text-white hover:bg-white/5'
+                          }`}
+                        >
+                          MATCHED BET ({matchOpenBets.length})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void toggleMatchLiveTv(false)}
+                          title={matchTvOpen ? 'Hide Live TV' : 'Watch Live TV'}
+                          className={`col-span-3 py-2.5 flex items-center justify-center gap-1.5 border-b-[3px] transition-colors ${
+                            matchTvOpen
+                              ? 'border-[#f5cc2e] bg-[#f5cc2e] text-[#14120a]'
+                              : 'border-transparent text-[#e5dec2] hover:text-[#f5cc2e] hover:bg-white/5'
+                          }`}
+                        >
+                          <Monitor className="w-4 h-4" />
+                        </button>
+                      </div>
+
+                      {/* Dark SDM Broadcast Match Scorecard Panel */}
+                      <div className="bg-[#18150b] text-white">
                         {/* Status / League / Venue line */}
                         <div className="px-2.5 py-1 flex items-center justify-between gap-2 text-[10.5px] sm:text-[11px] border-b border-white/10">
                           <div className="flex items-center gap-1.5 min-w-0">
@@ -5536,7 +6060,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                               {matchHasStarted ? 'LIVE' : 'Scheduled'}
                             </span>
                             {sc?.target && (
-                              <span className="px-1.5 py-px rounded border border-[#22d3ee]/70 bg-[#0d3340] text-[#67e8f9] text-[10px] font-extrabold shrink-0 tabular-nums">
+                              <span className="px-1.5 py-px rounded border border-[#f5cc2e]/60 bg-[#252110] text-[#f5cc2e] text-[10px] font-extrabold shrink-0 tabular-nums">
                                 Target {sc.target}
                               </span>
                             )}
@@ -5563,7 +6087,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                             </div>
                             <div className="text-center flex-1 min-w-0">
                               <div className="text-[10px] font-semibold text-slate-300 leading-tight">Starts in</div>
-                              <div className="text-[24px] sm:text-[28px] font-extrabold font-mono tracking-wider text-[#22d3ee] leading-tight tabular-nums">
+                              <div className="text-[24px] sm:text-[28px] font-extrabold font-mono tracking-wider text-[#f5cc2e] leading-tight tabular-nums">
                                 {formatCountdown(diffMs)}
                               </div>
                               <div className="text-[10.5px] font-semibold text-slate-200 leading-tight">{istShortDate}</div>
@@ -5801,7 +6325,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                   setScorecardMiniTab('info');
                                   setScorecardExpanded((p) => !p);
                                 }}
-                                className="px-2 py-0.5 rounded bg-white/10 hover:bg-white/20 text-[10px] text-[#38bdf8] font-extrabold shrink-0"
+                                className="px-2 py-0.5 rounded bg-white/10 hover:bg-white/20 text-[10px] text-[#f5cc2e] font-extrabold shrink-0"
                               >
                                 {scorecardExpanded ? 'Hide Squad' : `Squad (${sc.playingXI.length})`}
                               </button>
@@ -5852,7 +6376,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                                 <div className="col-span-4 flex items-center gap-1 min-w-0">
                                                   <span className="truncate text-white">{bat.name}</span>
                                                   {isOnStrike && (
-                                                    <span className="text-[#38bdf8] font-extrabold shrink-0">*</span>
+                                                    <span className="text-[#f5cc2e] font-extrabold shrink-0">*</span>
                                                   )}
                                                 </div>
                                                 <div className="col-span-1 text-center text-white">{bat.runs}</div>
@@ -5890,7 +6414,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                   </div>
                                 </div>
 
-                                <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t border-white/15 bg-[#10222b] px-2.5 py-2 text-[11px] sm:text-[11.5px] font-bold text-slate-100 tabular-nums">
+                                <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t border-white/10 bg-[#14120a] px-2.5 py-2 text-[11px] sm:text-[11.5px] font-bold text-slate-100 tabular-nums">
                                   <span className="whitespace-nowrap">
                                     <span className="text-slate-400 font-semibold mr-1">EX</span>
                                     {sc?.extras || '—'}
@@ -5908,7 +6432,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                             )}
 
                             {/* 6-Icon Compact Toolbar (matching screenshot) */}
-                            <div className="grid grid-cols-6 divide-x divide-white/10 border-t border-white/15 bg-[#0e1f27]">
+                            <div className="grid grid-cols-6 divide-x divide-white/10 border-t border-white/10 bg-[#18150b]">
                               {(
                                 [
                                   { id: 'summary', icon: Trophy, label: 'Summary' },
@@ -5928,7 +6452,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                     title={label}
                                     className={`py-2 flex items-center justify-center transition-colors ${
                                       active
-                                        ? 'text-[#38bdf8] border-b-2 border-[#38bdf8] bg-[#132c38]'
+                                        ? 'text-[#f5cc2e] border-b-2 border-[#f5cc2e] bg-[#252110]'
                                         : 'text-slate-300 hover:text-white border-b-2 border-transparent'
                                     }`}
                                   >
@@ -5944,12 +6468,12 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                 sc?.commentary && sc.commentary.length > 0 ? sc.commentary : liveBallLog;
                               const activeOverGrp = displayOverGroups[0];
                               return (
-                                <div className="bg-[#0b181f] border-t border-white/15 max-h-[250px] overflow-y-auto text-[11px]">
-                                  {/* Over Summary Header Bar (matching screenshot green/teal strip) */}
-                                  <div className="sticky top-0 z-10 bg-[#0d2f3a] border-b border-white/15 px-2.5 py-1.5 flex items-center justify-between gap-2">
+                                <div className="bg-[#14120a] border-t border-white/10 max-h-[250px] overflow-y-auto text-[11px]">
+                                  {/* Over Summary Header Bar */}
+                                  <div className="sticky top-0 z-10 bg-[#252110] border-b border-[#f5cc2e]/20 px-2.5 py-1.5 flex items-center justify-between gap-2">
                                     <div className="min-w-0">
                                       <div className="flex items-center gap-1.5 font-extrabold tabular-nums">
-                                        <span className="text-[#22d3ee] uppercase">
+                                        <span className="text-[#f5cc2e] uppercase">
                                           {activeOverGrp?.over || (activeScoreObj.ov ? `OVER ${Math.max(1, parseInt(activeScoreObj.ov, 10) || 1)}` : 'LIVE')}
                                         </span>
                                         <span className="text-white">
@@ -6014,10 +6538,10 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                             ev.isWicket
                                               ? 'bg-[#4b1122] text-rose-100'
                                               : ev.isDivider
-                                              ? 'bg-[#10242e] text-white font-extrabold uppercase tracking-wide'
+                                              ? 'bg-[#252110] text-[#f5cc2e] font-extrabold uppercase tracking-wide'
                                               : ev.isBoundary
-                                              ? 'bg-[#0c2d3a] text-cyan-100'
-                                              : 'bg-[#0b181f] text-slate-100'
+                                              ? 'bg-[#403513] text-[#f5cc2e]'
+                                              : 'bg-[#14120a] text-slate-100'
                                           }`}
                                         >
                                           {(ev.score || ev.over) && (
@@ -6051,14 +6575,14 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                   return String(Number(mOv[1]) * 6 + Number(mOv[2] || 0));
                                 })();
                               return (
-                                <div className="bg-[#0b181f] border-t border-white/15 max-h-[300px] overflow-y-auto text-[11px]">
+                                <div className="bg-[#14120a] border-t border-white/10 max-h-[300px] overflow-y-auto text-[11px]">
                                   {/* Innings Pill Header */}
                                   <div className="px-2.5 pt-2 pb-1.5 flex items-center gap-2 flex-wrap">
                                     <span
                                       className={`px-2.5 py-1 rounded font-extrabold text-[10.5px] tabular-nums border ${
                                         !isTeam2Batting
-                                          ? 'bg-[#0d3340] border-[#22d3ee]/60 text-[#67e8f9]'
-                                          : 'bg-[#10242e] border-white/15 text-slate-200'
+                                          ? 'bg-[#252110] border-[#f5cc2e]/60 text-[#f5cc2e]'
+                                          : 'bg-[#18150b] border-white/15 text-slate-200'
                                       }`}
                                     >
                                       {sc?.team1 || teamACode} · 1st inns {s1.main || '0/0'}
@@ -6067,8 +6591,8 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                       <span
                                         className={`px-2.5 py-1 rounded font-extrabold text-[10.5px] tabular-nums border ${
                                           isTeam2Batting
-                                            ? 'bg-[#0d3340] border-[#22d3ee]/60 text-[#67e8f9]'
-                                            : 'bg-[#10242e] border-white/15 text-slate-200'
+                                            ? 'bg-[#252110] border-[#f5cc2e]/60 text-[#f5cc2e]'
+                                            : 'bg-[#18150b] border-white/15 text-slate-200'
                                         }`}
                                       >
                                         {sc?.team2 || teamBCode} · 2nd inns {s2.main}
@@ -6076,7 +6600,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                     )}
                                   </div>
                                   {/* Summary Bar */}
-                                  <div className="mx-2.5 mb-2 px-2.5 py-1.5 rounded bg-[#10242e] border border-white/10 flex items-center justify-between gap-2 flex-wrap text-[10.5px] tabular-nums">
+                                  <div className="mx-2.5 mb-2 px-2.5 py-1.5 rounded bg-[#18150b] border border-white/10 flex items-center justify-between gap-2 flex-wrap text-[10.5px] tabular-nums">
                                     <div className="font-extrabold text-white">
                                       {activeTeamLabel} {activeScoreObj.main || '0/0'}
                                       {activeScoreObj.ov ? ` (${activeScoreObj.ov})` : ''}
@@ -6114,7 +6638,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                             <div className="col-span-4 flex items-center gap-1 min-w-0 pr-1">
                                               <span className="truncate font-bold text-white">
                                                 {b.name}
-                                                {b.isStriker ? <span className="text-[#38bdf8]"> *</span> : ''}
+                                                {b.isStriker ? <span className="text-[#f5cc2e]"> *</span> : ''}
                                               </span>
                                               {b.isCaptain && (
                                                 <span className="px-1 rounded bg-amber-500/25 border border-amber-400/50 text-amber-300 text-[8.5px] font-extrabold shrink-0">
@@ -6214,7 +6738,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                               if (xTicks[xTicks.length - 1] < Math.ceil(maxOv)) xTicks.push(Math.ceil(maxOv));
 
                               return (
-                                <div className="bg-[#0b181f] border-t border-white/15 px-3 py-2.5 space-y-2 text-[11px] tabular-nums">
+                                <div className="bg-[#14120a] border-t border-white/10 px-3 py-2.5 space-y-2 text-[11px] tabular-nums">
                                   {/* Legend */}
                                   <div className="flex items-center justify-between gap-2 text-[10px] font-bold">
                                     <div className="flex items-center gap-3">
@@ -6223,7 +6747,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                         {activeTeamLabel} · {activeInnsLabel} {activeScoreObj.main || '0/0'}
                                       </span>
                                       <span className="flex items-center gap-1 text-slate-300">
-                                        <span className="w-2.5 h-2.5 rounded-full border-2 border-white bg-[#0b181f] inline-block" />
+                                        <span className="w-2.5 h-2.5 rounded-full border-2 border-white bg-[#14120a] inline-block" />
                                         Wickets
                                       </span>
                                     </div>
@@ -6309,15 +6833,15 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
 
                                   {/* Compact CRR / RRR / Target Pills */}
                                   <div className="grid grid-cols-3 gap-2 text-center">
-                                    <div className="bg-[#10242e] rounded py-1.5 px-2">
+                                    <div className="bg-[#18150b] border border-white/10 rounded py-1.5 px-2">
                                       <div className="text-[9px] text-slate-400 uppercase font-bold">CRR</div>
-                                      <div className="text-[13px] font-extrabold text-[#22d3ee]">{sc?.crr || '0.00'}</div>
+                                      <div className="text-[13px] font-extrabold text-[#f5cc2e]">{sc?.crr || '0.00'}</div>
                                     </div>
-                                    <div className="bg-[#10242e] rounded py-1.5 px-2">
+                                    <div className="bg-[#18150b] border border-white/10 rounded py-1.5 px-2">
                                       <div className="text-[9px] text-slate-400 uppercase font-bold">RRR</div>
                                       <div className="text-[13px] font-extrabold text-amber-300">{sc?.rrr || '0.00'}</div>
                                     </div>
-                                    <div className="bg-[#10242e] rounded py-1.5 px-2">
+                                    <div className="bg-[#18150b] border border-white/10 rounded py-1.5 px-2">
                                       <div className="text-[9px] text-slate-400 uppercase font-bold">Target</div>
                                       <div className="text-[13px] font-extrabold text-emerald-300">{sc?.target || '—'}</div>
                                     </div>
@@ -6333,9 +6857,9 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                 ...stands.map((st) => Number(st.runs) || 0)
                               );
                               return (
-                                <div className="bg-[#0b181f] border-t border-white/15 max-h-[290px] overflow-y-auto px-2.5 py-2 space-y-2 text-[10.5px]">
+                                <div className="bg-[#14120a] border-t border-white/10 max-h-[290px] overflow-y-auto px-2.5 py-2 space-y-2 text-[10.5px]">
                                   <div className="flex items-center justify-between gap-2 flex-wrap">
-                                    <span className="px-2.5 py-1 rounded bg-[#0d3340] border border-[#22d3ee]/60 text-[#67e8f9] font-extrabold text-[10px] tabular-nums">
+                                    <span className="px-2.5 py-1 rounded bg-[#252110] border border-[#f5cc2e]/60 text-[#f5cc2e] font-extrabold text-[10px] tabular-nums">
                                       {activeTeamLabel} · {activeInnsLabel} {activeScoreObj.main || '0/0'}
                                     </span>
                                     <span className="text-[10px] text-slate-300 font-bold tabular-nums">
@@ -6351,7 +6875,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                         return (
                                           <div
                                             key={`ps-${idx}`}
-                                            className="rounded bg-[#10242e] border border-white/10 px-2.5 py-2 grid grid-cols-12 items-center gap-2 tabular-nums"
+                                            className="rounded bg-[#18150b] border border-white/10 px-2.5 py-2 grid grid-cols-12 items-center gap-2 tabular-nums"
                                           >
                                             {/* Batter 1 */}
                                             <div className="col-span-4 min-w-0">
@@ -6364,12 +6888,12 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                             </div>
                                             {/* Center Bar */}
                                             <div className="col-span-4 text-center">
-                                              <div className="font-extrabold text-[#67e8f9] text-[11px]">
+                                              <div className="font-extrabold text-[#f5cc2e] text-[11px]">
                                                 {st.runs} ({st.balls})
                                               </div>
                                               <div className="h-1.5 rounded-full bg-white/10 overflow-hidden my-1">
                                                 <div
-                                                  className="h-full bg-gradient-to-r from-[#22d3ee] to-[#3b82f6] rounded-full"
+                                                  className="h-full bg-gradient-to-r from-[#f5cc2e] to-[#eab308] rounded-full"
                                                   style={{ width: `${pct}%` }}
                                                 />
                                               </div>
@@ -6391,7 +6915,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                       })}
                                     </div>
                                   ) : sc?.batsmen && sc.batsmen.length > 0 ? (
-                                    <div className="rounded bg-[#10242e] border border-white/10 px-2.5 py-2 grid grid-cols-12 items-center gap-2 tabular-nums">
+                                    <div className="rounded bg-[#18150b] border border-white/10 px-2.5 py-2 grid grid-cols-12 items-center gap-2 tabular-nums">
                                       <div className="col-span-4 min-w-0">
                                         <div className="font-bold text-white truncate">{sc.batsmen[0].name}</div>
                                         <div className="text-[9.5px] text-slate-300">
@@ -6399,11 +6923,11 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                         </div>
                                       </div>
                                       <div className="col-span-4 text-center">
-                                        <div className="font-extrabold text-[#67e8f9] text-[11px]">
+                                        <div className="font-extrabold text-[#f5cc2e] text-[11px]">
                                           {sc.partnership || '—'}
                                         </div>
                                         <div className="h-1.5 rounded-full bg-white/10 overflow-hidden my-1">
-                                          <div className="h-full bg-[#22d3ee] rounded-full w-2/3" />
+                                          <div className="h-full bg-[#f5cc2e] rounded-full w-2/3" />
                                         </div>
                                         <div className="text-[9px] text-slate-400 font-semibold">
                                           Current stand{sc.extras ? ` · Ex ${sc.extras}` : ''}
@@ -6515,12 +7039,12 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                               );
 
                               return (
-                                <div className="bg-[#0b181f] border-t border-white/15 max-h-[340px] overflow-y-auto text-[10.5px]">
+                                <div className="bg-[#14120a] border-t border-white/10 max-h-[340px] overflow-y-auto text-[10.5px]">
                                   {renderTeamXiSection(teamACode, renderTeamFlagBadge(team1Display, teamACode), team1Players)}
                                   {renderTeamXiSection(teamBCode, renderTeamFlagBadge(team2Display, teamBCode), team2Players)}
 
                                   {/* Match Details Footer */}
-                                  <div className="px-2.5 py-2 border-t border-white/10 bg-[#0e1f27] space-y-1 text-[10px]">
+                                  <div className="px-2.5 py-2 border-t border-white/10 bg-[#18150b] space-y-1 text-[10px]">
                                     <div className="flex justify-between gap-2">
                                       <span className="text-slate-400 font-bold">Venue</span>
                                       <span className="text-right font-semibold text-slate-200 truncate">
@@ -6545,48 +7069,10 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                         )}
                       </div>
 
-                      {/* Bright Blue Tab Bar: ODDS | MATCHED BET (n) | TV Icon (matching screenshot) */}
-                      <div className="bg-[#0077c2] text-white grid grid-cols-12 items-stretch divide-x divide-white/25 border-t border-white/15">
-                        <button
-                          type="button"
-                          onClick={() => setMatchDetailTab('ODDS')}
-                          className={`col-span-4 py-2.5 text-[11.5px] sm:text-[12px] font-extrabold uppercase tracking-wide border-b-[3px] transition-colors ${
-                            matchDetailTab === 'ODDS'
-                              ? 'border-white text-white bg-[#0284c7]'
-                              : 'border-transparent text-white/85 hover:text-white'
-                          }`}
-                        >
-                          ODDS
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setMatchDetailTab('BETS')}
-                          className={`col-span-5 py-2.5 text-[11.5px] sm:text-[12px] font-extrabold uppercase tracking-wide border-b-[3px] transition-colors ${
-                            matchDetailTab === 'BETS'
-                              ? 'border-white text-white bg-[#0284c7]'
-                              : 'border-transparent text-white/85 hover:text-white'
-                          }`}
-                        >
-                          MATCHED BET ({matchOpenBets.length})
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void toggleMatchLiveTv(false)}
-                          title={matchTvOpen ? 'Hide Live TV' : 'Watch Live TV'}
-                          className={`col-span-3 py-2.5 flex items-center justify-center gap-1.5 border-b-[3px] transition-colors ${
-                            matchTvOpen
-                              ? 'border-[#fde047] bg-[#0e6b5c] text-white'
-                              : 'border-transparent text-white/95 hover:bg-white/10'
-                          }`}
-                        >
-                          <Monitor className="w-4 h-4" />
-                        </button>
-                      </div>
-
-                      {/* Expandable Live TV Player (Teal broadcast header + spinner/stall guard + Alt Player fallback) */}
+                      {/* Expandable Live TV Player (SDM obsidian header + spinner/stall guard + Alt Player fallback) */}
                       {matchTvOpen && (
-                        <div className="bg-[#061016] border-b border-slate-300 overflow-hidden">
-                          <div className="bg-[#0e6b5c] text-white px-3 py-1.5 flex items-center justify-between gap-2 text-[11.5px] font-bold">
+                        <div className="bg-[#0b0b0b] border-b border-[#f5cc2e]/25 overflow-hidden">
+                          <div className="bg-[#18150b] text-[#f5cc2e] px-3 py-1.5 flex items-center justify-between gap-2 text-[11.5px] font-bold border-b border-[#f5cc2e]/20">
                             <span className="truncate">{selectedMatch.title}</span>
                             <div className="flex items-center gap-2 shrink-0">
                               <span className="font-mono text-[10.5px] text-white/95 tabular-nums">{istHeaderDate}</span>
@@ -6656,7 +7142,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                         return next;
                                       });
                                     }}
-                                    className="absolute top-2.5 right-2.5 z-20 inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#0e6b5c]/90 hover:bg-[#0e6b5c] border border-white/25 text-white text-[10.5px] font-extrabold uppercase cursor-pointer"
+                                    className="absolute top-2.5 right-2.5 z-20 inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#18150b]/90 hover:bg-[#252110] border border-[#f5cc2e]/40 text-[#f5cc2e] text-[10.5px] font-extrabold uppercase cursor-pointer"
                                     title={matchTvMuted ? 'Unmute Live TV' : 'Mute Live TV'}
                                   >
                                     {matchTvMuted ? (
@@ -6707,7 +7193,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                   </div>
                                 )}
                               </div>
-                              <div className="bg-[#0b181f] text-slate-300 px-3 py-1 flex items-center justify-between gap-2 text-[10px]">
+                              <div className="bg-[#14120a] text-[#e5dec2] px-3 py-1 flex items-center justify-between gap-2 text-[10px]">
                                 <span className="truncate font-semibold">Live TV Stream</span>
                                 <button
                                   type="button"
@@ -6772,7 +7258,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                   allow="autoplay; encrypted-media; fullscreen; picture-in-picture"
                                 />
                               </div>
-                              <div className="bg-[#0b181f] text-slate-300 px-3 py-1 flex items-center justify-between gap-2 text-[10px]">
+                              <div className="bg-[#14120a] text-[#e5dec2] px-3 py-1 flex items-center justify-between gap-2 text-[10px]">
                                 <span className="truncate font-semibold">Live TV Stream</span>
                                 <button
                                   type="button"
@@ -6904,166 +7390,112 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                           )}
                         </div>
                       ) : (
-                        <div>
-                          {/* 1. Match Odds */}
-                          {renderClassicMarketCard(
-                            'mo',
-                            'Match Odds',
-                            'Min:100 Max:500k',
-                            selectedMatch.runners,
-                            'MO',
-                            true
-                          )}
+                        (() => {
+                          const allExtraMarkets = selectedMatch.extraMarkets || [];
+                          const isPostFancyMarket = (title: string): boolean => {
+                            const up = title.toUpperCase();
+                            return (
+                              up.includes('GAME WINNER') ||
+                              up.includes('GAME TO DEUCE') ||
+                              up.includes('POINT WINNER')
+                            );
+                          };
+                          const preFancyExtraMarkets = allExtraMarkets.filter((m) => !isPostFancyMarket(m.title));
+                          const postFancyExtraMarkets = allExtraMarkets.filter((m) => isPostFancyMarket(m.title));
 
-                          {/* 2. BOOKMAKER */}
-                          {bmList.length > 0 &&
-                            renderClassicMarketCard(
-                              'bm',
-                              'BOOKMAKER',
-                              'Min:100 Max:25k',
-                              bmList,
-                              'BM',
-                              true
-                            )}
+                          const groupOrder = [
+                            'Normal',
+                            'Over By Over',
+                            'W/P Market',
+                            'Odd/Even',
+                            'Meter',
+                            'Khado',
+                            'Extra',
+                          ] as const;
+                          type FancyGroupName = (typeof groupOrder)[number];
+                          const classifyFancyGroup = (fl: FancyLine): FancyGroupName => {
+                            const cat = (fl.category || '').toUpperCase();
+                            const title = (fl.title || '').toUpperCase();
+                            if (cat.includes('OVER BY OVER') || cat.includes('OVER_BY_OVER') || title.startsWith('ONLY ') && title.includes('OVER')) {
+                              return 'Over By Over';
+                            }
+                            if (cat.includes('W/P') || cat === 'WP' || cat.includes('WICKET')) return 'W/P Market';
+                            if (cat.includes('ODD') || cat.includes('EVEN')) return 'Odd/Even';
+                            if (cat.includes('METER')) return 'Meter';
+                            if (cat.includes('KHADO') || cat.includes('KHADDA') || cat.includes('KHADA')) return 'Khado';
+                            if (cat.includes('EXTRA') || cat.includes('XTRA') || cat.includes('FANCY1') || cat.includes('FANCY2') || cat.includes('PREMIUM')) {
+                              return 'Extra';
+                            }
+                            return 'Normal';
+                          };
+                          const groupedMap = new Map<FancyGroupName, FancyLine[]>();
+                          for (const g of groupOrder) groupedMap.set(g, []);
+                          for (const fl of allFancyLines) {
+                            const grp = classifyFancyGroup(fl);
+                            groupedMap.get(grp)!.push(fl);
+                          }
+                          const groupedFancySections = groupOrder
+                            .map((name) => ({ name, items: groupedMap.get(name) || [] }))
+                            .filter((sec) => sec.items.length > 0);
+                          const visibleFancySections =
+                            matchFancyCat === 'ALL'
+                              ? groupedFancySections
+                              : groupedFancySections.filter((sec) => sec.name === matchFancyCat);
 
-                          {/* 3. MINI BOOKMAKER */}
-                          {miniBmList.length > 0 &&
-                            renderClassicMarketCard(
-                              'minibm',
-                              (selectedMatch.miniBmTitle || 'MINI BOOKMAKER').toUpperCase(),
-                              'Min:100 Max:100k',
-                              miniBmList,
-                              'BM',
-                              true
-                            )}
-
-                          {/* 4. TOSS */}
-                          {tossList.length > 0 &&
-                            renderClassicMarketCard(
-                              'toss',
-                              'TOSS',
-                              'Min:100 Max:500k',
-                              tossList,
-                              'BM',
-                              false
-                            )}
-
-                          {/* 5. FANCY / PREMIUM Tabs & SESSIONS Table */}
-                          <div className="bg-black">
-                            <div className="grid grid-cols-2">
-                              <button
-                                type="button"
-                                onClick={() => setMatchFancyMode('FANCY')}
-                                className={`py-2 text-[12px] font-extrabold uppercase tracking-wide transition-colors ${
-                                  matchFancyMode === 'FANCY'
-                                    ? 'bg-[#f5cc2e] text-slate-950'
-                                    : 'bg-[#111] text-white hover:bg-[#1f1f1f]'
-                                }`}
-                              >
-                                FANCY ({allFancyLines.length})
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setMatchFancyMode('PREMIUM')}
-                                className={`py-2 text-[12px] font-extrabold uppercase tracking-wide transition-colors ${
-                                  matchFancyMode === 'PREMIUM'
-                                    ? 'bg-[#f5cc2e] text-slate-950'
-                                    : 'bg-[#111] text-white hover:bg-[#1f1f1f]'
-                                }`}
-                              >
-                                PREMIUM ({premiumFancyCount}){' '}
-                                <span className="ml-1 px-1 py-0.5 rounded bg-purple-700 text-white text-[9px] font-bold">
-                                  NEW
-                                </span>
-                              </button>
-                            </div>
-
-                            {matchFancyMode === 'FANCY' && (
-                              <div className="grid grid-cols-4 gap-px bg-slate-700 p-px">
-                                {fancyTabs.map((t) => {
-                                  const cnt = allFancyLines.filter((fl) => matchesFancyTab(fl, 'FANCY', t.key)).length;
-                                  return (
-                                    <button
-                                      key={t.key}
-                                      type="button"
-                                      onClick={() => setMatchFancyCat(t.key)}
-                                      className={`py-2 px-1 text-[9.5px] font-extrabold uppercase truncate transition-colors ${
-                                        matchFancyCat === t.key
-                                          ? 'bg-[#f5cc2e] text-slate-950'
-                                          : 'bg-black text-white hover:bg-neutral-900'
-                                      }`}
-                                    >
-                                      {t.label}{cnt > 0 ? ` (${cnt})` : ''}
-                                    </button>
-                                  );
-                                })}
+                          const renderFancyGroupSection = (sec: { name: string; items: FancyLine[] }) => (
+                            <div key={`fg-${sec.name}`} className="bg-white border-b border-slate-300 overflow-hidden">
+                              {/* SDM Section Header with aligned No (pink) / Yes (blue) columns */}
+                              <div className="flex items-stretch bg-[#252110] border-b border-[#f5cc2e]/25 text-white">
+                                <div className="flex-1 min-w-0 px-2.5 py-1.5 flex items-center gap-1.5">
+                                  <span className="text-[12.5px] sm:text-[13px] font-extrabold tracking-wide leading-none truncate text-[#f5cc2e]">
+                                    {sec.name}
+                                  </span>
+                                  <span className="text-[10px] font-bold text-[#e5dec2]/80 tabular-nums shrink-0">
+                                    ({sec.items.length})
+                                  </span>
+                                </div>
+                                <div className="w-[152px] sm:w-[196px] md:w-[228px] shrink-0 grid grid-cols-2 text-[11.5px] font-extrabold text-slate-950">
+                                  <div className="bg-[#faa9ba] flex items-center justify-center border-l border-white/60">No</div>
+                                  <div className="bg-[#72bbef] flex items-center justify-center border-l border-white/60">Yes</div>
+                                </div>
                               </div>
-                            )}
-
-                            <div className="grid grid-cols-12 items-center bg-[#9333ea] text-white text-[11.5px] font-bold">
-                              <div className="col-span-6 px-2.5 py-1.5 flex items-center justify-between">
-                                <span>
-                                  {matchFancyMode === 'PREMIUM' ? 'PREMIUM' : 'SESSIONS'} ({filteredFancyLines.length})
-                                </span>
-                                <span className="w-4 h-4 rounded-full bg-white text-[#9333ea] flex items-center justify-center text-[10px] font-extrabold">
-                                  i
-                                </span>
-                              </div>
-                              <div className="col-span-3 bg-white text-slate-950 py-1.5 text-center border-b border-slate-300">
-                                No
-                              </div>
-                              <div className="col-span-3 bg-white text-slate-950 py-1.5 text-center border-b border-l border-slate-300">
-                                Yes
-                              </div>
-                            </div>
-
-                            <div className="bg-white divide-y divide-slate-300">
-                              {filteredFancyLines.length > 0 ? (
-                                filteredFancyLines.map((fl) => {
+                              <div className="divide-y divide-slate-200">
+                                {sec.items.map((fl) => {
                                   const noOdds = Math.max(1.05, Math.round((1 + fl.noPrice / 100) * 100) / 100);
                                   const yesOdds = Math.max(1.05, Math.round((1 + fl.yesPrice / 100) * 100) / 100);
                                   const isSusp = Boolean(fl.locked) || (fl.noRun <= 0 && fl.yesRun <= 0);
+                                  const lockTxt =
+                                    selectedMatch.sport !== 'cricket' && String(fl.statusLabel || '').toUpperCase().includes('BALL')
+                                      ? 'SUSPENDED'
+                                      : fl.statusLabel || 'SUSPENDED';
                                   return (
                                     <div
                                       key={fl.id}
-                                      className="grid grid-cols-12 items-stretch min-h-[42px] bg-white"
+                                      className="flex items-stretch min-h-[44px] bg-white hover:bg-slate-50/70 transition-colors"
                                     >
-                                      <div className="col-span-6 px-2.5 py-2 flex items-center justify-between gap-2 min-w-0">
-                                        <div className="min-w-0">
-                                          <div className="text-[12px] font-bold text-slate-900 leading-tight truncate">
-                                            {fl.title}
-                                          </div>
-                                          <div className="text-[9px] text-slate-500 leading-tight mt-0.5">
-                                            Min:100 Max:50k
-                                          </div>
-                                        </div>
+                                      <div className="flex-1 min-w-0 px-2.5 py-1.5 flex items-center justify-between gap-2">
+                                        <span className="text-[12px] sm:text-[12.5px] font-bold text-slate-900 leading-tight truncate">
+                                          {fl.title}
+                                        </span>
                                         <span
-                                          title={fl.category ? `${fl.category} · Min:100 Max:50k` : 'Min:100 Max:50k'}
-                                          className="w-4 h-4 rounded-full bg-[#9333ea] text-white flex items-center justify-center text-[10px] font-extrabold shrink-0"
+                                          title={fl.category ? `${fl.category} · Min: 100 Max: 50K` : 'Min: 100 Max: 50K'}
+                                          className="w-4 h-4 rounded-full bg-[#252110] text-[#f5cc2e] flex items-center justify-center text-[9.5px] font-extrabold shrink-0"
                                         >
                                           i
                                         </span>
                                       </div>
                                       {isSusp ? (
-                                        <div className="col-span-6 relative grid grid-cols-2">
-                                          <div className="bg-[#faa9ba]/45 border-l border-white flex flex-col items-center justify-center py-1 text-slate-600 text-[11px]">
-                                            <span>-</span>
-                                            <span className="text-[9px]">0.0</span>
-                                          </div>
-                                          <div className="bg-[#72bbef]/45 border-l border-white flex flex-col items-center justify-center py-1 text-slate-600 text-[11px]">
-                                            <span>-</span>
-                                            <span className="text-[9px]">0.0</span>
-                                          </div>
-                                          <div className="absolute inset-0 bg-slate-900/25 flex items-center justify-center pointer-events-none">
-                                            <span className="text-[11px] font-extrabold tracking-wide text-red-600 drop-shadow-[0_1px_0_rgba(255,255,255,0.9)] uppercase">
-                                              {selectedMatch.sport !== 'cricket' && String(fl.statusLabel || '').toUpperCase().includes('BALL')
-                                                ? 'SUSPENDED'
-                                                : fl.statusLabel || 'SUSPENDED'}
+                                        <div className="relative w-[152px] sm:w-[196px] md:w-[228px] shrink-0 grid grid-cols-2">
+                                          <div className="bg-[#faa9ba]/35 border-l border-white/60 flex items-center justify-center text-slate-500 text-[11px]">-</div>
+                                          <div className="bg-[#72bbef]/35 border-l border-white/60 flex items-center justify-center text-slate-500 text-[11px]">-</div>
+                                          <div className="absolute inset-0 bg-[#2b2d30]/75 flex items-center justify-center pointer-events-none">
+                                            <span className="text-[10.5px] sm:text-[11.5px] font-black tracking-wider text-[#ff2b2b] uppercase">
+                                              {lockTxt}
                                             </span>
                                           </div>
                                         </div>
                                       ) : (
-                                        <>
+                                        <div className="w-[152px] sm:w-[196px] md:w-[228px] shrink-0 grid grid-cols-2">
                                           <button
                                             type="button"
                                             disabled={fl.noRun <= 0}
@@ -7084,13 +7516,13 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                                 { marketId: fl.id, selectionId: fl.id }
                                               )
                                             }
-                                            className="col-span-3 bg-[#faa9ba] hover:bg-[#f78da4] border-l border-white text-slate-950 flex flex-col items-center justify-center py-1 font-mono tabular-nums disabled:opacity-50"
+                                            className="bg-[#faa9ba] hover:bg-[#f78da4] active:bg-[#f3728d] border-l border-white text-slate-950 flex flex-col items-center justify-center py-1 font-mono tabular-nums disabled:opacity-60 transition-colors"
                                           >
                                             <span className="text-[13px] font-extrabold leading-tight">
                                               {fl.noRun > 0 ? fl.noRun : '-'}
                                             </span>
                                             <span className="text-[9.5px] font-semibold text-slate-800 leading-tight">
-                                              {fl.noRun > 0 ? fl.noPrice : '0.0'}
+                                              {fl.noRun > 0 ? fl.noPrice : ''}
                                             </span>
                                           </button>
                                           <button
@@ -7113,35 +7545,149 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                                 { marketId: fl.id, selectionId: fl.id }
                                               )
                                             }
-                                            className="col-span-3 bg-[#72bbef] hover:bg-[#52acee] border-l border-white text-slate-950 flex flex-col items-center justify-center py-1 font-mono tabular-nums disabled:opacity-50"
+                                            className="bg-[#72bbef] hover:bg-[#52acee] active:bg-[#3a9ee8] border-l border-white text-slate-950 flex flex-col items-center justify-center py-1 font-mono tabular-nums disabled:opacity-60 transition-colors"
                                           >
                                             <span className="text-[13px] font-extrabold leading-tight">
                                               {fl.yesRun > 0 ? fl.yesRun : '-'}
                                             </span>
                                             <span className="text-[9.5px] font-semibold text-slate-800 leading-tight">
-                                              {fl.yesRun > 0 ? fl.yesPrice : '0.0'}
+                                              {fl.yesRun > 0 ? fl.yesPrice : ''}
                                             </span>
                                           </button>
-                                        </>
+                                        </div>
                                       )}
                                     </div>
                                   );
-                                })
-                              ) : (
-                                <div className="px-4 py-5 text-center text-xs text-slate-500">
-                                  No live sessions open in this category right now.
+                                })}
+                              </div>
+                            </div>
+                          );
+
+                          return (
+                            <div className="bg-[#14120a] space-y-1.5">
+                              {/* 1. MATCH_ODDS (3-level Back/Lay ladder) */}
+                              {selectedMatch.runners.length > 0 &&
+                                renderClassicMarketCard(
+                                  'mo',
+                                  'MATCH_ODDS',
+                                  formatMarketLimit(selectedMatch.moMin, selectedMatch.moMax, 'Min: 100 Max: 5L'),
+                                  selectedMatch.runners,
+                                  'MO',
+                                  true,
+                                  { marketId: selectedMatch.moMarketId, forceDepth: true }
+                                )}
+
+                              {/* 2. Bookmaker */}
+                              {bmList.length > 0 &&
+                                renderClassicMarketCard(
+                                  'bm',
+                                  'Bookmaker',
+                                  formatMarketLimit(selectedMatch.bmMin, selectedMatch.bmMax, 'Min: 100 Max: 25K'),
+                                  bmList,
+                                  'BM',
+                                  true,
+                                  { marketId: selectedMatch.bmMarketId }
+                                )}
+
+                              {/* 3. Mini Bookmaker */}
+                              {miniBmList.length > 0 &&
+                                renderClassicMarketCard(
+                                  'minibm',
+                                  selectedMatch.miniBmTitle || 'Mini Bookmaker',
+                                  formatMarketLimit(selectedMatch.miniBmMin, selectedMatch.miniBmMax, 'Min: 100 Max: 1L'),
+                                  miniBmList,
+                                  'BM',
+                                  true
+                                )}
+
+                              {/* 4. TOSS */}
+                              {tossList.length > 0 &&
+                                renderClassicMarketCard(
+                                  'toss',
+                                  'TOSS',
+                                  formatMarketLimit(selectedMatch.tossMin, selectedMatch.tossMax, 'Min: 100 Max: 5L'),
+                                  tossList,
+                                  'BM',
+                                  false
+                                )}
+
+                              {/* 5. Extra Exchange Markets (Football: OVER_UNDER, Next Goal, BTTS; Tennis: BM 1st/2nd Set Winner) */}
+                              {preFancyExtraMarkets.map((em) =>
+                                renderClassicMarketCard(
+                                  `ex-${em.id}`,
+                                  em.title,
+                                  formatMarketLimit(em.min, em.max, em.marketType === 'BM' ? 'Min: 100 Max: 1L' : 'Max: 50K'),
+                                  em.runners,
+                                  em.marketType,
+                                  false,
+                                  { marketId: em.id, forceDepth: Boolean(em.hasDepth), allowCashout: false }
+                                )
+                              )}
+
+                              {/* 6. Grouped Fancy / Session Sections (Normal, Over By Over, W/P Market, Odd/Even, Meter, Khado, Extra) */}
+                              {groupedFancySections.length > 1 && (
+                                <div className="bg-[#14120a] px-2 py-1.5 flex items-center gap-1.5 overflow-x-auto [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden">
+                                  <button
+                                    type="button"
+                                    onClick={() => setMatchFancyCat('ALL')}
+                                    className={`px-2.5 py-1 rounded text-[10.5px] font-extrabold uppercase whitespace-nowrap shrink-0 transition-colors ${
+                                      matchFancyCat === 'ALL'
+                                        ? 'bg-[#f5cc2e] text-[#14120a]'
+                                        : 'bg-[#252110] text-[#e5dec2] hover:bg-[#403513]'
+                                    }`}
+                                  >
+                                    All ({allFancyLines.length})
+                                  </button>
+                                  {groupedFancySections.map((sec) => (
+                                    <button
+                                      key={`chip-${sec.name}`}
+                                      type="button"
+                                      onClick={() => setMatchFancyCat(sec.name)}
+                                      className={`px-2.5 py-1 rounded text-[10.5px] font-extrabold uppercase whitespace-nowrap shrink-0 transition-colors ${
+                                        matchFancyCat === sec.name
+                                          ? 'bg-[#f5cc2e] text-[#14120a]'
+                                          : 'bg-[#252110] text-[#e5dec2] hover:bg-[#403513]'
+                                      }`}
+                                    >
+                                      {sec.name} ({sec.items.length})
+                                    </button>
+                                  ))}
                                 </div>
                               )}
+
+                              {visibleFancySections.map(renderFancyGroupSection)}
+
+                              {/* 7. Post-Fancy Extra Markets (Tennis: Game Winner, Game To Deuce, Point Winner) */}
+                              {postFancyExtraMarkets.map((em) =>
+                                renderClassicMarketCard(
+                                  `ex-${em.id}`,
+                                  em.title,
+                                  formatMarketLimit(em.min, em.max, 'Max: 1L'),
+                                  em.runners,
+                                  em.marketType,
+                                  false,
+                                  { marketId: em.id, forceDepth: Boolean(em.hasDepth), allowCashout: false }
+                                )
+                              )}
+
+                              {selectedMatch.runners.length === 0 &&
+                                bmList.length === 0 &&
+                                allExtraMarkets.length === 0 &&
+                                allFancyLines.length === 0 && (
+                                  <div className="bg-white px-4 py-8 text-center text-xs font-semibold text-slate-500">
+                                    No live markets open for this match right now.
+                                  </div>
+                                )}
                             </div>
-                          </div>
-                        </div>
+                          );
+                        })()
                       )}
                     </section>
                   );
                 })()
               )}
 
-              {activeBottomTab !== 'casino' && (
+              {activeBottomTab !== 'casino' && !selectedMatch && (
                 (() => {
                   const isHomeThreeRowView =
                     activeBottomTab === 'home' && selectedSport === 'all';
