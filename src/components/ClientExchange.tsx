@@ -83,7 +83,7 @@ import { ChangePasswordModal, ForcedPasswordChangeScreen, ProfileSettingsModal }
 import { PROMO_IMAGES } from './SportArtwork';
 import { WinzillLogo } from './WinzillLogo';
 
-const DEFAULT_BUTTON_VALUES = [100, 500, 1000, 5000, 10000, 25000, 50000];
+const DEFAULT_BUTTON_VALUES = [100, 500, 1000, 2000, 5000, 10000, 25000, 50000];
 
 function sanitizeExternalHref(raw?: string | null, allowRelative = false): string {
   const val = String(raw || '').trim();
@@ -264,9 +264,12 @@ interface BetSlipSelection {
   runner: OddsRunner;
   side: 'BACK' | 'LAY';
   odds: number;
+  initialOdds: number;
   marketType: 'MO' | 'BM' | 'FANCY';
   marketId?: string;
   selectionId?: string;
+  marketTitle?: string;
+  marketRunners?: OddsRunner[];
 }
 
 type BottomNavTab = 'sportsbook' | 'inplay' | 'home' | 'casino' | 'preferences';
@@ -2699,7 +2702,8 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
     match: MatchMarket,
     marketType: 'MO' | 'BM',
     includePreviewSlip: boolean,
-    customRunners?: OddsRunner[]
+    customRunners?: OddsRunner[],
+    marketId?: string
   ): Record<string, { current: number; projected: number }> => {
     const targetRunners =
       customRunners && customRunners.length > 0
@@ -2711,8 +2715,21 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
     for (const r of targetRunners) {
       map[r.name] = { current: 0, projected: 0 };
     }
+    const primaryId = marketType === 'MO' ? match.moMarketId : match.bmMarketId;
+    const matchesMarketScope = (betMarketId?: string): boolean => {
+      if (marketId) {
+        if (betMarketId) return betMarketId === marketId;
+        return !primaryId || primaryId === marketId;
+      }
+      if (!betMarketId) return true;
+      return primaryId ? betMarketId === primaryId : true;
+    };
     const matchOpenBets = openMatchedBets.filter(
-      (b) => b.matchId === match.id && b.marketType === marketType && !b.cashoutLocked
+      (b) =>
+        b.matchId === match.id &&
+        b.marketType === marketType &&
+        !b.cashoutLocked &&
+        matchesMarketScope(b.marketId)
     );
     for (const b of matchOpenBets) {
       for (const r of targetRunners) {
@@ -2734,6 +2751,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
       betSlip &&
       betSlip.match.id === match.id &&
       betSlip.marketType === marketType &&
+      matchesMarketScope(betSlip.marketId) &&
       Number.isFinite(stake) &&
       stake > 0
     ) {
@@ -3160,7 +3178,12 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
     side: 'BACK' | 'LAY',
     marketType: 'MO' | 'BM' | 'FANCY' = 'MO',
     customOdds?: number,
-    meta?: { marketId?: string; selectionId?: string }
+    meta?: {
+      marketId?: string;
+      selectionId?: string;
+      marketTitle?: string;
+      marketRunners?: OddsRunner[];
+    }
   ) => {
     if (match.betLocked) return;
     const odds = customOdds ?? (side === 'BACK' ? runner.backPrice : runner.layPrice);
@@ -3168,14 +3191,26 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
       meta?.marketId ||
       (marketType === 'MO' ? match.moMarketId : marketType === 'BM' ? match.bmMarketId : undefined);
     const resolvedSelectionId = meta?.selectionId || runner.selectionId;
+    const resolvedRunners =
+      meta?.marketRunners ||
+      (marketType === 'MO'
+        ? match.runners
+        : marketType === 'BM'
+        ? match.bmRunners && match.bmRunners.length > 0
+          ? match.bmRunners
+          : getBookmakerRunners(match)
+        : undefined);
     const nextSlip: BetSlipSelection = {
       match,
       runner,
       side,
       odds,
+      initialOdds: odds,
       marketType,
       ...(resolvedMarketId ? { marketId: resolvedMarketId } : {}),
       ...(resolvedSelectionId ? { selectionId: resolvedSelectionId } : {}),
+      ...(meta?.marketTitle ? { marketTitle: meta.marketTitle } : {}),
+      ...(resolvedRunners ? { marketRunners: resolvedRunners } : {}),
     };
     setBetSlip(nextSlip);
     setSidebarTab('betslip');
@@ -3183,6 +3218,8 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
     if (oneClickEnabled && clientAccount && authToken && oneClickStake >= 100) {
       setStake(oneClickStake);
       void submitDirectBet(nextSlip, oneClickStake);
+    } else {
+      setStake(0);
     }
   };
 
@@ -5137,7 +5174,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                       ? matchOpenBets.filter((b) => b.marketType === marketType && !b.cashoutLocked)
                       : [];
                     const marketBook = showBookPos
-                      ? computeMatchRunnerBook(selectedMatch, marketType, true, runnersList)
+                      ? computeMatchRunnerBook(selectedMatch, marketType, true, runnersList, opts?.marketId)
                       : null;
                     const cashoutState = showCornerCashout
                       ? getMarketDiamondCashoutState(eligibleCashoutBets, marketType, runnersList, 100)
@@ -5324,6 +5361,8 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                             {
                                               ...(resolvedMeta || {}),
                                               ...(runner.selectionId ? { selectionId: runner.selectionId } : {}),
+                                              marketTitle: title,
+                                              marketRunners: runnersList,
                                             }
                                           )
                                         }
@@ -5357,6 +5396,8 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                             {
                                               ...(resolvedMeta || {}),
                                               ...(runner.selectionId ? { selectionId: runner.selectionId } : {}),
+                                              marketTitle: title,
+                                              marketRunners: runnersList,
                                             }
                                           )
                                         }
@@ -5389,6 +5430,8 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                         {
                                           ...(resolvedMeta || {}),
                                           ...(runner.selectionId ? { selectionId: runner.selectionId } : {}),
+                                          marketTitle: title,
+                                          marketRunners: runnersList,
                                         }
                                       )
                                     }
@@ -5418,6 +5461,8 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                         {
                                           ...(resolvedMeta || {}),
                                           ...(runner.selectionId ? { selectionId: runner.selectionId } : {}),
+                                          marketTitle: title,
+                                          marketRunners: runnersList,
                                         }
                                       )
                                     }
@@ -7619,7 +7664,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                   formatMarketLimit(em.min, em.max, em.marketType === 'BM' ? 'Min: 100 Max: 1L' : 'Max: 50K'),
                                   em.runners,
                                   em.marketType,
-                                  false,
+                                  true,
                                   { marketId: em.id, forceDepth: Boolean(em.hasDepth), allowCashout: false }
                                 )
                               )}
@@ -7665,7 +7710,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                   formatMarketLimit(em.min, em.max, 'Max: 1L'),
                                   em.runners,
                                   em.marketType,
-                                  false,
+                                  true,
                                   { marketId: em.id, forceDepth: Boolean(em.hasDepth), allowCashout: false }
                                 )
                               )}
@@ -8510,81 +8555,264 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
       </>
       )}
 
-      {/* On-Demand Floating Bet Slip Drawer (Desktop, Tablet & Mobile — only visible when odds clicked) */}
-      {betSlip && (
-        <div className="fixed inset-x-0 bottom-14 lg:bottom-4 lg:inset-x-auto lg:right-5 lg:w-[400px] lg:rounded-xl z-40 bg-[#252110] border-t-2 lg:border-2 border-[#f5cc2e] p-3.5 md:px-5 shadow-2xl">
-          <div className="max-w-2xl mx-auto space-y-2.5">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs md:text-sm font-bold text-white truncate">
-                {betSlip.side} {betSlip.runner.name} @ <span className="font-mono text-[#f5cc2e]">{betSlip.odds}</span>
+      {/* On-Demand Place Bet Panel (Classic Back/Lay layout with SDM Header & Live Runner Profit Projection) */}
+      {betSlip && (() => {
+        const isLay = betSlip.side === 'LAY';
+        const isFancy = betSlip.marketType === 'FANCY';
+        const slipRunners =
+          betSlip.marketRunners && betSlip.marketRunners.length > 0
+            ? betSlip.marketRunners
+            : betSlip.marketType === 'BM'
+            ? betSlip.match.bmRunners && betSlip.match.bmRunners.length > 0
+              ? betSlip.match.bmRunners
+              : getBookmakerRunners(betSlip.match)
+            : betSlip.match.runners;
+        const slipBook =
+          !isFancy
+            ? computeMatchRunnerBook(
+                betSlip.match,
+                betSlip.marketType === 'BM' ? 'BM' : 'MO',
+                true,
+                slipRunners,
+                betSlip.marketId
+              )
+            : null;
+        const getExchangeTick = (val: number, dir: 1 | -1): number => {
+          const v = Number(val) || 1.01;
+          const ref = dir === -1 ? v - 0.0001 : v;
+          const step =
+            ref < 2 ? 0.01 :
+            ref < 3 ? 0.02 :
+            ref < 4 ? 0.05 :
+            ref < 6 ? 0.1 :
+            ref < 10 ? 0.2 :
+            ref < 20 ? 0.5 : 1;
+          const next = Math.max(1.01, Math.round((v + dir * step) * 100) / 100);
+          return next;
+        };
+        const stepOdds = (dir: 1 | -1) => {
+          if (isFancy) return;
+          setBetSlip((prev) => (prev ? { ...prev, odds: getExchangeTick(prev.odds, dir) } : null));
+        };
+
+        return (
+          <div className="fixed inset-x-0 bottom-14 lg:bottom-4 lg:inset-x-auto lg:right-5 lg:w-[420px] z-40 rounded-t-lg lg:rounded-lg overflow-hidden shadow-2xl border border-[#f5cc2e]/45 max-h-[82dvh] overflow-y-auto">
+            {/* SDM Obsidian & Gold Header Bar */}
+            <div className="bg-[#252110] text-white px-3.5 py-2.5 flex items-center justify-between gap-2 border-b border-[#f5cc2e]/30">
+              <span className="text-[14px] font-extrabold tracking-wide text-[#f5cc2e]">
+                Place Bet
               </span>
               <button
                 type="button"
                 onClick={() => setBetSlip(null)}
-                className="p-1.5 text-[#c7bfa2] hover:text-white shrink-0"
+                aria-label="Close Place Bet"
+                className="p-1 rounded text-white/90 hover:text-[#f5cc2e] hover:bg-white/10 transition-colors shrink-0"
               >
-                <X className="w-4 h-4" />
+                <X className="w-5 h-5" />
               </button>
             </div>
-            <div className="grid grid-cols-4 sm:grid-cols-8 gap-1.5">
-              {effectiveButtonValues.map((amt) => (
-                <button
-                  key={amt}
-                  type="button"
-                  onClick={() => setStake(amt)}
-                  className={`py-2 rounded text-[11px] font-mono font-bold transition-colors ${
-                    stake === amt
-                      ? 'bg-[#f5cc2e] text-[#14120a]'
-                      : 'bg-[#362f14] text-[#e5dec2] hover:bg-[#f5cc2e] hover:text-[#14120a]'
+
+            {/* Classic Back (Blue) / Lay (Pink) Body */}
+            <div className={`${isLay ? 'bg-[#faa9ba]' : 'bg-[#72bbef]'} px-2.5 pt-2 pb-2.5 space-y-2 text-[#14120a]`}>
+              {/* Runner Title + Live Profit */}
+              <div className="flex items-center justify-between gap-2 px-0.5">
+                <span className="text-[13.5px] font-extrabold text-[#14120a] truncate">
+                  {betSlip.runner.name}
+                </span>
+                <span className="text-[13px] font-bold text-[#14120a] shrink-0 tabular-nums">
+                  Profit:{' '}
+                  <span className="font-mono font-extrabold">
+                    {potentialProfit > 0 ? potentialProfit.toLocaleString() : '0'}
+                  </span>
+                </span>
+              </div>
+
+              {/* Inner Controls Card: Odds / Amount + 8 Quick-Stake Buttons + 4 Action Buttons */}
+              <div className="bg-white/35 rounded p-2 space-y-2">
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <div className="text-[12px] font-bold text-[#14120a] text-center mb-1">
+                      Odds
+                    </div>
+                    <div className="flex items-stretch h-10">
+                      <button
+                        type="button"
+                        disabled={isFancy}
+                        onClick={() => stepOdds(-1)}
+                        aria-label="Decrease odds"
+                        className="w-9 bg-[#364152] hover:bg-[#252110] hover:text-[#f5cc2e] text-white font-black text-base rounded-l flex items-center justify-center disabled:opacity-45 shrink-0 transition-colors"
+                      >
+                        −
+                      </button>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="1.01"
+                        readOnly={isFancy}
+                        value={betSlip.odds}
+                        onChange={(e) => {
+                          if (isFancy) return;
+                          const val = Number(e.target.value);
+                          if (Number.isFinite(val) && val > 0) {
+                            setBetSlip((prev) => (prev ? { ...prev, odds: Math.round(val * 100) / 100 } : null));
+                          }
+                        }}
+                        className="w-full min-w-0 bg-white border-y border-slate-400 text-center font-mono font-extrabold text-[14px] text-[#14120a] tabular-nums focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        disabled={isFancy}
+                        onClick={() => stepOdds(1)}
+                        aria-label="Increase odds"
+                        className="w-9 bg-[#364152] hover:bg-[#252110] hover:text-[#f5cc2e] text-white font-black text-base rounded-r flex items-center justify-center disabled:opacity-45 shrink-0 transition-colors"
+                      >
+                        +
+                      </button>
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[12px] font-bold text-[#14120a] text-center mb-1">
+                      Amount
+                    </div>
+                    <input
+                      type="number"
+                      min={0}
+                      step={100}
+                      placeholder="0"
+                      value={stake > 0 ? stake : ''}
+                      onChange={(e) => setStake(Math.max(0, Number(e.target.value) || 0))}
+                      className="w-full h-10 px-2.5 rounded bg-white border border-slate-400 text-center font-mono font-extrabold text-[14px] text-[#14120a] tabular-nums placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#252110]"
+                    />
+                  </div>
+                </div>
+
+                {/* 4x2 Additive Quick-Stake Buttons */}
+                <div className="grid grid-cols-4 gap-1.5">
+                  {effectiveButtonValues.slice(0, 8).map((amt) => (
+                    <button
+                      key={amt}
+                      type="button"
+                      onClick={() => setStake((prev) => (Number.isFinite(prev) ? prev : 0) + amt)}
+                      className="min-h-[38px] rounded bg-[#434f63] hover:bg-[#252110] hover:text-[#f5cc2e] active:scale-[0.98] text-white text-[12.5px] font-mono font-extrabold tabular-nums transition-colors"
+                    >
+                      +{amt >= 1000 ? `${amt / 1000}k` : amt}
+                    </button>
+                  ))}
+                </div>
+
+                {/* 4-Column Action Row: Clear | Edit | Reset | Place Bet */}
+                <div className="grid grid-cols-4 gap-1.5 pt-0.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setStake(0);
+                      setBetFeedback(null);
+                    }}
+                    className="min-h-[40px] rounded text-[#0b4fd6] hover:text-[#08389b] underline text-[13px] font-extrabold flex items-center justify-center transition-colors"
+                  >
+                    Clear
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setButtonValuesDraft(effectiveButtonValues);
+                      setButtonValuesMsg(null);
+                      setClientToolModal('buttonValues');
+                    }}
+                    className="min-h-[40px] rounded bg-[#007a8c] hover:bg-[#006170] text-white text-[13px] font-extrabold flex items-center justify-center shadow-sm transition-colors"
+                  >
+                    Edit
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setStake(0);
+                      setBetSlip((prev) => (prev ? { ...prev, odds: prev.initialOdds } : null));
+                      setBetFeedback(null);
+                    }}
+                    className="min-h-[40px] rounded bg-[#c8102e] hover:bg-[#a60c25] text-white text-[13px] font-extrabold flex items-center justify-center shadow-sm transition-colors"
+                  >
+                    Reset
+                  </button>
+                  <button
+                    type="button"
+                    disabled={betSubmitting || stake < 100}
+                    onClick={handlePlaceBet}
+                    className="min-h-[40px] rounded bg-[#4f9a38] hover:bg-[#3f822b] disabled:opacity-65 disabled:cursor-not-allowed text-white text-[13px] font-extrabold flex items-center justify-center whitespace-nowrap shadow-sm transition-colors"
+                  >
+                    {betSubmitting ? 'Sending...' : 'Place Bet'}
+                  </button>
+                </div>
+              </div>
+
+              {/* Bottom Live Runner Profit / Loss Preview Box */}
+              <div className="bg-white/35 rounded px-2.5 py-2 space-y-1.5">
+                {isFancy ? (
+                  <>
+                    <div className="flex items-center justify-between gap-2 text-[12.5px] font-bold text-[#14120a] tabular-nums">
+                      <span className="truncate">
+                        If {isLay ? 'NO (Pass)' : 'YES (Pass)'}
+                      </span>
+                      <span className={stake > 0 ? 'text-emerald-800 font-mono font-extrabold' : 'text-slate-600 font-mono'}>
+                        {stake > 0 ? `+${potentialProfit.toLocaleString()}` : '0'}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2 text-[12.5px] font-bold text-[#14120a] tabular-nums">
+                      <span className="truncate">
+                        If {isLay ? 'YES (Loss)' : 'NO (Loss)'}
+                      </span>
+                      <span className={stake > 0 ? 'text-rose-800 font-mono font-extrabold' : 'text-slate-600 font-mono'}>
+                        {stake > 0 ? `-${liability.toLocaleString()}` : '0'}
+                      </span>
+                    </div>
+                  </>
+                ) : (
+                  slipRunners.map((r) => {
+                    const pos = slipBook ? slipBook[r.name] : { current: 0, projected: 0 };
+                    const hasCurr = pos.current !== 0;
+                    const hasStake = stake > 0;
+                    return (
+                      <div
+                        key={`slip-pos-${r.selectionId || r.name}`}
+                        className="flex items-center justify-between gap-2 text-[12.5px] font-bold text-[#14120a] tabular-nums"
+                      >
+                        <span className="truncate">{r.name}</span>
+                        <div className="flex items-center gap-1.5 shrink-0 font-mono text-[12px]">
+                          {hasCurr && (
+                            <span className={pos.current >= 0 ? 'text-emerald-800 font-extrabold' : 'text-rose-800 font-extrabold'}>
+                              {pos.current >= 0 ? `+${pos.current.toLocaleString()}` : pos.current.toLocaleString()}
+                            </span>
+                          )}
+                          {hasStake && (
+                            <>
+                              {hasCurr && <span className="text-[#14120a] font-bold">→</span>}
+                              <span className={pos.projected >= 0 ? 'text-emerald-800 font-black' : 'text-rose-800 font-black'}>
+                                {pos.projected >= 0 ? `+${pos.projected.toLocaleString()}` : pos.projected.toLocaleString()}
+                              </span>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+
+              {betFeedback && (
+                <div
+                  className={`px-2.5 py-1.5 rounded text-xs font-bold ${
+                    betFeedback.type === 'ok'
+                      ? 'bg-emerald-900/90 text-emerald-100'
+                      : 'bg-rose-900/90 text-rose-100'
                   }`}
                 >
-                  {amt >= 1000 ? `${amt / 1000}K` : amt}
-                </button>
-              ))}
-              <button
-                type="button"
-                onClick={() =>
-                  setStake(
-                    clientAccount
-                      ? Math.max(100, Math.floor(clientAccount.chips / (betSlip.side === 'LAY' ? Math.max(0.1, betSlip.odds - 1) : 1)))
-                      : 5000
-                  )
-                }
-                className="py-2 rounded bg-emerald-600/85 hover:bg-emerald-500 text-white text-[11px] font-bold"
-              >
-                MAX
-              </button>
+                  {betFeedback.text}
+                </div>
+              )}
             </div>
-            <div className="flex items-center justify-between text-[11px] font-mono tabular-nums px-0.5">
-              <span className="text-emerald-400 font-bold">Profit: +{potentialProfit.toLocaleString()}</span>
-              <span className="text-rose-400 font-bold">Liability: -{liability.toLocaleString()}</span>
-            </div>
-            <div className="flex items-center gap-2">
-              <input
-                type="number"
-                min={100}
-                step={100}
-                value={stake}
-                onChange={(e) => setStake(Math.max(0, Number(e.target.value)))}
-                className="flex-1 min-h-[42px] px-3 py-2 rounded-lg bg-[#14120a] border border-white/20 text-white font-mono text-sm tabular-nums"
-              />
-              <button
-                type="button"
-                disabled={betSubmitting}
-                onClick={handlePlaceBet}
-                className="min-h-[42px] px-5 py-2 rounded-lg bg-[#f5cc2e] text-[#14120a] text-xs md:text-sm font-bold whitespace-nowrap"
-              >
-                {betSubmitting ? 'Sending...' : 'Place Bet'}
-              </button>
-            </div>
-            {betFeedback && (
-              <div className={`text-xs font-medium ${betFeedback.type === 'ok' ? 'text-emerald-300' : 'text-rose-300'}`}>
-                {betFeedback.text}
-              </div>
-            )}
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Mobile Bottom Navigation Bar */}
       {!activeBetnexSession && (
