@@ -16459,12 +16459,12 @@ async function startServer(): Promise<void> {
         return 'upstream';
       }
     })();
-    const alreadyHasShim = /data-wz-tv-shim=["']?1["']?|wz-tv-diag|function fmtU\(u\)\{try\{var s=String\(u\|\|''\);if\(s\.indexOf\('\/api\/diamond\/sports\/tv-asset'\)/i.test(cleaned);
+    const alreadyHasShim = /data-wz-tv-shim=["']?1["']?|wz-tv-diag|function isTelem\(u\)/i.test(cleaned);
     if (alreadyHasShim) {
       return cleaned;
     }
-    const tvStyle = `<style>html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#000}</style>`;
-    const shim = `<script data-wz-tv-shim="1">(function(){var B=${JSON.stringify(effectiveBase)};var H=${JSON.stringify(safeOriginLabel)};var DH=${JSON.stringify(diamondHost)};var ALLOW_SAME=${allowDirectSameHostIframe ? 'true' : 'false'};var PUB=['cdn.jsdelivr.net','cdnjs.cloudflare.com','unpkg.com','fonts.googleapis.com','fonts.gstatic.com','vjs.zencdn.net','cdn.plyr.io','ajax.googleapis.com','code.jquery.com','g.alicdn.com'];var TELEM=/log\\.aliyuncs\\.com|\\/logstores\\/|\\/cdn-cgi\\/rum|cloudflareinsights|google-analytics|sentry\\.io/i;var errs=[];function fmtU(u){try{var s=String(u||'');if(s.indexOf('/api/diamond/sports/tv-asset')>=0&&s.indexOf('u=')>=0){var uu=new URLSearchParams(s.split('?')[1]).get('u');if(uu)s=uu;}var p=new URL(s,B);return (p.hostname+p.pathname).slice(0,72);}catch(e){return String(u||'').split('?')[0].slice(-60);}}function isTelem(u){try{return TELEM.test(String(u||''));}catch(e){return false;}}function logE(t){try{t=String(t||'').replace(/key=[^&\\s]+/gi,'key=[x]').slice(0,140);if(!t||TELEM.test(t))return;if(errs.indexOf(t)<0&&errs.length<6)errs.push(t);}catch(e){}}function rw(u,keepDirectIframe){try{if(!u||typeof u!=='string')return u;if(/^\\s*(?:data:|blob:|javascript:|mailto:|#)/i.test(u))return u;if(u.indexOf('/api/diamond/sports/tv-asset')===0||u.indexOf('/api/v/stream-relay')===0)return u;var p=new URL(u,B);if(p.protocol!=='http:'&&p.protocol!=='https:')return u;var hl=p.hostname.toLowerCase();if((hl===window.location.hostname.toLowerCase()||hl===DH)&&p.pathname.indexOf('/api/v/stream-relay')===0){return p.pathname+p.search;}if(PUB.indexOf(hl)>=0)return p.toString();if(keepDirectIframe&&p.protocol==='https:'&&(hl!==DH||ALLOW_SAME)&&!/[?&](?:key|api_key)=/i.test(p.search))return p.toString();p.searchParams.delete('key');p.searchParams.delete('api_key');return '/api/diamond/sports/tv-asset?u='+encodeURIComponent(p.toString());}catch(e){return u;}}window.addEventListener('error',function(ev){logE(ev.message||(ev.target&&(ev.target.src||ev.target.href)?('load fail: '+fmtU(ev.target.src||ev.target.href)):'script error'));},true);window.addEventListener('unhandledrejection',function(ev){logE(ev.reason&&ev.reason.message?ev.reason.message:'promise error');});var of=window.fetch;if(of){window.fetch=function(i,init){var origUrl=typeof i==='string'?i:(i&&i.url?i.url:'');if(isTelem(origUrl)){return Promise.resolve(new Response('',{status:204}));}if(typeof i==='string')i=rw(i,false);else if(i&&typeof URL!=='undefined'&&i instanceof URL)i=rw(i.toString(),false);else if(i&&typeof Request!=='undefined'&&i instanceof Request){var nu=rw(i.url,false);if(nu!==i.url)i=new Request(nu,i);}return of.call(this,i,init).then(function(r){if(!r.ok&&!isTelem(origUrl))logE('HTTP '+r.status+' '+fmtU(origUrl));return r;},function(e){if(!isTelem(origUrl))logE('fetch fail '+fmtU(origUrl));throw e;});};}var ox=XMLHttpRequest.prototype.open;var os=XMLHttpRequest.prototype.send;XMLHttpRequest.prototype.open=function(m,u){var ou=typeof u==='string'?u:'';if(isTelem(ou)){this._wzSkipTelem=true;return ox.call(this,'GET','data:text/plain;charset=utf-8,');}this._wzSkipTelem=false;arguments[1]=typeof u==='string'?rw(u,false):u;try{this.addEventListener('load',function(){if(!this._wzSkipTelem&&this.status>=400&&!isTelem(ou)){var rt='';try{rt=String(this.responseText||'');}catch(e){}if(this.status===404&&/pull stream url dont exist/i.test(rt)){logE('Stream is currently off-air on this source — click Alt Source to switch.');}else{logE('XHR '+this.status+' '+fmtU(ou));}}});}catch(e){}return ox.apply(this,arguments);};XMLHttpRequest.prototype.send=function(body){if(this._wzSkipTelem){var self=this;setTimeout(function(){try{Object.defineProperty(self,'readyState',{value:4,configurable:true});Object.defineProperty(self,'status',{value:204,configurable:true});Object.defineProperty(self,'responseText',{value:'',configurable:true});if(self.onreadystatechange)self.onreadystatechange();if(self.onload)self.onload();}catch(e){}},0);return;}return os.apply(this,arguments);};['HTMLScriptElement','HTMLImageElement','HTMLIFrameElement','HTMLMediaElement','HTMLSourceElement'].forEach(function(cls){try{var pr=window[cls]&&window[cls].prototype;if(!pr)return;var isIf=cls==='HTMLIFrameElement';var d=Object.getOwnPropertyDescriptor(pr,'src');if(d&&d.set){Object.defineProperty(pr,'src',{configurable:true,enumerable:true,get:d.get,set:function(v){if(isIf){try{this.setAttribute('referrerpolicy','origin');}catch(e){}}return d.set.call(this,rw(v,isIf));}});}}catch(e){}});try{var lpr=window.HTMLLinkElement&&window.HTMLLinkElement.prototype;var ld=lpr&&Object.getOwnPropertyDescriptor(lpr,'href');if(ld&&ld.set){Object.defineProperty(lpr,'href',{configurable:true,enumerable:true,get:ld.get,set:function(v){return ld.set.call(this,rw(v,false));}});}}catch(e){}function patchVid(v){try{if(!v||v.dataset._wzP)return;v.dataset._wzP='1';v.muted=true;v.defaultMuted=true;v.playsInline=true;v.autoplay=true;v.setAttribute('muted','');v.setAttribute('playsinline','');v.setAttribute('webkit-playsinline','');v.setAttribute('autoplay','');var tp=function(){try{var pr=v.play();if(pr&&pr.catch)pr.catch(function(){});}catch(e){}};v.addEventListener('loadedmetadata',tp,{once:true});v.addEventListener('canplay',tp,{once:true});v.addEventListener('playing',hideDiag);if(v.readyState>=2){hideDiag();tp();}}catch(e){}}function scanVids(){try{document.querySelectorAll('video').forEach(patchVid);}catch(e){}}function hideDiag(){var el=document.getElementById('wz-tv-diag');if(el)el.style.display='none';}function showDiag(){try{var vids=document.querySelectorAll('video');for(var i=0;i<vids.length;i++){if(vids[i].readyState>=2){hideDiag();return;}}var ifs=document.querySelectorAll('iframe');if(ifs.length>0&&errs.length===0){var bar=document.getElementById('wz-if-bar');if(!bar){bar=document.createElement('div');bar.id='wz-if-bar';bar.style.cssText='position:fixed;left:8px;right:8px;bottom:8px;z-index:99998;background:rgba(7,19,26,.86);color:#e2e8f0;font-family:system-ui,sans-serif;font-size:10px;padding:4px 8px;border-radius:4px;border:1px solid rgba(255,255,255,.15);display:flex;align-items:center;justify-content:space-between;gap:8px;';var fLabel='nested-frame';try{var fs=ifs[0].getAttribute('src')||'';if(fs.indexOf('u=')>=0){var uu=new URLSearchParams(fs.split('?')[1]).get('u');if(uu){var up=new URL(uu);fLabel=up.hostname+up.pathname+' (proxy)';}}else if(/^https?:/i.test(fs)){var fp=new URL(fs);fLabel=fp.hostname+fp.pathname+' (direct)';}}catch(e){}bar.innerHTML='<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">Frame: '+fLabel.replace(/</g,'&lt;')+'</span><button onclick="var u=new URL(location.href);u.searchParams.set(\\'alt\\',u.searchParams.get(\\'alt\\')===\\'1\\'?\\'0\\':\\'1\\');location.href=u.toString();" style="background:#10b981;color:#052e16;border:0;border-radius:3px;padding:2px 6px;font-size:9.5px;font-weight:800;cursor:pointer;flex-shrink:0;">Alt</button>';(document.body||document.documentElement).appendChild(bar);}return;}var el=document.getElementById('wz-tv-diag');if(!el){el=document.createElement('div');el.id='wz-tv-diag';el.style.cssText='position:fixed;inset:0;z-index:99999;background:#07131a;color:#e2e8f0;font-family:system-ui,sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:18px;text-align:center;';(document.body||document.documentElement).appendChild(el);}var bodyText=String((document.body&&document.body.innerText)||'').replace(/\\s+/g,' ').trim().slice(0,180);var detail=errs.length>0?errs.join(' · '):(bodyText&&bodyText.indexOf('Player loaded from')<0?bodyText:'No active video stream returned (match may be off-air or player blocked).');el.innerHTML='<div style="font-size:12.5px;font-weight:800;color:#fde68a;">Player loaded from '+H+', no video frames yet</div><div style="font-size:11px;color:#94a3b8;max-width:360px;word-break:break-word;">'+detail.replace(/</g,'&lt;')+'</div><div style="display:flex;gap:8px;margin-top:6px;"><button onclick="window.location.reload()" style="background:#10b981;color:#052e16;border:0;border-radius:6px;padding:6px 12px;font-size:11px;font-weight:800;cursor:pointer;">Retry</button><button onclick="var u=new URL(location.href);u.searchParams.set(\\'alt\\',u.searchParams.get(\\'alt\\')===\\'1\\'?\\'0\\':\\'1\\');location.href=u.toString();" style="background:#1e293b;color:#fff;border:1px solid rgba(255,255,255,.2);border-radius:6px;padding:6px 12px;font-size:11px;font-weight:800;cursor:pointer;">Alt Source</button></div>';}catch(e){}}document.addEventListener('DOMContentLoaded',scanVids);if(window.MutationObserver){try{new MutationObserver(scanVids).observe(document.documentElement,{childList:true,subtree:true});}catch(e){}}setTimeout(scanVids,400);setTimeout(scanVids,1600);setTimeout(showDiag,10000);})();</script>`;
+    const tvStyle = `<style>html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#000}#J_prismPlayer,.prism-player{width:100%!important;height:100%!important;max-height:100%!important;min-height:240px!important;background:#000!important}</style>`;
+    const shim = `<script data-wz-tv-shim="1">(function(){var B=${JSON.stringify(effectiveBase)};var DH=${JSON.stringify(diamondHost)};var ALLOW_SAME=${allowDirectSameHostIframe ? 'true' : 'false'};var PUB=['cdn.jsdelivr.net','cdnjs.cloudflare.com','unpkg.com','fonts.googleapis.com','fonts.gstatic.com','vjs.zencdn.net','cdn.plyr.io','ajax.googleapis.com','code.jquery.com','g.alicdn.com'];var TELEM=/log\\.aliyuncs\\.com|\\/logstores\\/|\\/cdn-cgi\\/rum|cloudflareinsights|google-analytics|sentry\\.io/i;var hasVideo=false;var hadErr=false;var isOffAir=false;var _origAli=window.Aliplayer;function isTelem(u){try{return TELEM.test(String(u||''));}catch(e){return false;}}function rw(u,keepDirectIframe){try{if(!u||typeof u!=='string')return u;if(/^\\s*(?:data:|blob:|javascript:|mailto:|#)/i.test(u))return u;if(u.indexOf('/api/diamond/sports/tv-asset')===0||u.indexOf('/api/v/stream-relay')===0)return u;var p=new URL(u,B);if(p.protocol!=='http:'&&p.protocol!=='https:')return u;var hl=p.hostname.toLowerCase();if((hl===window.location.hostname.toLowerCase()||hl===DH)&&p.pathname.indexOf('/api/v/stream-relay')===0){return p.pathname+p.search;}if(PUB.indexOf(hl)>=0)return p.toString();if(keepDirectIframe&&p.protocol==='https:'&&(hl!==DH||ALLOW_SAME)&&!/[?&](?:key|api_key)=/i.test(p.search))return p.toString();p.searchParams.delete('key');p.searchParams.delete('api_key');return '/api/diamond/sports/tv-asset?u='+encodeURIComponent(p.toString());}catch(e){return u;}}function ensureMuteBtn(inst){try{if(!hasVideo||document.getElementById('wz-mute-btn'))return;var btn=document.createElement('button');btn.id='wz-mute-btn';btn.type='button';var muted=true;var vids=document.querySelectorAll('video');if(vids.length>0)muted=!!vids[0].muted;btn.textContent=muted?'Unmute':'Mute';btn.style.cssText='position:fixed;top:10px;right:10px;z-index:99990;background:rgba(14,107,92,.92);color:#fff;border:1px solid rgba(255,255,255,.28);border-radius:6px;padding:5px 10px;font-size:11px;font-weight:700;cursor:pointer;font-family:system-ui,sans-serif;';btn.onclick=function(){muted=!muted;try{if(inst&&typeof inst.mute==='function')inst.mute(muted);if(!muted&&inst&&typeof inst.setVolume==='function')inst.setVolume(1);document.querySelectorAll('video').forEach(function(v){v.muted=muted;if(!muted)v.volume=1;var p=v.play();if(p&&p.catch)p.catch(function(){});});}catch(e){}btn.textContent=muted?'Unmute':'Mute';};(document.body||document.documentElement).appendChild(btn);}catch(e){}}function onActive(inst){hasVideo=true;hideDiag();ensureMuteBtn(inst);try{window.parent&&window.parent.postMessage({type:'wz-tv-video-playing'},'*');}catch(e){}}function wrapAli(RealAli){if(typeof RealAli!=='function'||RealAli._wzWrapped)return RealAli;function WzAli(opts,cb){var cfg=opts&&typeof opts==='object'?Object.assign({},opts):{};cfg.autoplay=true;cfg.mute=true;cfg.playsinline=true;cfg.width='100%';cfg.height='100%';cfg.autoplayPolicy={fallbackToMute:true,showUnmuteBtn:true};var inst=new RealAli(cfg,function(p){try{if(p&&typeof p.mute==='function')p.mute(true);if(p&&typeof p.play==='function')p.play();}catch(e){}if(typeof cb==='function')cb(p);});try{if(inst&&typeof inst.on==='function'){inst.on('ready',function(){try{if(typeof inst.mute==='function')inst.mute(true);if(typeof inst.play==='function')inst.play();}catch(e){}});inst.on('playing',function(){onActive(inst);});inst.on('canplay',function(){try{if(typeof inst.play==='function')inst.play();}catch(e){}});inst.on('error',function(){hadErr=true;setTimeout(function(){var vids=document.querySelectorAll('video');for(var i=0;i<vids.length;i++){if(vids[i].readyState>=2)return;}showDiag();},1200);});}}catch(e){}return inst;}WzAli._wzWrapped=true;try{WzAli.prototype=RealAli.prototype;Object.keys(RealAli).forEach(function(k){try{WzAli[k]=RealAli[k];}catch(e){}});}catch(e){}return WzAli;}try{Object.defineProperty(window,'Aliplayer',{configurable:true,enumerable:true,get:function(){return _origAli;},set:function(v){_origAli=wrapAli(v);}});}catch(e){}var of=window.fetch;if(of){window.fetch=function(i,init){var origUrl=typeof i==='string'?i:(i&&i.url?i.url:'');if(isTelem(origUrl)){return Promise.resolve(new Response('',{status:204}));}if(typeof i==='string')i=rw(i,false);else if(i&&typeof URL!=='undefined'&&i instanceof URL)i=rw(i.toString(),false);else if(i&&typeof Request!=='undefined'&&i instanceof Request){var nu=rw(i.url,false);if(nu!==i.url)i=new Request(nu,i);}return of.call(this,i,init).then(function(r){if(!r.ok&&!isTelem(origUrl))hadErr=true;return r;},function(e){if(!isTelem(origUrl))hadErr=true;throw e;});};}var ox=XMLHttpRequest.prototype.open;var os=XMLHttpRequest.prototype.send;XMLHttpRequest.prototype.open=function(m,u){var ou=typeof u==='string'?u:'';if(isTelem(ou)){this._wzSkipTelem=true;return ox.call(this,'GET','data:text/plain;charset=utf-8,');}this._wzSkipTelem=false;arguments[1]=typeof u==='string'?rw(u,false):u;try{this.addEventListener('load',function(){if(!this._wzSkipTelem&&this.status>=400&&!isTelem(ou)){hadErr=true;var rt='';try{rt=String(this.responseText||'');}catch(e){}if(this.status===404&&/pull stream url dont exist/i.test(rt)){isOffAir=true;setTimeout(function(){if(!hasVideo)showDiag();},900);}}});}catch(e){}return ox.apply(this,arguments);};XMLHttpRequest.prototype.send=function(body){if(this._wzSkipTelem){var self=this;setTimeout(function(){try{Object.defineProperty(self,'readyState',{value:4,configurable:true});Object.defineProperty(self,'status',{value:204,configurable:true});Object.defineProperty(self,'responseText',{value:'',configurable:true});if(self.onreadystatechange)self.onreadystatechange();if(self.onload)self.onload();}catch(e){}},0);return;}return os.apply(this,arguments);};['HTMLScriptElement','HTMLImageElement','HTMLIFrameElement','HTMLMediaElement','HTMLSourceElement'].forEach(function(cls){try{var pr=window[cls]&&window[cls].prototype;if(!pr)return;var isIf=cls==='HTMLIFrameElement';var d=Object.getOwnPropertyDescriptor(pr,'src');if(d&&d.set){Object.defineProperty(pr,'src',{configurable:true,enumerable:true,get:d.get,set:function(v){if(isIf){try{this.setAttribute('referrerpolicy','origin');}catch(e){}}return d.set.call(this,rw(v,isIf));}});}}catch(e){}});try{var lpr=window.HTMLLinkElement&&window.HTMLLinkElement.prototype;var ld=lpr&&Object.getOwnPropertyDescriptor(lpr,'href');if(ld&&ld.set){Object.defineProperty(lpr,'href',{configurable:true,enumerable:true,get:ld.get,set:function(v){return ld.set.call(this,rw(v,false));}});}}catch(e){}function patchVid(v){try{if(!v||v.dataset._wzP)return;v.dataset._wzP='1';v.muted=true;v.defaultMuted=true;v.playsInline=true;v.autoplay=true;v.setAttribute('muted','');v.setAttribute('playsinline','');v.setAttribute('webkit-playsinline','');v.setAttribute('autoplay','');var tp=function(){try{var pr=v.play();if(pr&&pr.catch)pr.catch(function(){});}catch(e){}};v.addEventListener('loadedmetadata',tp,{once:true});v.addEventListener('canplay',tp,{once:true});v.addEventListener('playing',function(){onActive(null);});if(v.readyState>=2){onActive(null);tp();}}catch(e){}}function scanVids(){try{document.querySelectorAll('video').forEach(patchVid);}catch(e){}}function hideDiag(){var el=document.getElementById('wz-tv-diag');if(el)el.style.display='none';}function showDiag(){try{var vids=document.querySelectorAll('video');for(var i=0;i<vids.length;i++){if(vids[i].readyState>=2){onActive(null);return;}}var ifs=document.querySelectorAll('iframe');if(ifs.length>0&&!hadErr){return;}var el=document.getElementById('wz-tv-diag');if(!el){el=document.createElement('div');el.id='wz-tv-diag';el.style.cssText='position:fixed;inset:0;z-index:99999;background:#07131a;color:#e2e8f0;font-family:system-ui,sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:18px;text-align:center;';(document.body||document.documentElement).appendChild(el);}var title=isOffAir?'Live stream has not started yet':'Live TV is currently unavailable';var desc='Please try again shortly or switch to an alternate source.';el.innerHTML='<div style="font-size:13px;font-weight:800;color:#fde68a;">'+title+'</div><div style="font-size:11px;color:#94a3b8;max-width:340px;">'+desc+'</div><div style="display:flex;gap:8px;margin-top:6px;"><button onclick="window.location.reload()" style="background:#10b981;color:#052e16;border:0;border-radius:6px;padding:6px 12px;font-size:11px;font-weight:800;cursor:pointer;">Retry</button><button onclick="var u=new URL(location.href);u.searchParams.set(\\'alt\\',u.searchParams.get(\\'alt\\')===\\'1\\'?\\'0\\':\\'1\\');location.href=u.toString();" style="background:#1e293b;color:#fff;border:1px solid rgba(255,255,255,.2);border-radius:6px;padding:6px 12px;font-size:11px;font-weight:800;cursor:pointer;">Alt Source</button></div>';}catch(e){}}document.addEventListener('DOMContentLoaded',scanVids);if(window.MutationObserver){try{new MutationObserver(scanVids).observe(document.documentElement,{childList:true,subtree:true});}catch(e){}}setTimeout(scanVids,400);setTimeout(scanVids,1600);setTimeout(showDiag,11000);})();</script>`;
     return /<head([^>]*)>/i.test(cleaned)
       ? cleaned.replace(/<head([^>]*)>/i, `<head$1>${tvStyle}${shim}`)
       : `${tvStyle}${shim}${cleaned}`;
@@ -16582,12 +16582,22 @@ async function startServer(): Promise<void> {
     try {
       let r: globalThis.Response | null = null;
       const storedRef = getTvHostReferer(targetHost);
-      const refOrigin =
-        storedRef && storedRef !== cfg.baseUrl
-          ? storedRef
-          : targetHost.endsWith('xfeed247.live')
-            ? 'https://playg3.livestream11.com'
-            : targetUrl.origin;
+      const isTrustedPlayerRef = (() => {
+        if (!storedRef || storedRef === cfg.baseUrl) return false;
+        try {
+          const sh = new URL(storedRef).hostname.toLowerCase();
+          return sh !== targetHost && !sh.includes('winzilla');
+        } catch {
+          return false;
+        }
+      })();
+      const refOrigin = targetHost.endsWith('xfeed247.live')
+        ? isTrustedPlayerRef && storedRef!.toLowerCase().includes('livestream11.com')
+          ? storedRef!
+          : 'https://playg3.livestream11.com'
+        : isTrustedPlayerRef
+          ? storedRef!
+          : targetUrl.origin;
 
       // 1) Try direct fetch with the player's required Referer/Origin (preserves POST WebRTC SDP & HLS)
       try {
@@ -16831,8 +16841,8 @@ async function startServer(): Promise<void> {
         if (wantsHtml) {
           sendHtmlError(
             200,
-            `Nested stream returned HTTP ${resp.status}`,
-            `${target.hostname}${target.pathname} rejected the request after ${Date.now() - startedAt}ms (ref: ${refUsedLabel}).`
+            'Live TV is temporarily unavailable',
+            'Please try again shortly.'
           );
           return;
         }
@@ -16914,8 +16924,8 @@ async function startServer(): Promise<void> {
         if (!htmlBody || htmlBody.trim().length < 15) {
           sendHtmlError(
             200,
-            'Upstream player returned empty page',
-            `${target.hostname}${target.pathname} sent ${htmlBody.length} bytes.`
+            'Live TV is temporarily unavailable',
+            'Please try again shortly.'
           );
           return;
         }
@@ -16959,12 +16969,10 @@ async function startServer(): Promise<void> {
       res.status(resp.status).send(buf);
     } catch (e: any) {
       if (wantsHtml) {
-        const elapsed = Date.now() - startedAt;
-        const msg = String(e?.message || 'upstream timeout or error').replace(/key=[^&\s]+/gi, 'key=[x]').slice(0, 120);
         sendHtmlError(
           200,
-          `Nested stream failed (${target.hostname})`,
-          `${msg} — phase: ${fetchPhase}, ${elapsed}ms, ref: ${refUsedLabel || 'none'}, path: ${target.pathname}`
+          'Live TV is temporarily unavailable',
+          'Please click Retry to reconnect.'
         );
         return;
       }
@@ -17000,14 +17008,14 @@ async function startServer(): Promise<void> {
 
     const renderWrapperHtml = (embedUrl: string) => {
       const escaped = embedUrl.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
-      return `<!doctype html><html><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><style>html,body{margin:0;padding:0;width:100%;height:100%;min-height:240px;background:#000;overflow:hidden;font-family:system-ui,sans-serif}iframe{width:100%;height:100%;min-height:240px;border:0;display:block;background:#000}#st{position:fixed;inset:0;display:flex;flex-direction:column;gap:8px;align-items:center;justify-content:center;color:#e2e8f0;font-size:12px;text-align:center;padding:16px;pointer-events:none;background:#061016;transition:opacity .25s}.btn{pointer-events:auto;background:#10b981;color:#052e16;border:0;border-radius:6px;padding:6px 12px;font-size:11px;font-weight:800;cursor:pointer;display:none}</style></head><body><div id="st"><span id="st-txt">Connecting Live Stream...</span><button id="st-btn" class="btn" onclick="window.location.reload()">Retry Stream</button></div><iframe src="${escaped}" referrerpolicy="origin" allow="autoplay; encrypted-media; fullscreen; picture-in-picture" allowfullscreen onload="var e=document.getElementById('st');if(e)e.style.opacity='0';if(window._wTimer)clearTimeout(window._wTimer);"></iframe><script>window._wTimer=setTimeout(function(){var t=document.getElementById('st-txt');var b=document.getElementById('st-btn');if(t)t.textContent='Stream blocked or waiting to start. Ensure live domain is whitelisted by provider.';if(b)b.style.display='inline-block';},8000);</script></body></html>`;
+      return `<!doctype html><html><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><style>html,body{margin:0;padding:0;width:100%;height:100%;min-height:240px;background:#000;overflow:hidden;font-family:system-ui,sans-serif}iframe{width:100%;height:100%;min-height:240px;border:0;display:block;background:#000}#st{position:fixed;inset:0;display:flex;flex-direction:column;gap:8px;align-items:center;justify-content:center;color:#e2e8f0;font-size:12px;text-align:center;padding:16px;pointer-events:none;background:#061016;transition:opacity .25s}.btn{pointer-events:auto;background:#10b981;color:#052e16;border:0;border-radius:6px;padding:6px 12px;font-size:11px;font-weight:800;cursor:pointer;display:none}</style></head><body><div id="st"><span id="st-txt">Connecting Live Stream...</span><button id="st-btn" class="btn" onclick="window.location.reload()">Retry Stream</button></div><iframe src="${escaped}" referrerpolicy="origin" allow="autoplay; encrypted-media; fullscreen; picture-in-picture" allowfullscreen onload="var e=document.getElementById('st');if(e)e.style.opacity='0';if(window._wTimer)clearTimeout(window._wTimer);"></iframe><script>window._wTimer=setTimeout(function(){var t=document.getElementById('st-txt');var b=document.getElementById('st-btn');if(t)t.textContent='Live stream is taking longer than expected. Click Retry Stream to reconnect.';if(b)b.style.display='inline-block';},8000);</script></body></html>`;
     };
 
     const renderHlsHtml = (rawStreamUrl: string) => {
       registerTvStreamHost(rawStreamUrl);
       const proxiedHls = `/api/diamond/sports/tv-asset?u=${encodeURIComponent(rawStreamUrl)}`;
       const safeJson = JSON.stringify(proxiedHls).replace(/</g, '\\u003c');
-      return `<!doctype html><html><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><style>html,body{margin:0;padding:0;width:100%;height:100%;min-height:240px;background:#000;overflow:hidden;font-family:system-ui,sans-serif}video{width:100%;height:100%;min-height:240px;object-fit:contain;background:#000;display:block}#ov{position:fixed;inset:0;display:flex;flex-direction:column;gap:8px;align-items:center;justify-content:center;background:rgba(6,16,22,.88);color:#e2e8f0;font-size:12px;text-align:center;padding:16px;z-index:20}#snd{position:fixed;right:10px;top:10px;z-index:30;background:rgba(14,107,92,.92);color:#fff;border:1px solid rgba(255,255,255,.3);border-radius:6px;padding:5px 10px;font-size:11px;font-weight:700;cursor:pointer}.hide{display:none!important}.btn{background:#10b981;color:#052e16;border:0;border-radius:6px;padding:6px 12px;font-size:11px;font-weight:800;cursor:pointer}</style></head><body><video id="v" controls autoplay playsinline webkit-playsinline muted></video><div id="ov"><div id="msg">Connecting Live TV Stream...</div><button id="rty" class="btn hide" onclick="startPlay()">Retry Stream</button></div><button id="snd" class="hide" onclick="toggleMute()">Unmute</button><script>var src=${safeJson};var v=document.getElementById('v');var ov=document.getElementById('ov');var msg=document.getElementById('msg');var rty=document.getElementById('rty');var snd=document.getElementById('snd');var stallT=null;function clearStall(){if(stallT){clearTimeout(stallT);stallT=null;}}function armStall(){clearStall();stallT=setTimeout(function(){if(v.readyState<2){showErr('No video frames received yet. Match may be off-air or provider domain/referer blocked.');}},8500);}function hideOv(){clearStall();ov.classList.add('hide');snd.classList.remove('hide');snd.textContent=v.muted?'Unmute':'Mute';}function showErr(t){clearStall();ov.classList.remove('hide');msg.textContent=t||'Live stream temporarily unavailable.';rty.classList.remove('hide');}function toggleMute(){try{v.muted=!v.muted;if(!v.muted)v.volume=1;snd.textContent=v.muted?'Unmute':'Mute';v.play().catch(function(){});}catch(e){}}function loadScript(u,cb,err){var s=document.createElement('script');s.src=u;s.onload=cb;s.onerror=err;document.head.appendChild(s);}function initHls(){v.muted=true;v.playsInline=true;armStall();if(window.Hls&&Hls.isSupported()){if(window._hls)try{window._hls.destroy();}catch(e){}var h=new Hls({enableWorker:true,lowLatencyMode:true,manifestLoadingMaxRetry:3,levelLoadingMaxRetry:3,fragLoadingMaxRetry:4});window._hls=h;h.loadSource(src);h.attachMedia(v);h.on(Hls.Events.MANIFEST_PARSED,function(){v.muted=true;v.play().catch(function(){});});h.on(Hls.Events.ERROR,function(ev,d){if(d&&d.fatal){if(d.type===Hls.ErrorTypes.NETWORK_ERROR)h.startLoad();else if(d.type===Hls.ErrorTypes.MEDIA_ERROR)h.recoverMediaError();else showErr('Stream offline or buffering stalled.');}});}else if(v.canPlayType('application/vnd.apple.mpegurl')){v.src=src;v.addEventListener('loadedmetadata',function(){v.muted=true;v.play().catch(function(){});});v.addEventListener('error',function(){showErr('Stream failed to load.');});}else{showErr('HLS playback not supported on this browser.');}}function startPlay(){rty.classList.add('hide');ov.classList.remove('hide');msg.textContent='Connecting Live TV Stream...';if(window.Hls){initHls();return;}loadScript('https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js',initHls,function(){loadScript('https://cdnjs.cloudflare.com/ajax/libs/hls.js/1.5.17/hls.min.js',initHls,function(){showErr('Player library failed to load.');});});}v.addEventListener('playing',hideOv);v.addEventListener('loadeddata',hideOv);v.addEventListener('volumechange',function(){snd.textContent=v.muted?'Unmute':'Mute';});startPlay();</script></body></html>`;
+      return `<!doctype html><html><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><style>html,body{margin:0;padding:0;width:100%;height:100%;min-height:240px;background:#000;overflow:hidden;font-family:system-ui,sans-serif}video{width:100%;height:100%;min-height:240px;object-fit:contain;background:#000;display:block}#ov{position:fixed;inset:0;display:flex;flex-direction:column;gap:8px;align-items:center;justify-content:center;background:rgba(6,16,22,.88);color:#e2e8f0;font-size:12px;text-align:center;padding:16px;z-index:20}#snd{position:fixed;right:10px;top:10px;z-index:30;background:rgba(14,107,92,.92);color:#fff;border:1px solid rgba(255,255,255,.3);border-radius:6px;padding:5px 10px;font-size:11px;font-weight:700;cursor:pointer}.hide{display:none!important}.btn{background:#10b981;color:#052e16;border:0;border-radius:6px;padding:6px 12px;font-size:11px;font-weight:800;cursor:pointer}</style></head><body><video id="v" controls autoplay playsinline webkit-playsinline muted></video><div id="ov"><div id="msg">Connecting Live TV Stream...</div><button id="rty" class="btn hide" onclick="startPlay()">Retry Stream</button></div><button id="snd" class="hide" onclick="toggleMute()">Unmute</button><script>var src=${safeJson};var v=document.getElementById('v');var ov=document.getElementById('ov');var msg=document.getElementById('msg');var rty=document.getElementById('rty');var snd=document.getElementById('snd');var stallT=null;function clearStall(){if(stallT){clearTimeout(stallT);stallT=null;}}function armStall(){clearStall();stallT=setTimeout(function(){if(v.readyState<2){showErr('Live stream is currently unavailable. Please try again shortly.');}},8500);}function hideOv(){clearStall();ov.classList.add('hide');snd.classList.remove('hide');snd.textContent=v.muted?'Unmute':'Mute';}function showErr(t){clearStall();ov.classList.remove('hide');msg.textContent=t||'Live stream temporarily unavailable.';rty.classList.remove('hide');}function toggleMute(){try{v.muted=!v.muted;if(!v.muted)v.volume=1;snd.textContent=v.muted?'Unmute':'Mute';v.play().catch(function(){});}catch(e){}}function loadScript(u,cb,err){var s=document.createElement('script');s.src=u;s.onload=cb;s.onerror=err;document.head.appendChild(s);}function initHls(){v.muted=true;v.playsInline=true;armStall();if(window.Hls&&Hls.isSupported()){if(window._hls)try{window._hls.destroy();}catch(e){}var h=new Hls({enableWorker:true,lowLatencyMode:true,manifestLoadingMaxRetry:3,levelLoadingMaxRetry:3,fragLoadingMaxRetry:4});window._hls=h;h.loadSource(src);h.attachMedia(v);h.on(Hls.Events.MANIFEST_PARSED,function(){v.muted=true;v.play().catch(function(){});});h.on(Hls.Events.ERROR,function(ev,d){if(d&&d.fatal){if(d.type===Hls.ErrorTypes.NETWORK_ERROR)h.startLoad();else if(d.type===Hls.ErrorTypes.MEDIA_ERROR)h.recoverMediaError();else showErr('Stream offline or buffering stalled.');}});}else if(v.canPlayType('application/vnd.apple.mpegurl')){v.src=src;v.addEventListener('loadedmetadata',function(){v.muted=true;v.play().catch(function(){});});v.addEventListener('error',function(){showErr('Stream failed to load.');});}else{showErr('HLS playback not supported on this browser.');}}function startPlay(){rty.classList.add('hide');ov.classList.remove('hide');msg.textContent='Connecting Live TV Stream...';if(window.Hls){initHls();return;}loadScript('https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js',initHls,function(){loadScript('https://cdnjs.cloudflare.com/ajax/libs/hls.js/1.5.17/hls.min.js',initHls,function(){showErr('Player library failed to load.');});});}v.addEventListener('playing',hideOv);v.addEventListener('loadeddata',hideOv);v.addEventListener('volumechange',function(){snd.textContent=v.muted?'Unmute':'Mute';});startPlay();</script></body></html>`;
     };
 
     const renderMp4Html = (rawStreamUrl: string) => {
@@ -17103,6 +17111,78 @@ async function startServer(): Promise<void> {
         /Connecting to live stream\s*#?\d*/i.test(t) ||
         (/window\.location\.reload\s*\(/i.test(t) && !/<video|<source|\.m3u8|\.mp4|<iframe/i.test(t))
       );
+    };
+
+    const artcProbeCache = (globalThis as any).__wzArtcProbeCache || ((globalThis as any).__wzArtcProbeCache = new Map<string, { live: boolean; expiresAt: number }>());
+    const probeArtcStreamLive = async (rawArtcUrl: string, refOrigin: string): Promise<boolean> => {
+      try {
+        const cleanArtc = rawArtcUrl.replace(/&amp;/g, '&').trim();
+        if (!cleanArtc.toLowerCase().startsWith('artc://')) return true;
+        const cacheKey = cleanArtc.split('?')[0].toLowerCase();
+        const cached = artcProbeCache.get(cacheKey);
+        if (cached && Date.now() < cached.expiresAt) return cached.live;
+        const sigUrl = cleanArtc.replace(/^artc:\/\//i, 'https://');
+        await assertSafePublicUrl(sigUrl);
+        const refBase = /livestream11\.com/i.test(refOrigin) ? refOrigin : 'https://playg3.livestream11.com';
+        const probeSdp = [
+          'v=0',
+          'o=- 42156235 2 IN IP4 127.0.0.1',
+          's=-',
+          't=0 0',
+          'a=group:BUNDLE 0 1',
+          'a=extmap-allow-mixed',
+          'a=msid-semantic: WMS',
+          'm=audio 9 UDP/TLS/RTP/SAVPF 111',
+          'c=IN IP4 0.0.0.0',
+          'a=rtcp:9 IN IP4 0.0.0.0',
+          'a=ice-ufrag:abcd',
+          'a=ice-pwd:abcdefghijklmnopqrstuvwx',
+          'a=ice-options:trickle',
+          'a=fingerprint:sha-256 00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF',
+          'a=setup:actpass',
+          'a=mid:0',
+          'a=recvonly',
+          'a=rtcp-mux',
+          'a=rtpmap:111 opus/48000/2',
+          'm=video 9 UDP/TLS/RTP/SAVPF 96',
+          'c=IN IP4 0.0.0.0',
+          'a=rtcp:9 IN IP4 0.0.0.0',
+          'a=ice-ufrag:abcd',
+          'a=ice-pwd:abcdefghijklmnopqrstuvwx',
+          'a=ice-options:trickle',
+          'a=fingerprint:sha-256 00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF',
+          'a=setup:actpass',
+          'a=mid:1',
+          'a=recvonly',
+          'a=rtcp-mux',
+          'a=rtpmap:96 H264/90000',
+          '',
+        ].join('\r\n');
+        const sigRes = await fetch(sigUrl, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Referer: `${refBase.replace(/\/+$/, '')}/`,
+            Origin: refBase.replace(/\/+$/, ''),
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36',
+          },
+          body: JSON.stringify({
+            version: 2,
+            sdk_version: '0.0.1',
+            mode: 'live',
+            pull_streams: [{ url: cleanArtc, amsid: ['rts audio'], vmsid: ['rts video'] }],
+            jsep: { type: 'offer', sdp: probeSdp },
+          }),
+          signal: AbortSignal.timeout(Math.max(900, Math.min(2000, deadlineAt - Date.now()))),
+        });
+        const sigText = await sigRes.text().catch(() => '');
+        const isOffAir = sigRes.status === 404 && /pull stream url dont exist/i.test(sigText);
+        const live = !isOffAir;
+        artcProbeCache.set(cacheKey, { live, expiresAt: Date.now() + (live ? 20000 : 12000) });
+        return live;
+      } catch {
+        return true;
+      }
     };
 
     let sawConnectingStub = false;
@@ -17362,6 +17442,17 @@ async function startServer(): Promise<void> {
         return false;
       }
 
+      const artcMatch = body.match(/artc:\/\/[^"'\s<>\\]+/i);
+      if (artcMatch?.[0]) {
+        const refForArtc = new URL(finalUrl).origin;
+        const artcLive = await probeArtcStreamLive(artcMatch[0], refForArtc);
+        if (!artcLive) {
+          sawConnectingStub = true;
+          attemptLogs.push(`${new URL(finalUrl).hostname}:artc-off-air`);
+          return false;
+        }
+      }
+
       const origin = new URL(finalUrl).origin;
       const extracted = extractStreamOrNestedFromHtml(body, origin);
       if (extracted.hls && (await resolveAndServeUrl(extracted.hls, depth + 1, origin))) return true;
@@ -17369,7 +17460,7 @@ async function startServer(): Promise<void> {
       if (extracted.iframe && (await resolveAndServeUrl(extracted.iframe, depth + 1, origin))) return true;
       if (extracted.redirect && (await resolveAndServeUrl(extracted.redirect, depth + 1, origin))) return true;
 
-      // Serve sanitized HTML with shared asset proxy rewriting and diagnostic HUD
+      // Serve sanitized HTML with shared asset proxy rewriting and clean autoplay shim
       const rewritten = rewriteTvHtmlForProxy(body, finalUrl, {
         diamondHost,
         apiKey: cfg.apiKey,
@@ -17451,10 +17542,15 @@ async function startServer(): Promise<void> {
             ...candidateUrls.filter((u) => /\/mediaplayer\/virtual\//i.test(u)),
           ]
         : candidateUrls;
-      const orderedCandidates =
-        preferAlt && prioritizedCandidates.length > 1
-          ? [...prioritizedCandidates.slice(1), prioritizedCandidates[0]]
-          : prioritizedCandidates;
+      const primaryGroup = prioritizedCandidates.filter((u) => /\/api\/v\/match-tv|livestream11\.com/i.test(u));
+      const altGroup = prioritizedCandidates.filter((u) => !/\/api\/v\/match-tv|livestream11\.com/i.test(u));
+      const orderedCandidates = preferAlt
+        ? altGroup.length > 0
+          ? [...altGroup, ...primaryGroup]
+          : prioritizedCandidates.length > 1
+            ? [...prioritizedCandidates.slice(1), prioritizedCandidates[0]]
+            : prioritizedCandidates
+        : prioritizedCandidates;
 
       if (req.query.inspect === '1') {
         const redactSafe = (txt: string) => {
@@ -17601,12 +17697,8 @@ async function startServer(): Promise<void> {
       }`;
       const escapedAltHref = escHtml(altCheckHref);
 
-      const safeDiagSummary = attemptLogs.length > 0
-        ? `<div style="font-size:10px;color:#64748b;margin-bottom:12px;word-break:break-word;">Checks: ${escHtml(attemptLogs.slice(0, 5).join(', '))}</div>`
-        : '';
-
       sendHtml(
-        `<!doctype html><html><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><style>html,body{margin:0;padding:0;width:100%;height:100%;background:#061016;color:#e2e8f0;font-family:system-ui,-apple-system,sans-serif;display:flex;align-items:center;justify-content:center}.card{max-width:340px;padding:18px;text-align:center}.badge{display:inline-block;padding:3px 9px;border-radius:4px;background:#0e6b5c;color:#ecfdf5;font-size:10px;font-weight:800;letter-spacing:.05em;text-transform:uppercase;margin-bottom:10px}.title{font-size:13.5px;font-weight:800;color:#fde68a;margin-bottom:6px}.desc{font-size:11.5px;color:#94a3b8;line-height:1.45;margin-bottom:8px}.row{display:flex;gap:8px;justify-content:center;flex-wrap:wrap}.btn{border:0;border-radius:6px;padding:7px 13px;font-size:11px;font-weight:800;cursor:pointer;text-decoration:none;display:inline-block}.btn-pri{background:#10b981;color:#052e16}.btn-sec{background:#1e293b;color:#e2e8f0;border:1px solid rgba(255,255,255,.15)}</style></head><body><div class="card"><div class="badge">${sawConnectingStub ? 'Waiting for Live Feed' : 'Stream Notice'}</div><div class="title">${safeHeadline}</div><div class="desc">${safeDetail}</div>${safeDiagSummary}<div class="row"><button type="button" class="btn btn-pri" onclick="window.location.reload()">Check Stream Now</button><a class="btn btn-sec" href="${escapedAltHref}">Switch Source</a></div></div></body></html>`,
+        `<!doctype html><html><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><style>html,body{margin:0;padding:0;width:100%;height:100%;background:#061016;color:#e2e8f0;font-family:system-ui,-apple-system,sans-serif;display:flex;align-items:center;justify-content:center}.card{max-width:340px;padding:18px;text-align:center}.badge{display:inline-block;padding:3px 9px;border-radius:4px;background:#0e6b5c;color:#ecfdf5;font-size:10px;font-weight:800;letter-spacing:.05em;text-transform:uppercase;margin-bottom:10px}.title{font-size:13.5px;font-weight:800;color:#fde68a;margin-bottom:6px}.desc{font-size:11.5px;color:#94a3b8;line-height:1.45;margin-bottom:12px}.row{display:flex;gap:8px;justify-content:center;flex-wrap:wrap}.btn{border:0;border-radius:6px;padding:7px 13px;font-size:11px;font-weight:800;cursor:pointer;text-decoration:none;display:inline-block}.btn-pri{background:#10b981;color:#052e16}.btn-sec{background:#1e293b;color:#e2e8f0;border:1px solid rgba(255,255,255,.15)}</style></head><body><div class="card"><div class="badge">${sawConnectingStub ? 'Waiting for Live Feed' : 'Stream Notice'}</div><div class="title">${safeHeadline}</div><div class="desc">${safeDetail}</div><div class="row"><button type="button" class="btn btn-pri" onclick="window.location.reload()">Check Stream Now</button><a class="btn btn-sec" href="${escapedAltHref}">Switch Source</a></div></div></body></html>`,
         200
       );
     } catch {

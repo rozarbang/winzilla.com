@@ -1621,7 +1621,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
   useEffect(() => {
     if (!matchTvOpen) return;
     const onTvMsg = (ev: MessageEvent) => {
-      if (ev?.data && ev.data.type === 'wz-tv-ready') {
+      if (ev?.data && (ev.data.type === 'wz-tv-ready' || ev.data.type === 'wz-tv-video-playing')) {
         setMatchTvFrameReady(true);
         setMatchTvStalled(false);
       }
@@ -6726,7 +6726,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                     <div className="w-5 h-5 border-2 border-emerald-400 border-t-transparent rounded-full animate-spin" />
                                     <span className={matchTvStalled ? 'text-amber-200 max-w-xs' : ''}>
                                       {matchTvStalled
-                                        ? 'Stream taking longer or blocked. Ensure your live domain is whitelisted by provider, or try Alt Player.'
+                                        ? 'Stream is taking longer than expected. Please click Reload TV or Alt Player.'
                                         : 'Loading Live TV stream...'}
                                     </span>
                                     {matchTvStalled && (
