@@ -1526,6 +1526,15 @@ function extractFancySessionInfo(runnerName: string): {
   return { sessionKey: raw.toUpperCase(), lineType: null, runLine: null };
 }
 
+function normalizeFancyKeyLoose(name: string): string {
+  const base = extractFancySessionInfo(name).sessionKey;
+  return base
+    .replace(/\bADV\b\s*$/i, '')
+    .replace(/[^A-Z0-9]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 function computeFancySessionExposure(sessionBets: BetRecord[]): number {
   if (sessionBets.length === 0) return 0;
   const parsed = sessionBets.map((b) => ({
@@ -17932,6 +17941,7 @@ async function startServer(): Promise<void> {
     'scheduled',
     'ball running',
     'settled',
+    'settle',
     'result',
     'declared',
     'win',
@@ -18091,6 +18101,60 @@ async function startServer(): Promise<void> {
     };
     collect(payload, 0);
 
+    // Check explicit Match Odds / Bookmaker rows inside Diamond /api/v/get_result `markets[]` arrays
+    // without ever reading Fancy, Over/Under, 1st Period Winner, or Game Winner rows.
+    const moBmMarketRows: any[] = [];
+    const seenMarkets = new Set<any>();
+    const collectMarkets = (node: any, depth: number) => {
+      if (!node || depth > 3 || typeof node !== 'object' || seenMarkets.has(node)) return;
+      seenMarkets.add(node);
+      if (Array.isArray(node.markets)) {
+        for (const m of node.markets) {
+          if (!m || typeof m !== 'object') continue;
+          const gt = String(m.gtype ?? '').toUpperCase().trim();
+          const mn = String(m.mname ?? '').toUpperCase().trim();
+          const isMoBmRow =
+            gt === 'MATCH_ODDS' ||
+            gt === 'ODDS' ||
+            gt === 'BOOKMAKER' ||
+            (gt === 'MATCH' &&
+              (mn === 'MATCH_ODDS' ||
+                mn === 'MATCH ODDS' ||
+                mn === 'BOOKMAKER' ||
+                mn === 'BOOKMAKER 0' ||
+                mn === 'WINNER' ||
+                mn === 'MATCH WINNER' ||
+                mn === 'FULL TIME RESULT'));
+          if (isMoBmRow) moBmMarketRows.push(m);
+        }
+      }
+      if (node.data && typeof node.data === 'object') collectMarkets(node.data, depth + 1);
+    };
+    collectMarkets(payload, 0);
+    for (const mr of moBmMarketRows) {
+      const mSt = String(mr.status ?? mr.gstatus ?? '').toUpperCase().trim();
+      if (VOID_RESULT_TERMS.has(mSt)) {
+        return { decided: true, isVoid: true, rawWinnerCandidates: [...textCandidates, mSt] };
+      }
+      if (mSt && !['SETTLE', 'SETTLED', 'RESULT', 'DECLARED', 'CLOSED', 'COMPLETE', 'COMPLETED'].includes(mSt)) {
+        continue;
+      }
+      const wName = mr.winnerName ?? mr.winner_name ?? mr.winner;
+      const wId = mr.winnerId ?? mr.winner_id;
+      if (wName !== undefined && wName !== null && String(wName).trim()) {
+        const s = String(wName).trim();
+        if (VOID_RESULT_TERMS.has(s.toUpperCase())) return { decided: true, isVoid: true, rawWinnerCandidates: [...textCandidates, s] };
+        const matched = resolveDiamondWinnerFromCandidates([s], runners, openBets, true);
+        if (matched) return { decided: true, isVoid: false, winnerRunner: matched, rawWinnerCandidates: [...textCandidates, s] };
+      }
+      if (wId !== undefined && wId !== null && String(wId).trim()) {
+        const s = String(wId).trim();
+        if (s === '-1') return { decided: true, isVoid: true, rawWinnerCandidates: [...textCandidates, s] };
+        const matched = resolveDiamondWinnerFromCandidates([s], runners, openBets, false);
+        if (matched) return { decided: true, isVoid: false, winnerRunner: matched, rawWinnerCandidates: [...textCandidates, s] };
+      }
+    }
+
     for (const raw of textCandidates) {
       const upper = raw.toUpperCase().replace(/\s+/g, ' ').trim();
       if (VOID_RESULT_TERMS.has(upper)) {
@@ -18119,6 +18183,7 @@ async function startServer(): Promise<void> {
   ): { decided: boolean; isVoid: boolean; actualScore?: number } => {
     if (!payload || typeof payload !== 'object') return { decided: false, isVoid: false };
     const normKey = sessionKey.toUpperCase().trim();
+    const looseNormKey = normalizeFancyKeyLoose(sessionKey);
     const idSet = new Set(fancyIds.map((id) => id.trim()).filter(Boolean));
     const seen = new Set<any>();
     const rows: any[] = [];
@@ -18127,7 +18192,8 @@ async function startServer(): Promise<void> {
       if (!node || depth > 5 || typeof node !== 'object' || seen.has(node)) return;
       seen.add(node);
       if (Array.isArray(node)) {
-        for (const item of node.slice(0, 120)) {
+        // Diamond /api/v/get_result returns 500+ markets on major matches; do not truncate at 120.
+        for (const item of node.slice(0, 2000)) {
           if (item && typeof item === 'object') rows.push(item);
           walk(item, depth + 1);
         }
@@ -18141,14 +18207,23 @@ async function startServer(): Promise<void> {
     walk(payload, 0);
 
     const extractScoreFromRow = (r: any): { voided: boolean; score?: number } => {
+      const gtypeUp = String(r?.gtype ?? '').toUpperCase().trim();
+      if (gtypeUp === 'MATCH' || gtypeUp === 'MATCH_ODDS' || gtypeUp === 'BOOKMAKER' || gtypeUp === 'ODDS') {
+        return { voided: false };
+      }
       const rawSt = String(
-        r?.gstatus ?? r?.status ?? r?.marketStatus ?? r?.state ?? r?.resultStatus ?? r?.result ?? r?.outcome ?? r?.winner ?? ''
+        r?.gstatus ?? r?.status ?? r?.marketStatus ?? r?.state ?? r?.resultStatus ?? r?.result ?? r?.outcome ?? r?.winner ?? r?.winnerName ?? ''
       )
         .toUpperCase()
         .trim();
-      if (VOID_RESULT_TERMS.has(rawSt)) {
+      if (VOID_RESULT_TERMS.has(rawSt) || String(r?.winnerId ?? r?.winner_id ?? '').trim() === '-1') {
         return { voided: true };
       }
+      // Never treat an unsettled/live row's fields as a final Fancy score
+      if (rawSt === 'OPEN' || rawSt === 'ACTIVE' || rawSt === 'LIVE' || rawSt === 'SUSPENDED' || rawSt === 'PENDING' || rawSt === 'BALL RUNNING') {
+        return { voided: false };
+      }
+      // Diamond /api/v/get_result stores Fancy numeric run scores in `winnerId` (with `winnerName: null` and `status: "SETTLE"`)
       for (const sk of [
         'result',
         'score',
@@ -18156,13 +18231,21 @@ async function startServer(): Promise<void> {
         'final_score',
         'actualScore',
         'actual_score',
+        'finalResult',
+        'fancyResult',
+        'sessionResult',
+        'resultValue',
+        'declaredValue',
         'run',
         'runs',
+        'winnerId',
+        'winner_id',
         'winner',
         'win',
         'res',
         'val',
         'value',
+        'winnerName',
       ]) {
         const rawScore = r?.[sk];
         if (rawScore !== undefined && rawScore !== null && typeof rawScore !== 'object') {
@@ -18170,6 +18253,7 @@ async function startServer(): Promise<void> {
           if (!s) continue;
           if (/^-?\d+(\.\d+)?$/.test(s)) {
             const num = Number(s);
+            if (num === -1) return { voided: true };
             if (Number.isFinite(num) && num >= 0 && num <= 100000) {
               return { voided: false, score: num };
             }
@@ -18186,9 +18270,10 @@ async function startServer(): Promise<void> {
       return { voided: false };
     };
 
-    for (const r of rows) {
+    const getRowIdAndName = (r: any) => {
       const rowId = String(
-        r?.sid ??
+        r?.stdtro_id ??
+          r?.sid ??
           r?.mid ??
           r?.marketId ??
           r?.market_id ??
@@ -18219,6 +18304,12 @@ async function startServer(): Promise<void> {
       )
         .toUpperCase()
         .trim();
+      return { rowId, rowName };
+    };
+
+    // Pass 1: exact ID or exact session key match
+    for (const r of rows) {
+      const { rowId, rowName } = getRowIdAndName(r);
       const idMatches = Boolean(rowId && idSet.has(rowId));
       const nameMatches = Boolean(
         rowName && (rowName === normKey || extractFancySessionInfo(rowName).sessionKey === normKey)
@@ -18228,6 +18319,17 @@ async function startServer(): Promise<void> {
       const parsed = extractScoreFromRow(r);
       if (parsed.voided) return { decided: true, isVoid: true };
       if (parsed.score !== undefined) return { decided: true, isVoid: false, actualScore: parsed.score };
+    }
+
+    // Pass 2: loose name match (handles trailing "ADV", extra spaces, hyphens)
+    if (looseNormKey.length >= 3) {
+      for (const r of rows) {
+        const { rowName } = getRowIdAndName(r);
+        if (!rowName || normalizeFancyKeyLoose(rowName) !== looseNormKey) continue;
+        const parsed = extractScoreFromRow(r);
+        if (parsed.voided) return { decided: true, isVoid: true };
+        if (parsed.score !== undefined) return { decided: true, isVoid: false, actualScore: parsed.score };
+      }
     }
 
     if (allowUnlabeledSingle) {
@@ -18249,6 +18351,7 @@ async function startServer(): Promise<void> {
           r?.runs !== undefined ||
           r?.run !== undefined ||
           r?.res !== undefined ||
+          r?.winnerId !== undefined ||
           r?.winner !== undefined;
         if (!isSettledStatus && !hasScoreField) continue;
         const parsed = extractScoreFromRow(r);
@@ -19275,6 +19378,7 @@ async function startServer(): Promise<void> {
   const MARKET_END_STATUS_TERMS = new Set([
     ...Array.from(HARD_MATCH_OVER_TERMS),
     'OVER',
+    'SETTLE',
     'SETTLED',
     'RESULT',
     'DECLARED',
@@ -19415,6 +19519,13 @@ async function startServer(): Promise<void> {
           return (rootObj[arrKey] as any[]).filter((x) => x && typeof x === 'object');
         }
       }
+      if (rootObj.data && typeof rootObj.data === 'object' && !Array.isArray(rootObj.data)) {
+        for (const arrKey of ['markets', 'results', 'events', 'settlements']) {
+          if (Array.isArray(rootObj.data[arrKey])) {
+            return (rootObj.data[arrKey] as any[]).filter((x) => x && typeof x === 'object');
+          }
+        }
+      }
       return [rootObj];
     })();
 
@@ -19438,6 +19549,7 @@ async function startServer(): Promise<void> {
         body.market_id,
         body.mid,
         body.mId,
+        body.stdtro_id,
         body.gmid,
         body.eventId,
         body.event_id,
@@ -19450,11 +19562,14 @@ async function startServer(): Promise<void> {
         nested.marketId,
         nested.market_id,
         nested.mid,
+        nested.stdtro_id,
         nested.gmid,
         nested.eventId,
         nested.fancyId,
         nested.fid,
         nested.sid,
+        rootObj.gmid,
+        rootObj.data?.gmid,
       ]
         .map((v) => (v === undefined || v === null ? '' : String(v).trim()))
         .filter((v) => Boolean(v) && v.length <= 64);
@@ -19467,6 +19582,8 @@ async function startServer(): Promise<void> {
         nested.eventId,
         rootObj.gmid,
         rootObj.eventId,
+        rootObj.data?.gmid,
+        rootObj.data?.eventId,
       ]
         .map((v) => (v === undefined || v === null ? '' : String(v).trim()))
         .filter((v) => Boolean(v) && v.length <= 64);
@@ -19496,9 +19613,12 @@ async function startServer(): Promise<void> {
         .map((v) => (v === undefined || v === null ? '' : String(v).trim()))
         .filter((v) => Boolean(v) && v.length <= 160);
       const fancyNameKeys = new Set<string>();
+      const fancyLooseKeys = new Set<string>();
       for (const nm of rawMarketNames) {
         fancyNameKeys.add(nm.toUpperCase().trim());
         fancyNameKeys.add(extractFancySessionInfo(nm).sessionKey);
+        const lk = normalizeFancyKeyLoose(nm);
+        if (lk.length >= 3) fancyLooseKeys.add(lk);
       }
 
       if (rawMarketIds.length === 0 && rawMarketNames.length === 0) {
@@ -19552,8 +19672,12 @@ async function startServer(): Promise<void> {
         body.winningTeam,
         body.declaredWinner,
         body.declared_result,
+        body.declaredValue,
         body.fancy_result,
+        body.fancyResult,
         body.session_result,
+        body.sessionResult,
+        body.resultValue,
         body.selectionId,
         body.selection_id,
         body.result,
@@ -19564,21 +19688,34 @@ async function startServer(): Promise<void> {
         body.actual_score,
         body.run,
         body.runs,
+        body.win,
+        body.res,
+        body.val,
+        body.value,
         body.outcome,
         nested.winner,
         nested.winnerId,
         nested.winner_id,
         nested.winnerSelectionId,
         nested.winnerName,
+        nested.winner_name,
         nested.selectionId,
         nested.declared_result,
+        nested.declaredValue,
         nested.fancy_result,
+        nested.fancyResult,
         nested.session_result,
+        nested.sessionResult,
+        nested.resultValue,
         nested.result,
         nested.score,
         nested.actualScore,
         nested.runs,
         nested.run,
+        nested.win,
+        nested.res,
+        nested.val,
+        nested.value,
         body.result && typeof body.result === 'object' ? body.result.winner ?? body.result.winnerId ?? body.result.winnerName ?? body.result.score ?? body.result.runs : undefined
       );
       if (!rawWinnerStr) {
@@ -19621,28 +19758,38 @@ async function startServer(): Promise<void> {
       const pendingBets = db.bets.filter((b) => {
         if (b.status !== 'MATCHED' && b.status !== 'OPEN') return false;
         if (b.marketType === 'CASINO') return false;
-        if (b.marketId && idSet.has(b.marketId)) return true;
-        if (b.selectionId && idSet.has(b.selectionId) && b.marketType === 'FANCY') return true;
+        const sameMatchByGmid = Boolean(explicitGmid && (b.matchId === explicitGmid || (b.matchId.startsWith('dm-') && b.matchId.endsWith(`-${explicitGmid}`))));
         if (matchedMatchIds.has(b.matchId)) return true;
+        if (sameMatchByGmid) return true;
         for (const cid of idSet) {
           if (b.matchId === cid) return true;
           if (b.matchId.startsWith('dm-') && b.matchId.endsWith(`-${cid}`)) return true;
         }
+        // Only match Fancy small IDs globally when explicitGmid isn't restricting to another match
+        if (!explicitGmid || sameMatchByGmid) {
+          if (b.marketId && idSet.has(b.marketId)) return true;
+          if (b.selectionId && idSet.has(b.selectionId) && b.marketType === 'FANCY') return true;
+        }
         if (b.marketType === 'FANCY' && fancyNameKeys.size > 0) {
           const sKey = extractFancySessionInfo(b.runnerName).sessionKey;
+          const lKey = normalizeFancyKeyLoose(b.runnerName);
           const rawUpper = b.runnerName.toUpperCase().trim();
-          if (fancyNameKeys.has(sKey) || fancyNameKeys.has(rawUpper)) {
-            if (rawMarketIds.length === 0 || (explicitGmid && b.matchId.endsWith(`-${explicitGmid}`))) {
+          if (fancyNameKeys.has(sKey) || fancyNameKeys.has(rawUpper) || (lKey.length >= 3 && fancyLooseKeys.has(lKey))) {
+            if (rawMarketIds.length === 0 || sameMatchByGmid) {
               return true;
             }
-            if (matchedMatchIds.size === 0) return true;
+            if (matchedMatchIds.size === 0 && !explicitGmid) return true;
           }
         }
         return false;
       });
 
       const isExplicitFancyHint =
-        (marketTypeHint.includes('FANCY') || marketTypeHint.includes('SESSION')) &&
+        (marketTypeHint.includes('FANCY') ||
+          marketTypeHint.includes('SESSION') ||
+          marketTypeHint.includes('METER') ||
+          marketTypeHint.includes('KHADO') ||
+          marketTypeHint.includes('ODDEVEN')) &&
         marketTypeHint !== 'MO' &&
         marketTypeHint !== 'BM';
 
@@ -19733,11 +19880,21 @@ async function startServer(): Promise<void> {
         }
       }
 
+      const hasDirectFancyNameTarget =
+        fancyNameKeys.size > 0 &&
+        pendingBets.some((b) => {
+          if (b.marketType !== 'FANCY') return false;
+          const sk = extractFancySessionInfo(b.runnerName).sessionKey;
+          const lk = normalizeFancyKeyLoose(b.runnerName);
+          return fancyNameKeys.has(sk) || (lk.length >= 3 && fancyLooseKeys.has(lk));
+        });
+
       const isUnmappedNumericWinner =
         !effectiveIsVoid &&
         Boolean(effectiveWinnerRaw) &&
         /^\d+$/.test(effectiveWinnerRaw) &&
         !isExplicitFancyHint &&
+        !hasDirectFancyNameTarget &&
         pendingBets.some((b) => b.marketType !== 'FANCY') &&
         ![...(matchObj?.runners || []), ...(matchObj?.bmRunners || [])].some(
           (r) => String(r.selectionId || '') === effectiveWinnerRaw
@@ -19788,20 +19945,24 @@ async function startServer(): Promise<void> {
               ];
               const verifiedMoBm = parseDiamondOfficialResult(verifyPayload, runnersForVerify, pendingBets);
               const hasOnlyFancy = pendingBets.every((b) => b.marketType === 'FANCY');
-              if (verifiedMoBm.decided && !hasOnlyFancy && !isExplicitFancyHint) {
+              if (verifiedMoBm.decided && !hasOnlyFancy && !isExplicitFancyHint && !hasDirectFancyNameTarget) {
                 effectiveIsVoid = verifiedMoBm.isVoid;
                 effectiveWinnerRaw = verifiedMoBm.winnerRunner || '';
                 upstreamVerified = true;
                 verifiedBy = 'UPSTREAM_API';
               } else {
                 const targetFancyBet =
-                  pendingBets.find(
-                    (b) =>
-                      b.marketType === 'FANCY' &&
-                      ((b.marketId && idSet.has(b.marketId)) ||
-                        (b.selectionId && idSet.has(b.selectionId)) ||
-                        fancyNameKeys.has(extractFancySessionInfo(b.runnerName).sessionKey))
-                  ) || pendingBets.find((b) => b.marketType === 'FANCY');
+                  pendingBets.find((b) => {
+                    if (b.marketType !== 'FANCY') return false;
+                    const sk = extractFancySessionInfo(b.runnerName).sessionKey;
+                    const lk = normalizeFancyKeyLoose(b.runnerName);
+                    return (
+                      (b.marketId && idSet.has(b.marketId)) ||
+                      (b.selectionId && idSet.has(b.selectionId)) ||
+                      fancyNameKeys.has(sk) ||
+                      (lk.length >= 3 && fancyLooseKeys.has(lk))
+                    );
+                  }) || pendingBets.find((b) => b.marketType === 'FANCY');
                 if (targetFancyBet) {
                   const sKey = extractFancySessionInfo(targetFancyBet.runnerName).sessionKey;
                   const fancyIds = pendingBets
@@ -19902,7 +20063,12 @@ async function startServer(): Promise<void> {
             ? []
             : fancyBets.filter((b) => {
                 const sk = extractFancySessionInfo(b.runnerName).sessionKey;
-                return fancyNameKeys.has(sk) || fancyNameKeys.has(b.runnerName.toUpperCase().trim());
+                const lk = normalizeFancyKeyLoose(b.runnerName);
+                return (
+                  fancyNameKeys.has(sk) ||
+                  fancyNameKeys.has(b.runnerName.toUpperCase().trim()) ||
+                  (lk.length >= 3 && fancyLooseKeys.has(lk))
+                );
               });
         const targetedFancyBets =
           directIdFancy.length > 0
@@ -19916,11 +20082,10 @@ async function startServer(): Promise<void> {
         );
         const isExplicitFancyTarget = Boolean(
           fancyBets.length > 0 &&
-            (marketTypeHint.includes('FANCY') ||
-              marketTypeHint.includes('SESSION') ||
+            (isExplicitFancyHint ||
               directIdFancy.length > 0 ||
               nameMatchedFancy.length > 0) &&
-            !matchedMoBmMatchIds.has(mId) &&
+            (isExplicitFancyHint || !matchedMoBmMatchIds.has(mId)) &&
             marketTypeHint !== 'MO' &&
             marketTypeHint !== 'BM'
         );
@@ -20045,6 +20210,18 @@ async function startServer(): Promise<void> {
               b.marketType === 'FANCY'
           );
           if (leftoverFancy.length > 0 && (upstreamVerifyPayload || isMatchEndSignal)) {
+            let matchLevelResultPayload = upstreamVerifyPayload;
+            if (!matchLevelResultPayload && cfg.configured && mId.startsWith('dm-')) {
+              const p = mId.split('-');
+              const sid = DIAMOND_SPORT_TO_ETID[p[1]];
+              const gm = p.slice(2).join('-');
+              if (sid && isValidDiamondGmid(gm, 48)) {
+                const fetched = await fetchDiamondResultPayload(sid, gm);
+                if (fetched.ok && hasUsefulDiamondResultData(fetched.data)) {
+                  matchLevelResultPayload = fetched.data;
+                }
+              }
+            }
             const leftoverBySession = new Map<string, BetRecord[]>();
             for (const fb of leftoverFancy) {
               const sk = extractFancySessionInfo(fb.runnerName).sessionKey;
@@ -20061,8 +20238,8 @@ async function startServer(): Promise<void> {
               const fIds = Array.from(
                 new Set(sBets.map((x) => x.selectionId || x.marketId || '').filter(Boolean))
               );
-              let fRes = upstreamVerifyPayload
-                ? parseDiamondFancyResult(upstreamVerifyPayload, sKey, fIds)
+              let fRes = matchLevelResultPayload
+                ? parseDiamondFancyResult(matchLevelResultPayload, sKey, fIds)
                 : { decided: false, isVoid: false };
               if (!fRes.decided && cfg.configured && mId.startsWith('dm-') && fIds.length > 0) {
                 const p = mId.split('-');
