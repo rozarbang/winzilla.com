@@ -5575,7 +5575,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                       : 'text-[18px] sm:text-[22px] text-slate-100'
                                   }`}
                                 >
-                                  {s1.main || (isCricketSport ? (isTeam2Batting ? (sc?.target ? `${Math.max(0, Number(sc.target) - 1)} runs` : '1st inns') : 'LIVE') : (matchHasStarted ? '0' : '—'))}
+                                  {s1.main || (isCricketSport ? (isTeam2Batting ? (sc?.target ? `${Math.max(0, Number(sc.target) - 1)} runs` : '1st inns') : 'LIVE') : '—')}
                                 </div>
                                 {isCricketSport && (displayScore1Ov || (!isTeam2Batting && (sc?.crr1 || sc?.crr)) || (isTeam2Batting && sc?.rrr)) && (
                                   <div className="mt-0.5 flex flex-col text-[11px] sm:text-[12px] font-bold text-slate-200 leading-tight tabular-nums">
@@ -5620,7 +5620,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                       : 'text-[18px] sm:text-[22px] text-slate-200'
                                   }`}
                                 >
-                                  {s2.main || (isCricketSport ? 'YTB' : (matchHasStarted ? '0' : '—'))}
+                                  {s2.main || (isCricketSport ? 'YTB' : '—')}
                                 </div>
                                 {isCricketSport && (displayScore2Ov || (isTeam2Batting && (sc?.crr2 || sc?.crr))) && (
                                   <div className="mt-0.5 flex flex-col text-[11px] sm:text-[12px] font-bold text-slate-200 leading-tight tabular-nums">

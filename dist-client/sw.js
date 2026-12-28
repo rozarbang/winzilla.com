@@ -90,7 +90,7 @@ define(['./workbox-afac4cd2'], (function (workbox) { 'use strict';
     "revision": "29eeee15eee737ebeb241b19e069ec17"
   }, {
     "url": "index.html",
-    "revision": "fdee05e6eb80a5a1fe7aa89d81138be8"
+    "revision": "88cecdd48acc132df6f03b46db404cd9"
   }, {
     "url": "icon.svg",
     "revision": "276ea8085fefcdd446f06b957fa4504e"
@@ -107,7 +107,7 @@ define(['./workbox-afac4cd2'], (function (workbox) { 'use strict';
     "url": "assets/index-Hlhkl47c.css",
     "revision": null
   }, {
-    "url": "assets/index-BYIF3Flc.js",
+    "url": "assets/index-CZ3jBW8P.js",
     "revision": null
   }, {
     "url": "assets/aistudio/image_ffc685a4.png",
