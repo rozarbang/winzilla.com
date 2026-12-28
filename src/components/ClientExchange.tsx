@@ -5413,9 +5413,20 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                           (sc?.lastBalls && sc.lastBalls.length > 0 ? sc.lastBalls[sc.lastBalls.length - 1] : undefined);
                   const eventKind = isCricketSport ? (remarkLiveEvent?.kind || sc?.ballEventKind) : undefined;
 
+                  const hasAnyCricketScoreData = Boolean(
+                    isCricketSport &&
+                      (s1.main ||
+                        s2.main ||
+                        displayOverGroups.length > 0 ||
+                        (sc?.lastBalls && sc.lastBalls.length > 0) ||
+                        (sc?.batsmen && sc.batsmen.length > 0) ||
+                        (sc?.bowlers && sc.bowlers.length > 0) ||
+                        sc?.target ||
+                        eventToken)
+                  );
                   const activeBallBadge = !matchHasStarted
                     ? null
-                    : isCricketSport
+                    : isCricketSport && hasAnyCricketScoreData
                       ? ballDecisionMeta(
                           eventToken,
                           !isThirdUmpireEvent && !isBallAirEvent && isLiveBallRunning,
@@ -5430,7 +5441,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                             cls: 'bg-[#1b3442] border-cyan-400/40 text-cyan-200 font-bold',
                           })
                       : {
-                          label: selectedMatch.isLive ? (selectedMatch.sport === 'football' ? 'IN-PLAY' : 'LIVE') : 'ACTIVE',
+                          label: selectedMatch.isLive ? (selectedMatch.sport === 'football' ? 'IN-PLAY' : 'IN-PLAY') : 'ACTIVE',
                           sub: '',
                           cls: 'bg-emerald-500/20 border-emerald-400/60 text-emerald-200 font-extrabold',
                         };
@@ -5575,7 +5586,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                       : 'text-[18px] sm:text-[22px] text-slate-100'
                                   }`}
                                 >
-                                  {s1.main || (isCricketSport ? (isTeam2Batting ? (sc?.target ? `${Math.max(0, Number(sc.target) - 1)} runs` : '1st inns') : 'LIVE') : '—')}
+                                  {s1.main || (hasAnyCricketScoreData ? (isTeam2Batting ? (sc?.target ? `${Math.max(0, Number(sc.target) - 1)} runs` : '1st inns') : 'LIVE') : '—')}
                                 </div>
                                 {isCricketSport && (displayScore1Ov || (!isTeam2Batting && (sc?.crr1 || sc?.crr)) || (isTeam2Batting && sc?.rrr)) && (
                                   <div className="mt-0.5 flex flex-col text-[11px] sm:text-[12px] font-bold text-slate-200 leading-tight tabular-nums">
@@ -5620,7 +5631,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                       : 'text-[18px] sm:text-[22px] text-slate-200'
                                   }`}
                                 >
-                                  {s2.main || (isCricketSport ? 'YTB' : '—')}
+                                  {s2.main || (hasAnyCricketScoreData ? 'YTB' : '—')}
                                 </div>
                                 {isCricketSport && (displayScore2Ov || (isTeam2Batting && (sc?.crr2 || sc?.crr))) && (
                                   <div className="mt-0.5 flex flex-col text-[11px] sm:text-[12px] font-bold text-slate-200 leading-tight tabular-nums">
@@ -5733,7 +5744,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                               ) : (
                                 <div className="flex items-center gap-2 min-w-0">
                                   <span className="text-[11.5px] font-bold text-slate-100 whitespace-nowrap tabular-nums">
-                                    {activeScoreObj.ov ? `Over ${activeScoreObj.ov}` : 'Live'}
+                                    {activeScoreObj.ov ? `Over ${activeScoreObj.ov}` : hasAnyCricketScoreData ? 'Live' : 'Scorecard'}
                                   </span>
                                   {sc?.lastBalls && sc.lastBalls.length > 0 ? (
                                     <div className="flex items-center gap-1">
@@ -5753,7 +5764,9 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                     </div>
                                   ) : (
                                     <span className="text-[10.5px] font-semibold text-slate-300 truncate">
-                                      {sc?.ballRunning ? 'Ball running...' : 'Waiting for live ball data...'}
+                                      {sc?.ballRunning && hasAnyCricketScoreData
+                                        ? 'Ball running...'
+                                        : 'Live score feed not provided by upstream for this match — markets are live.'}
                                     </span>
                                   )}
                                 </div>
