@@ -90,7 +90,7 @@ define(['./workbox-afac4cd2'], (function (workbox) { 'use strict';
     "revision": "29eeee15eee737ebeb241b19e069ec17"
   }, {
     "url": "index.html",
-    "revision": "b92a9e028657de3443af6bf981f6099b"
+    "revision": "fdee05e6eb80a5a1fe7aa89d81138be8"
   }, {
     "url": "icon.svg",
     "revision": "276ea8085fefcdd446f06b957fa4504e"
@@ -104,10 +104,13 @@ define(['./workbox-afac4cd2'], (function (workbox) { 'use strict';
     "url": "assets/winzilla-logo-transparent.png",
     "revision": null
   }, {
-    "url": "assets/index-CsSlFtGv.css",
+    "url": "assets/index-Hlhkl47c.css",
     "revision": null
   }, {
-    "url": "assets/index-CFPwC4tH.js",
+    "url": "assets/index-BYIF3Flc.js",
+    "revision": null
+  }, {
+    "url": "assets/aistudio/image_ffc685a4.png",
     "revision": null
   }, {
     "url": "assets/aistudio/image_ff5dd187.png",
@@ -701,6 +704,9 @@ define(['./workbox-afac4cd2'], (function (workbox) { 'use strict';
     "url": "assets/aistudio/image_2233ad2d.png",
     "revision": null
   }, {
+    "url": "assets/aistudio/image_2203b25a.png",
+    "revision": null
+  }, {
     "url": "assets/aistudio/image_2200849b.png",
     "revision": null
   }, {
@@ -740,6 +746,9 @@ define(['./workbox-afac4cd2'], (function (workbox) { 'use strict';
     "url": "assets/aistudio/image_152e8e6a.png",
     "revision": null
   }, {
+    "url": "assets/aistudio/image_14640ef5.png",
+    "revision": null
+  }, {
     "url": "assets/aistudio/image_13fbefc0.png",
     "revision": null
   }, {
@@ -762,6 +771,9 @@ define(['./workbox-afac4cd2'], (function (workbox) { 'use strict';
     "revision": null
   }, {
     "url": "assets/aistudio/image_0b8d0313.png",
+    "revision": null
+  }, {
+    "url": "assets/aistudio/image_0a49520f.png",
     "revision": null
   }, {
     "url": "assets/aistudio/image_08c26289.png",

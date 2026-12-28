@@ -13712,11 +13712,14 @@ async function startServer(): Promise<void> {
   const DIAMOND_SPORT_TO_ETID: Record<string, string> = {
     cricket: '4',
     football: '1',
+    soccer: '1',
     tennis: '2',
     horserace: '7',
     greyhound: '4339',
     basketball: '7522',
     baseball: '7511',
+    virtual: '4',
+    virtualcricket: '4',
   };
 
   const resolveEtIdForGmid = (gmid: string, queryEtId?: unknown): string | undefined => {
@@ -13875,8 +13878,8 @@ async function startServer(): Promise<void> {
       pickAlphaStr('spnnation2', 'team2', 'team2_name', 'team_b', 't2name', 'awayTeam', 'away_name', 'nation2');
     if (isJunkTeamName(team1)) team1 = '';
     if (isJunkTeamName(team2)) team2 = '';
-    let score1 = pickStr('score1', 'team1_score', 'score_a', 'a_score', 't1score', 'homeScore', 'home_score', 's1', 'sc1', 'vscore1', 'v_score1', 'runs1', 'run1', 'matchScore', 'liveScore', 'vscore');
-    let score2 = pickStr('score2', 'team2_score', 'score_b', 'b_score', 't2score', 'awayScore', 'away_score', 's2', 'sc2', 'vscore2', 'v_score2', 'runs2', 'run2');
+    let score1 = pickStr('score1', 'spnscore1', 'team1_score', 'score_a', 'a_score', 't1score', 'homeScore', 'home_score', 's1', 'sc1', 'vscore1', 'v_score1', 'fullTimeScore', 'currentScore', 'matchScore', 'liveScore', 'vscore');
+    let score2 = pickStr('score2', 'spnscore2', 'team2_score', 'score_b', 'b_score', 't2score', 'awayScore', 'away_score', 's2', 'sc2', 'vscore2', 'v_score2');
 
     // Handle nested team objects like { team1: { name, runs, wickets, overs } } or { home: {...}, away: {...} }
     for (const r of roots) {
@@ -13930,6 +13933,26 @@ async function startServer(): Promise<void> {
         if (r2 !== undefined && String(r2).trim() !== '' && (w2 !== undefined || o2 !== undefined)) {
           score2 = `${r2}${w2 !== undefined && String(w2).trim() !== '' ? `/${w2}` : ''}${o2 !== undefined && String(o2).trim() !== '' ? ` (${o2})` : ''}`;
         }
+      }
+      if (!score1 || !score2) {
+        const scObj = r?.score && typeof r.score === 'object' ? r.score : r?.scores && typeof r.scores === 'object' ? r.scores : null;
+        if (scObj) {
+          const hs = scObj.home ?? scObj.team1 ?? scObj.h ?? scObj.t1 ?? scObj.score1 ?? scObj.a;
+          const as = scObj.away ?? scObj.team2 ?? scObj.a ?? scObj.t2 ?? scObj.score2 ?? scObj.b;
+          if (!score1 && (typeof hs === 'string' || typeof hs === 'number') && String(hs).trim() !== '') {
+            score1 = String(hs).trim();
+          }
+          if (!score2 && (typeof as === 'string' || typeof as === 'number') && String(as).trim() !== '') {
+            score2 = String(as).trim();
+          }
+        }
+      }
+    }
+    if (!isCricketScore && score1 && !score2) {
+      const comb = score1.match(/^\s*(\d+)\s*[-:–]\s*(\d+)\s*$/);
+      if (comb) {
+        score1 = comb[1];
+        score2 = comb[2];
       }
     }
 
@@ -14005,7 +14028,9 @@ async function startServer(): Promise<void> {
     const hintText = `${pickStr('spnmessage', 'status_note', 'message', 'matchStatus', 'match_status')} ${pickStr('toss', 'spntoss', 'toss_info', 'toss_result')}`.trim();
     const isScorePopulated = (sc: string) => {
       const t = sc.trim().toUpperCase();
-      if (!t || t === 'YTB' || t === '-' || t === '—' || t === '0' || t === '0/0' || t === '0/0 (0.0)' || t === '0/0 (0)') return false;
+      if (!t || t === 'YTB' || t === '-' || t === '—') return false;
+      if (!isCricketScore) return /\d/.test(t);
+      if (t === '0' || t === '0/0' || t === '0/0 (0.0)' || t === '0/0 (0)') return false;
       return /\d/.test(t);
     };
     const parseScoreTuple = (sc: string): { runs: number; wkts: number; overs: number } | null => {
@@ -14097,7 +14122,7 @@ async function startServer(): Promise<void> {
       (Boolean(crr2) && !crr1);
 
     // Handle single-score feeds (e.g. /vazirexch/gamedata returning only current innings score)
-    if (singleScoreOnly) {
+    if (isCricketScore && singleScoreOnly) {
       const curParsed = parseScoreTuple(score1);
       const memKey = opts?.gmid || '';
       const mem = memKey ? diamondInningsMemory.get(memKey) : undefined;
@@ -15401,6 +15426,7 @@ async function startServer(): Promise<void> {
     const hasData = Boolean(
       isScorePopulated(score1) ||
         isScorePopulated(score2) ||
+        (!isCricketScore && score1 !== '' && score2 !== '') ||
         statusText ||
         toss ||
         venue ||
@@ -15580,12 +15606,15 @@ async function startServer(): Promise<void> {
     if (needsDiscovery) {
       const enrichEntry = diamondEnrichCache.get(gmid);
       const nowMs = Date.now();
-      const canReuseNegative = !opts?.forceSweep && enrichEntry && !enrichEntry.hasRich && nowMs - enrichEntry.fetchedAt < 10000;
+      const canReuseNegative = !opts?.forceSweep && enrichEntry && !enrichEntry.hasRich && nowMs - enrichEntry.fetchedAt < 3000;
 
       if (!canReuseNegative) {
         const siblingQueries: Array<{ ep: string; q: Record<string, string | undefined> }> = [
+          { ep: '/api/v/gamedataPrivate', q: { etId, gmid } },
           { ep: '/api/v/scorecard', q: { gmid, etId } },
           { ep: '/api/v/scorecard', q: { gmid, sid: etId } },
+          { ep: '/api/v/scoreboard', q: { gmid, etId } },
+          { ep: '/api/v/virtual-score', q: { gmid, etId } },
           { ep: '/vazirexch/scorecard', q: { gmid } },
           { ep: '/api/v/score', q: { gmid, etId } },
           { ep: '/api/v/score', q: { gmid, sid: etId } },
@@ -15630,8 +15659,9 @@ async function startServer(): Promise<void> {
                   (singleCheck.bowlers && singleCheck.bowlers.length > 0) ||
                   (singleCheck.overGroups && singleCheck.overGroups.length > 0) ||
                   (singleCheck.lastBalls && singleCheck.lastBalls.length > 0) ||
-                  singleCheck.score1 ||
-                  singleCheck.score2)
+                  singleCheck.score1 !== undefined ||
+                  singleCheck.score2 !== undefined ||
+                  (etId !== '4' && Boolean(singleCheck.statusText)))
             );
             if (isUseful) {
               discoveredRichSources.push(val.data);
@@ -16421,10 +16451,11 @@ async function startServer(): Promise<void> {
         return 'upstream';
       }
     })();
-    const shim = `<script>(function(){var B=${JSON.stringify(effectiveBase)};var H=${JSON.stringify(safeOriginLabel)};var DH=${JSON.stringify(diamondHost)};var ALLOW_SAME=${allowDirectSameHostIframe ? 'true' : 'false'};var PUB=['cdn.jsdelivr.net','cdnjs.cloudflare.com','unpkg.com','fonts.googleapis.com','fonts.gstatic.com','vjs.zencdn.net','cdn.plyr.io','ajax.googleapis.com','code.jquery.com'];var errs=[];function fmtU(u){try{var s=String(u||'');if(s.indexOf('/api/diamond/sports/tv-asset')>=0&&s.indexOf('u=')>=0){var uu=new URLSearchParams(s.split('?')[1]).get('u');if(uu)s=uu;}var p=new URL(s,B);return (p.hostname+p.pathname).slice(0,72);}catch(e){return String(u||'').split('?')[0].slice(-60);}}function logE(t){try{t=String(t||'').replace(/key=[^&\\s]+/gi,'key=[x]').slice(0,140);if(!t||/\\/cdn-cgi\\/rum|cloudflareinsights/i.test(t))return;if(errs.indexOf(t)<0&&errs.length<6)errs.push(t);}catch(e){}}function rw(u,keepDirectIframe){try{if(!u||typeof u!=='string')return u;if(/^\\s*(?:data:|blob:|javascript:|mailto:|#)/i.test(u))return u;if(u.indexOf('/api/diamond/sports/tv-asset')===0)return u;var p=new URL(u,B);if(p.protocol!=='http:'&&p.protocol!=='https:')return u;var hl=p.hostname.toLowerCase();if((hl===window.location.hostname.toLowerCase()||hl===DH)&&p.pathname.indexOf('/api/v/stream-relay')===0){p=new URL('https://'+DH+p.pathname+p.search);hl=DH;}if(PUB.indexOf(hl)>=0)return p.toString();if(keepDirectIframe&&p.protocol==='https:'&&(hl!==DH||ALLOW_SAME)&&!/[?&](?:key|api_key)=/i.test(p.search))return p.toString();p.searchParams.delete('key');p.searchParams.delete('api_key');return '/api/diamond/sports/tv-asset?u='+encodeURIComponent(p.toString());}catch(e){return u;}}window.addEventListener('error',function(ev){logE(ev.message||(ev.target&&(ev.target.src||ev.target.href)?('load fail: '+fmtU(ev.target.src||ev.target.href)):'script error'));},true);window.addEventListener('unhandledrejection',function(ev){logE(ev.reason&&ev.reason.message?ev.reason.message:'promise error');});var of=window.fetch;if(of){window.fetch=function(i,init){var origUrl=typeof i==='string'?i:(i&&i.url?i.url:'');if(typeof i==='string')i=rw(i,false);else if(i&&typeof URL!=='undefined'&&i instanceof URL)i=rw(i.toString(),false);else if(i&&typeof Request!=='undefined'&&i instanceof Request){var nu=rw(i.url,false);if(nu!==i.url)i=new Request(nu,i);}return of.call(this,i,init).then(function(r){if(!r.ok)logE('HTTP '+r.status+' '+fmtU(origUrl));return r;},function(e){logE('fetch fail '+fmtU(origUrl));throw e;});};}var ox=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u){var ou=typeof u==='string'?u:'';arguments[1]=typeof u==='string'?rw(u,false):u;try{this.addEventListener('load',function(){if(this.status>=400)logE('XHR '+this.status+' '+fmtU(ou));});}catch(e){}return ox.apply(this,arguments);};['HTMLScriptElement','HTMLImageElement','HTMLIFrameElement','HTMLMediaElement','HTMLSourceElement'].forEach(function(cls){try{var pr=window[cls]&&window[cls].prototype;if(!pr)return;var isIf=cls==='HTMLIFrameElement';var d=Object.getOwnPropertyDescriptor(pr,'src');if(d&&d.set){Object.defineProperty(pr,'src',{configurable:true,enumerable:true,get:d.get,set:function(v){if(isIf){try{this.setAttribute('referrerpolicy','origin');}catch(e){}}return d.set.call(this,rw(v,isIf));}});}}catch(e){}});try{var lpr=window.HTMLLinkElement&&window.HTMLLinkElement.prototype;var ld=lpr&&Object.getOwnPropertyDescriptor(lpr,'href');if(ld&&ld.set){Object.defineProperty(lpr,'href',{configurable:true,enumerable:true,get:ld.get,set:function(v){return ld.set.call(this,rw(v,false));}});}}catch(e){}function patchVid(v){try{if(!v||v.dataset._wzP)return;v.dataset._wzP='1';v.muted=true;v.defaultMuted=true;v.playsInline=true;v.autoplay=true;v.setAttribute('muted','');v.setAttribute('playsinline','');v.setAttribute('webkit-playsinline','');v.setAttribute('autoplay','');var tp=function(){try{var pr=v.play();if(pr&&pr.catch)pr.catch(function(){});}catch(e){}};v.addEventListener('loadedmetadata',tp,{once:true});v.addEventListener('canplay',tp,{once:true});v.addEventListener('playing',hideDiag);if(v.readyState>=2){hideDiag();tp();}}catch(e){}}function scanVids(){try{document.querySelectorAll('video').forEach(patchVid);}catch(e){}}function hideDiag(){var el=document.getElementById('wz-tv-diag');if(el)el.style.display='none';}function showDiag(){try{var vids=document.querySelectorAll('video');for(var i=0;i<vids.length;i++){if(vids[i].readyState>=2){hideDiag();return;}}var ifs=document.querySelectorAll('iframe');if(ifs.length>0&&errs.length===0){var bar=document.getElementById('wz-if-bar');if(!bar){bar=document.createElement('div');bar.id='wz-if-bar';bar.style.cssText='position:fixed;left:8px;right:8px;bottom:8px;z-index:99998;background:rgba(7,19,26,.86);color:#e2e8f0;font-family:system-ui,sans-serif;font-size:10px;padding:4px 8px;border-radius:4px;border:1px solid rgba(255,255,255,.15);display:flex;align-items:center;justify-content:space-between;gap:8px;';var fLabel='nested-frame';try{var fs=ifs[0].getAttribute('src')||'';if(fs.indexOf('u=')>=0){var uu=new URLSearchParams(fs.split('?')[1]).get('u');if(uu){var up=new URL(uu);fLabel=up.hostname+up.pathname+' (proxy)';}}else if(/^https?:/i.test(fs)){var fp=new URL(fs);fLabel=fp.hostname+fp.pathname+' (direct)';}}catch(e){}bar.innerHTML='<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">Frame: '+fLabel.replace(/</g,'&lt;')+'</span><button onclick="var u=new URL(location.href);u.searchParams.set(\\'alt\\',u.searchParams.get(\\'alt\\')===\\'1\\'?\\'0\\':\\'1\\');location.href=u.toString();" style="background:#10b981;color:#052e16;border:0;border-radius:3px;padding:2px 6px;font-size:9.5px;font-weight:800;cursor:pointer;flex-shrink:0;">Alt</button>';(document.body||document.documentElement).appendChild(bar);}return;}var el=document.getElementById('wz-tv-diag');if(!el){el=document.createElement('div');el.id='wz-tv-diag';el.style.cssText='position:fixed;inset:0;z-index:99999;background:#07131a;color:#e2e8f0;font-family:system-ui,sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:18px;text-align:center;';(document.body||document.documentElement).appendChild(el);}var bodyText=String((document.body&&document.body.innerText)||'').replace(/\\s+/g,' ').trim().slice(0,180);var detail=errs.length>0?errs.join(' · '):(bodyText&&bodyText.indexOf('Player loaded from')<0?bodyText:'No active video stream returned (match may be off-air or player blocked).');el.innerHTML='<div style="font-size:12.5px;font-weight:800;color:#fde68a;">Player loaded from '+H+', no video frames yet</div><div style="font-size:11px;color:#94a3b8;max-width:360px;word-break:break-word;">'+detail.replace(/</g,'&lt;')+'</div><div style="display:flex;gap:8px;margin-top:6px;"><button onclick="window.location.reload()" style="background:#10b981;color:#052e16;border:0;border-radius:6px;padding:6px 12px;font-size:11px;font-weight:800;cursor:pointer;">Retry</button><button onclick="var u=new URL(location.href);u.searchParams.set(\\'alt\\',u.searchParams.get(\\'alt\\')===\\'1\\'?\\'0\\':\\'1\\');location.href=u.toString();" style="background:#1e293b;color:#fff;border:1px solid rgba(255,255,255,.2);border-radius:6px;padding:6px 12px;font-size:11px;font-weight:800;cursor:pointer;">Alt Source</button></div>';}catch(e){}}document.addEventListener('DOMContentLoaded',scanVids);if(window.MutationObserver){try{new MutationObserver(scanVids).observe(document.documentElement,{childList:true,subtree:true});}catch(e){}}setTimeout(scanVids,400);setTimeout(scanVids,1600);setTimeout(showDiag,6500);})();</script>`;
+    const tvStyle = `<style>html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#000}</style>`;
+    const shim = `<script>(function(){var B=${JSON.stringify(effectiveBase)};var H=${JSON.stringify(safeOriginLabel)};var DH=${JSON.stringify(diamondHost)};var ALLOW_SAME=${allowDirectSameHostIframe ? 'true' : 'false'};var PUB=['cdn.jsdelivr.net','cdnjs.cloudflare.com','unpkg.com','fonts.googleapis.com','fonts.gstatic.com','vjs.zencdn.net','cdn.plyr.io','ajax.googleapis.com','code.jquery.com'];var TELEM=/log\\.aliyuncs\\.com|\\/logstores\\/|\\/cdn-cgi\\/rum|cloudflareinsights|google-analytics|sentry\\.io/i;var errs=[];function fmtU(u){try{var s=String(u||'');if(s.indexOf('/api/diamond/sports/tv-asset')>=0&&s.indexOf('u=')>=0){var uu=new URLSearchParams(s.split('?')[1]).get('u');if(uu)s=uu;}var p=new URL(s,B);return (p.hostname+p.pathname).slice(0,72);}catch(e){return String(u||'').split('?')[0].slice(-60);}}function isTelem(u){try{return TELEM.test(String(u||''));}catch(e){return false;}}function logE(t){try{t=String(t||'').replace(/key=[^&\\s]+/gi,'key=[x]').slice(0,140);if(!t||TELEM.test(t))return;if(errs.indexOf(t)<0&&errs.length<6)errs.push(t);}catch(e){}}function rw(u,keepDirectIframe){try{if(!u||typeof u!=='string')return u;if(/^\\s*(?:data:|blob:|javascript:|mailto:|#)/i.test(u))return u;if(u.indexOf('/api/diamond/sports/tv-asset')===0||u.indexOf('/api/v/stream-relay')===0)return u;var p=new URL(u,B);if(p.protocol!=='http:'&&p.protocol!=='https:')return u;var hl=p.hostname.toLowerCase();if((hl===window.location.hostname.toLowerCase()||hl===DH)&&p.pathname.indexOf('/api/v/stream-relay')===0){return p.pathname+p.search;}if(PUB.indexOf(hl)>=0)return p.toString();if(keepDirectIframe&&p.protocol==='https:'&&(hl!==DH||ALLOW_SAME)&&!/[?&](?:key|api_key)=/i.test(p.search))return p.toString();p.searchParams.delete('key');p.searchParams.delete('api_key');return '/api/diamond/sports/tv-asset?u='+encodeURIComponent(p.toString());}catch(e){return u;}}window.addEventListener('error',function(ev){logE(ev.message||(ev.target&&(ev.target.src||ev.target.href)?('load fail: '+fmtU(ev.target.src||ev.target.href)):'script error'));},true);window.addEventListener('unhandledrejection',function(ev){logE(ev.reason&&ev.reason.message?ev.reason.message:'promise error');});var of=window.fetch;if(of){window.fetch=function(i,init){var origUrl=typeof i==='string'?i:(i&&i.url?i.url:'');if(isTelem(origUrl)){return Promise.resolve(new Response('',{status:204}));}if(typeof i==='string')i=rw(i,false);else if(i&&typeof URL!=='undefined'&&i instanceof URL)i=rw(i.toString(),false);else if(i&&typeof Request!=='undefined'&&i instanceof Request){var nu=rw(i.url,false);if(nu!==i.url)i=new Request(nu,i);}return of.call(this,i,init).then(function(r){if(!r.ok&&!isTelem(origUrl))logE('HTTP '+r.status+' '+fmtU(origUrl));return r;},function(e){if(!isTelem(origUrl))logE('fetch fail '+fmtU(origUrl));throw e;});};}var ox=XMLHttpRequest.prototype.open;var os=XMLHttpRequest.prototype.send;XMLHttpRequest.prototype.open=function(m,u){var ou=typeof u==='string'?u:'';if(isTelem(ou)){this._wzSkipTelem=true;return ox.call(this,m,'data:text/plain;charset=utf-8,');}this._wzSkipTelem=false;arguments[1]=typeof u==='string'?rw(u,false):u;try{this.addEventListener('load',function(){if(!this._wzSkipTelem&&this.status>=400&&!isTelem(ou))logE('XHR '+this.status+' '+fmtU(ou));});}catch(e){}return ox.apply(this,arguments);};XMLHttpRequest.prototype.send=function(body){if(this._wzSkipTelem){var self=this;setTimeout(function(){try{Object.defineProperty(self,'readyState',{value:4,configurable:true});Object.defineProperty(self,'status',{value:204,configurable:true});Object.defineProperty(self,'responseText',{value:'',configurable:true});if(self.onreadystatechange)self.onreadystatechange();if(self.onload)self.onload();}catch(e){}},0);return;}return os.apply(this,arguments);};['HTMLScriptElement','HTMLImageElement','HTMLIFrameElement','HTMLMediaElement','HTMLSourceElement'].forEach(function(cls){try{var pr=window[cls]&&window[cls].prototype;if(!pr)return;var isIf=cls==='HTMLIFrameElement';var d=Object.getOwnPropertyDescriptor(pr,'src');if(d&&d.set){Object.defineProperty(pr,'src',{configurable:true,enumerable:true,get:d.get,set:function(v){if(isIf){try{this.setAttribute('referrerpolicy','origin');}catch(e){}}return d.set.call(this,rw(v,isIf));}});}}catch(e){}});try{var lpr=window.HTMLLinkElement&&window.HTMLLinkElement.prototype;var ld=lpr&&Object.getOwnPropertyDescriptor(lpr,'href');if(ld&&ld.set){Object.defineProperty(lpr,'href',{configurable:true,enumerable:true,get:ld.get,set:function(v){return ld.set.call(this,rw(v,false));}});}}catch(e){}function patchVid(v){try{if(!v||v.dataset._wzP)return;v.dataset._wzP='1';v.muted=true;v.defaultMuted=true;v.playsInline=true;v.autoplay=true;v.setAttribute('muted','');v.setAttribute('playsinline','');v.setAttribute('webkit-playsinline','');v.setAttribute('autoplay','');var tp=function(){try{var pr=v.play();if(pr&&pr.catch)pr.catch(function(){});}catch(e){}};v.addEventListener('loadedmetadata',tp,{once:true});v.addEventListener('canplay',tp,{once:true});v.addEventListener('playing',hideDiag);if(v.readyState>=2){hideDiag();tp();}}catch(e){}}function scanVids(){try{document.querySelectorAll('video').forEach(patchVid);}catch(e){}}function hideDiag(){var el=document.getElementById('wz-tv-diag');if(el)el.style.display='none';}function showDiag(){try{var vids=document.querySelectorAll('video');for(var i=0;i<vids.length;i++){if(vids[i].readyState>=2){hideDiag();return;}}var ifs=document.querySelectorAll('iframe');if(ifs.length>0&&errs.length===0){var bar=document.getElementById('wz-if-bar');if(!bar){bar=document.createElement('div');bar.id='wz-if-bar';bar.style.cssText='position:fixed;left:8px;right:8px;bottom:8px;z-index:99998;background:rgba(7,19,26,.86);color:#e2e8f0;font-family:system-ui,sans-serif;font-size:10px;padding:4px 8px;border-radius:4px;border:1px solid rgba(255,255,255,.15);display:flex;align-items:center;justify-content:space-between;gap:8px;';var fLabel='nested-frame';try{var fs=ifs[0].getAttribute('src')||'';if(fs.indexOf('u=')>=0){var uu=new URLSearchParams(fs.split('?')[1]).get('u');if(uu){var up=new URL(uu);fLabel=up.hostname+up.pathname+' (proxy)';}}else if(/^https?:/i.test(fs)){var fp=new URL(fs);fLabel=fp.hostname+fp.pathname+' (direct)';}}catch(e){}bar.innerHTML='<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">Frame: '+fLabel.replace(/</g,'&lt;')+'</span><button onclick="var u=new URL(location.href);u.searchParams.set(\\'alt\\',u.searchParams.get(\\'alt\\')===\\'1\\'?\\'0\\':\\'1\\');location.href=u.toString();" style="background:#10b981;color:#052e16;border:0;border-radius:3px;padding:2px 6px;font-size:9.5px;font-weight:800;cursor:pointer;flex-shrink:0;">Alt</button>';(document.body||document.documentElement).appendChild(bar);}return;}var el=document.getElementById('wz-tv-diag');if(!el){el=document.createElement('div');el.id='wz-tv-diag';el.style.cssText='position:fixed;inset:0;z-index:99999;background:#07131a;color:#e2e8f0;font-family:system-ui,sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:18px;text-align:center;';(document.body||document.documentElement).appendChild(el);}var bodyText=String((document.body&&document.body.innerText)||'').replace(/\\s+/g,' ').trim().slice(0,180);var detail=errs.length>0?errs.join(' · '):(bodyText&&bodyText.indexOf('Player loaded from')<0?bodyText:'No active video stream returned (match may be off-air or player blocked).');el.innerHTML='<div style="font-size:12.5px;font-weight:800;color:#fde68a;">Player loaded from '+H+', no video frames yet</div><div style="font-size:11px;color:#94a3b8;max-width:360px;word-break:break-word;">'+detail.replace(/</g,'&lt;')+'</div><div style="display:flex;gap:8px;margin-top:6px;"><button onclick="window.location.reload()" style="background:#10b981;color:#052e16;border:0;border-radius:6px;padding:6px 12px;font-size:11px;font-weight:800;cursor:pointer;">Retry</button><button onclick="var u=new URL(location.href);u.searchParams.set(\\'alt\\',u.searchParams.get(\\'alt\\')===\\'1\\'?\\'0\\':\\'1\\');location.href=u.toString();" style="background:#1e293b;color:#fff;border:1px solid rgba(255,255,255,.2);border-radius:6px;padding:6px 12px;font-size:11px;font-weight:800;cursor:pointer;">Alt Source</button></div>';}catch(e){}}document.addEventListener('DOMContentLoaded',scanVids);if(window.MutationObserver){try{new MutationObserver(scanVids).observe(document.documentElement,{childList:true,subtree:true});}catch(e){}}setTimeout(scanVids,400);setTimeout(scanVids,1600);setTimeout(showDiag,10000);})();</script>`;
     return /<head([^>]*)>/i.test(cleaned)
-      ? cleaned.replace(/<head([^>]*)>/i, `<head$1>${shim}`)
-      : `${shim}${cleaned}`;
+      ? cleaned.replace(/<head([^>]*)>/i, `<head$1>${tvStyle}${shim}`)
+      : `${tvStyle}${shim}${cleaned}`;
   };
 
   // Relay proxy for upstream players injecting window.location.origin + /api/v/stream-relay?target=...
@@ -16458,25 +16489,13 @@ async function startServer(): Promise<void> {
       return;
     }
     registerTvStreamHost(targetUrl.toString(), cfg.baseUrl);
-    try {
-      const upstreamRelay = new URL(`${cfg.baseUrl}/api/v/stream-relay`);
-      upstreamRelay.searchParams.set('target', targetUrl.toString());
-      upstreamRelay.searchParams.set('key', cfg.apiKey);
-      const r = await fetch(upstreamRelay.toString(), {
-        headers: {
-          'x-client-license-key': cfg.apiKey,
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36',
-          Referer: `${cfg.baseUrl}/`,
-          Origin: cfg.baseUrl,
-          Accept: '*/*',
-        },
-        signal: AbortSignal.timeout(10000),
-      });
-      const ct = r.headers.get('content-type') || 'application/octet-stream';
+    const ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36';
+    const sendRelayResponse = async (upstreamRes: globalThis.Response) => {
+      const ct = upstreamRes.headers.get('content-type') || 'application/octet-stream';
       res.setHeader('Content-Type', ct);
       res.setHeader('Cache-Control', 'no-store');
       if (ct.toLowerCase().includes('mpegurl') || /\.m3u8(\?|$)/i.test(targetUrl.pathname + targetUrl.search)) {
-        const playlist = await r.text();
+        const playlist = await upstreamRes.text();
         const rewritten = playlist
           .split(/\r?\n/)
           .map((line) => {
@@ -16496,11 +16515,47 @@ async function startServer(): Promise<void> {
             return rwLine(tr);
           })
           .join('\n');
-        res.status(r.status).send(rewritten);
+        res.status(upstreamRes.status).send(rewritten);
         return;
       }
-      const buf = Buffer.from(await r.arrayBuffer());
-      res.status(r.status).send(buf);
+      const buf = Buffer.from(await upstreamRes.arrayBuffer());
+      res.status(upstreamRes.status).send(buf);
+    };
+    try {
+      let r: globalThis.Response | null = null;
+      try {
+        const upstreamRelay = new URL(`${cfg.baseUrl}/api/v/stream-relay`);
+        upstreamRelay.searchParams.set('target', targetUrl.toString());
+        upstreamRelay.searchParams.set('key', cfg.apiKey);
+        const attempt = await fetch(upstreamRelay.toString(), {
+          headers: {
+            'x-client-license-key': cfg.apiKey,
+            'User-Agent': ua,
+            Referer: `${cfg.baseUrl}/`,
+            Origin: cfg.baseUrl,
+            Accept: '*/*',
+          },
+          signal: AbortSignal.timeout(7000),
+        });
+        if (attempt.ok) {
+          r = attempt;
+        }
+      } catch {
+        // Upstream relay endpoint unavailable; fall back to direct fetch of verified targetHost
+      }
+      if (!r) {
+        const refOrigin = getTvHostReferer(targetHost) || targetUrl.origin;
+        r = await fetch(targetUrl.toString(), {
+          headers: {
+            'User-Agent': ua,
+            Referer: `${refOrigin}/`,
+            Origin: refOrigin,
+            Accept: '*/*',
+          },
+          signal: AbortSignal.timeout(10000),
+        });
+      }
+      await sendRelayResponse(r);
     } catch {
       res.status(502).send('Stream relay failed.');
     }
@@ -17640,7 +17695,12 @@ async function startServer(): Promise<void> {
   // & Pending Client Exposure Reconciliation / Cleaner
   // =========================================================================
   const VOID_RESULT_TERMS = new Set([
+    '-1',
     'VOID',
+    'MATCH_VOID',
+    'MATCH VOID',
+    'SESSION_VOID',
+    'FANCY_VOID',
     'ABANDONED',
     'ABANDON',
     'NO RESULT',
@@ -17650,7 +17710,11 @@ async function startServer(): Promise<void> {
     'CANCELED',
     'CANCEL',
     'MATCH CANCELLED',
+    'MATCH_CANCELLED',
     'MATCH ABANDONED',
+    'MATCH_ABANDONED',
+    'REFUND',
+    'DRAW_NO_BET',
     'REMOVED',
   ]);
 
@@ -18330,6 +18394,11 @@ async function startServer(): Promise<void> {
       const moKey = `${b.matchId}::MO_BM`;
       const moRec = settledMap[moKey];
       if (moRec && (b.marketType !== 'FANCY' || moRec.winner === '__VOID__' || b.status === 'OPEN')) {
+        if (moRec.settledAt && b.placedAt && Date.parse(b.placedAt) > Date.parse(moRec.settledAt)) {
+          delete settledMap[moKey];
+          dirty = true;
+          continue;
+        }
         let list = residualMoBmByMatch.get(b.matchId);
         if (!list) {
           list = [];
@@ -18342,7 +18411,13 @@ async function startServer(): Promise<void> {
       if (b.marketType === 'FANCY') {
         const sKey = extractFancySessionInfo(b.runnerName).sessionKey;
         const fKey = `${b.matchId}::FANCY::${sKey}`;
-        if (settledMap[fKey]) {
+        const fRec = settledMap[fKey];
+        if (fRec) {
+          if (fRec.settledAt && b.placedAt && Date.parse(b.placedAt) > Date.parse(fRec.settledAt)) {
+            delete settledMap[fKey];
+            dirty = true;
+            continue;
+          }
           let list = residualFancyByKey.get(fKey);
           if (!list) {
             list = [];
@@ -19255,36 +19330,66 @@ async function startServer(): Promise<void> {
       )
         .trim()
         .toUpperCase();
-      const rawWinnerVal =
-        body.winner ??
-        body.winnerId ??
-        body.winner_id ??
-        body.winnerSelectionId ??
-        body.winnerName ??
-        body.winner_name ??
-        body.winnerTeam ??
-        body.declaredWinner ??
-        body.selectionId ??
-        body.selection_id ??
-        body.result ??
-        body.score ??
-        body.finalScore ??
-        body.final_score ??
-        body.actualScore ??
-        body.actual_score ??
-        body.run ??
-        body.runs ??
-        body.outcome ??
-        nested.winner ??
-        nested.winnerId ??
-        nested.winnerName ??
-        nested.result ??
-        nested.score ??
-        nested.actualScore;
-      let rawWinnerStr = rawWinnerVal === undefined || rawWinnerVal === null ? '' : String(rawWinnerVal).trim();
+      const pickScalarVal = (...vals: any[]): string => {
+        for (const v of vals) {
+          if (v === undefined || v === null || typeof v === 'object') continue;
+          const s = String(v).trim();
+          if (s && s.toLowerCase() !== 'null' && s.toLowerCase() !== 'undefined') return s;
+        }
+        return '';
+      };
+      let rawWinnerStr = pickScalarVal(
+        body.winner,
+        body.winnerId,
+        body.winner_id,
+        body.winnerSelectionId,
+        body.winnerName,
+        body.winner_name,
+        body.winnerTeam,
+        body.winningRunner,
+        body.winningTeam,
+        body.declaredWinner,
+        body.declared_result,
+        body.fancy_result,
+        body.session_result,
+        body.selectionId,
+        body.selection_id,
+        body.result,
+        body.score,
+        body.finalScore,
+        body.final_score,
+        body.actualScore,
+        body.actual_score,
+        body.run,
+        body.runs,
+        body.outcome,
+        nested.winner,
+        nested.winnerId,
+        nested.winner_id,
+        nested.winnerSelectionId,
+        nested.winnerName,
+        nested.selectionId,
+        nested.declared_result,
+        nested.fancy_result,
+        nested.session_result,
+        nested.result,
+        nested.score,
+        nested.actualScore,
+        nested.runs,
+        nested.run,
+        body.result && typeof body.result === 'object' ? body.result.winner ?? body.result.winnerId ?? body.result.winnerName ?? body.result.score ?? body.result.runs : undefined
+      );
       if (!rawWinnerStr) {
         rawWinnerStr = extractStructuredWinnerFromCallbackBody(body);
       }
+      const explicitBoolVoid =
+        body.isVoid === true ||
+        body.void === true ||
+        body.abandoned === true ||
+        body.isAbandoned === true ||
+        nested.isVoid === true ||
+        nested.void === true ||
+        nested.abandoned === true;
 
       const isMatchEndSignal = MARKET_END_STATUS_TERMS.has(statusRaw);
       const isHardMatchOverSignal = HARD_MATCH_OVER_TERMS.has(statusRaw);
@@ -19387,7 +19492,9 @@ async function startServer(): Promise<void> {
       const targetMatchId = pendingBets[0].matchId;
       const matchObj = db.matches.find((m) => m.id === targetMatchId);
       const isVoidCallback =
-        VOID_RESULT_TERMS.has(statusRaw) || VOID_RESULT_TERMS.has(rawWinnerStr.toUpperCase());
+        explicitBoolVoid ||
+        VOID_RESULT_TERMS.has(statusRaw) ||
+        VOID_RESULT_TERMS.has(rawWinnerStr.toUpperCase());
 
       let effectiveIsVoid = isVoidCallback;
       let effectiveWinnerRaw = rawWinnerStr;
@@ -19424,10 +19531,21 @@ async function startServer(): Promise<void> {
         }
       }
 
+      const isUnmappedNumericWinner =
+        !effectiveIsVoid &&
+        Boolean(effectiveWinnerRaw) &&
+        /^\d+$/.test(effectiveWinnerRaw) &&
+        !isExplicitFancyHint &&
+        pendingBets.some((b) => b.marketType !== 'FANCY') &&
+        ![...(matchObj?.runners || []), ...(matchObj?.bmRunners || [])].some(
+          (r) => String(r.selectionId || '') === effectiveWinnerRaw
+        ) &&
+        !pendingBets.some((b) => String(b.selectionId || '') === effectiveWinnerRaw);
+
       const needsUpstreamLookup =
-        !directlyAuthenticated ||
         (!effectiveIsVoid &&
-          (!effectiveWinnerRaw || NON_WINNER_STATUS_TERMS.has(effectiveWinnerRaw.toLowerCase())));
+          (!effectiveWinnerRaw || NON_WINNER_STATUS_TERMS.has(effectiveWinnerRaw.toLowerCase()))) ||
+        isUnmappedNumericWinner;
 
       if (needsUpstreamLookup) {
         if (cfg.configured && targetMatchId.startsWith('dm-')) {
@@ -19560,7 +19678,7 @@ async function startServer(): Promise<void> {
       for (const [mId, mBets] of betsByMatch.entries()) {
         const mObj = db.matches.find((m) => m.id === mId);
         const moBmBets = mBets.filter(
-          (b) => b.marketType !== 'FANCY' && (marketTypeHint !== 'FANCY' || effectiveIsVoid)
+          (b) => b.marketType !== 'FANCY' && (!isExplicitFancyHint || effectiveIsVoid)
         );
         const fancyBets = mBets.filter((b) => b.marketType === 'FANCY');
 

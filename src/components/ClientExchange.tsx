@@ -5733,23 +5733,29 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                               ) : (
                                 <div className="flex items-center gap-2 min-w-0">
                                   <span className="text-[11.5px] font-bold text-slate-100 whitespace-nowrap tabular-nums">
-                                    Over {activeScoreObj.ov || '0.0'}
+                                    {activeScoreObj.ov ? `Over ${activeScoreObj.ov}` : 'Live'}
                                   </span>
-                                  <div className="flex items-center gap-1">
-                                    {(sc?.lastBalls && sc.lastBalls.length > 0 ? sc.lastBalls.slice(-6) : ['0', '0', '•', '•', '•', '•']).map((b, bIdx) => (
-                                      <span
-                                        key={`initball-${bIdx}`}
-                                        className={`min-w-[22px] h-5 px-1 rounded-full border text-[10px] font-extrabold flex items-center justify-center shrink-0 tabular-nums ${ballChipCls(b)}`}
-                                      >
-                                        {b}
-                                      </span>
-                                    ))}
-                                    {sc?.ballRunning && (
-                                      <span className="w-5 h-5 rounded-full bg-amber-400 border border-amber-200 text-slate-950 text-[8px] font-extrabold flex items-center justify-center shrink-0 animate-pulse">
-                                        •
-                                      </span>
-                                    )}
-                                  </div>
+                                  {sc?.lastBalls && sc.lastBalls.length > 0 ? (
+                                    <div className="flex items-center gap-1">
+                                      {sc.lastBalls.slice(-6).map((b, bIdx) => (
+                                        <span
+                                          key={`initball-${bIdx}`}
+                                          className={`min-w-[22px] h-5 px-1 rounded-full border text-[10px] font-extrabold flex items-center justify-center shrink-0 tabular-nums ${ballChipCls(b)}`}
+                                        >
+                                          {b}
+                                        </span>
+                                      ))}
+                                      {sc?.ballRunning && (
+                                        <span className="w-5 h-5 rounded-full bg-amber-400 border border-amber-200 text-slate-950 text-[8px] font-extrabold flex items-center justify-center shrink-0 animate-pulse">
+                                          •
+                                        </span>
+                                      )}
+                                    </div>
+                                  ) : (
+                                    <span className="text-[10.5px] font-semibold text-slate-300 truncate">
+                                      {sc?.ballRunning ? 'Ball running...' : 'Waiting for live ball data...'}
+                                    </span>
+                                  )}
                                 </div>
                               )}
                             </div>
