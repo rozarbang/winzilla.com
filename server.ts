@@ -4391,10 +4391,6 @@ async function startServer(): Promise<void> {
       res.status(404).json({ error: 'Account not found.' });
       return;
     }
-    if (acc.username.toLowerCase() === 'demouser') {
-      res.status(403).json({ error: 'Demo ID se live matches / betting allowed nahi hai. Real ID se login karein.' });
-      return;
-    }
     if (!requirePasswordChangeComplete(acc, res)) return;
     const lock = isAccountEffectivelyLocked(acc);
     if (lock.userLocked || lock.betLocked) {
@@ -11098,10 +11094,6 @@ async function startServer(): Promise<void> {
     const acc = db.accounts.find((a) => a.id === req.auth?.sub);
     if (!acc || acc.role !== 'CLIENT') {
       res.status(403).json({ error: 'Only client accounts can launch games.' });
-      return;
-    }
-    if (acc.username.toLowerCase() === 'demouser') {
-      res.status(403).json({ error: 'Demo ID se live games allowed nahi hain. Real ID se login karein.' });
       return;
     }
     if (!requirePasswordChangeComplete(acc, res)) return;

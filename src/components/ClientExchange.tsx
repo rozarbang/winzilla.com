@@ -1336,11 +1336,6 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
   const scorecardUserToggledRef = useRef(false);
   const inlineMatchPanelRef = useRef<HTMLElement | null>(null);
   const openMatchInline = (matchIdToOpen: string) => {
-    if (clientAccount && clientAccount.username.toLowerCase() === 'demouser') {
-      setAuthError('Demo ID se live matches nahi chalenge. Please Real ID se login karein.');
-      setAuthModalMode('login');
-      return;
-    }
     setSelectedMatchId(matchIdToOpen);
     if (typeof window !== 'undefined') {
       window.requestAnimationFrame(() => {
@@ -3447,8 +3442,8 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
         setAuthError(data.error || 'Unable to start demo session.');
       } else {
         onClientAuthSuccess(data.token, data.account);
-        setSelectedMatchId(null);
         setMatchTvOpen(false);
+        setMatchTvUrl(null);
         setAuthModalMode(null);
       }
     } catch {
