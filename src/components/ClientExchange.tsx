@@ -801,6 +801,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
       hay.includes('efootball') ||
       hay.includes('cyber') ||
       /\bt10\s+vs\.?\s+/.test(hay) ||
+      /\bt10\s+xi\b|\bt5\s+xi\b|\bdim\s+cricket\b|\b\(e\)\b/.test(hay) ||
       /\bso\s+v\b/.test(hay)
     );
   };
@@ -1445,6 +1446,22 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
         isDivider?: boolean;
       }>;
       summaryText?: string;
+      liveScoreFeed?: boolean;
+      isVirtual?: boolean;
+      derivedHint?: {
+        label: string;
+        detail?: string;
+        badge?: string;
+        totalGoals?: number;
+        currentSet?: number;
+        currentGame?: number;
+        period?: string;
+        sessionLine?: string;
+        activeOver?: string;
+        activeTeam?: string;
+        isBallRunning?: boolean;
+      };
+      iframeUrl?: string;
     } | null;
     runners?: OddsRunner[];
     bmRunners?: OddsRunner[];
@@ -5690,47 +5707,59 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                   ).trim();
 
                   const isCricketSport = selectedMatch.sport === 'cricket';
+                  const isFootballSport = selectedMatch.sport === 'football';
+                  const isTennisSport = selectedMatch.sport === 'tennis';
+                  const isVirtualSelectedMatch = Boolean(isVirtualMatch(selectedMatch) || sc?.isVirtual);
+                  const cleanJunkScoreWord = (raw: string) =>
+                    /^(live|ytb|in-play|inplay|open|active|suspended|—|-)$/i.test(raw.trim()) ? '' : raw.trim();
+
                   const s1 = (() => {
                     if (!isCricketSport) {
-                      return splitScoreParts(String(sc?.score1 || activeLiveScoreStr || '').trim());
+                      const sc1Str = sc?.score1 !== undefined ? cleanJunkScoreWord(String(sc.score1)) : '';
+                      const raw = sc1Str || (sc?.liveScoreFeed ? cleanJunkScoreWord(activeLiveScoreStr) : '');
+                      return splitScoreParts(raw);
                     }
+                    const cleanedLive = cleanJunkScoreWord(activeLiveScoreStr);
                     if (isTeam2Batting) {
-                      const s2Tmp = splitScoreParts(activeLiveScoreStr);
+                      const s2Tmp = splitScoreParts(cleanedLive);
                       if (sc?.target && Number(sc.target) > 0) {
                         const targetRuns = Number(sc.target);
-                        const s1Candidate = String(sc?.score1 || '').trim();
+                        const s1Candidate = cleanJunkScoreWord(String(sc?.score1 || ''));
                         if (s1Candidate && s1Candidate !== s2Tmp.main && !s1Candidate.startsWith(s2Tmp.main)) {
                           return splitScoreParts(s1Candidate);
                         }
                         return { main: `${targetRuns - 1} runs`, ov: '' };
                       }
-                      if (sc?.score1 && String(sc.score1).trim() !== s2Tmp.main && !String(sc.score1).includes(s2Tmp.main)) {
-                        return splitScoreParts(sc.score1);
+                      const sc1Clean = cleanJunkScoreWord(String(sc?.score1 || ''));
+                      if (sc1Clean && sc1Clean !== s2Tmp.main && !sc1Clean.includes(s2Tmp.main)) {
+                        return splitScoreParts(sc1Clean);
                       }
-                      return { main: 'YTB', ov: '' };
+                      return { main: '', ov: '' };
                     }
-                    return splitScoreParts(activeLiveScoreStr);
+                    return splitScoreParts(cleanedLive);
                   })();
                   const s2 = (() => {
                     if (!isCricketSport) {
-                      const raw2 = String(sc?.score2 || '').trim();
-                      return splitScoreParts(/^ytb$/i.test(raw2) ? '' : raw2);
+                      const sc2Str = sc?.score2 !== undefined ? cleanJunkScoreWord(String(sc.score2)) : '';
+                      return splitScoreParts(sc2Str);
                     }
+                    const cleanedLive = cleanJunkScoreWord(activeLiveScoreStr);
                     if (isTeam2Batting) {
-                      return splitScoreParts(activeLiveScoreStr);
+                      return splitScoreParts(cleanedLive);
                     }
                     if (sc?.target && Number(sc.target) > 0) {
                       const targetRuns = Number(sc.target);
-                      const s2Candidate = String(sc?.score2 || '').trim();
-                      if (s2Candidate && s2Candidate !== s1.main && !s2Candidate.startsWith(s1.main) && !/^ytb$/i.test(s2Candidate)) {
+                      const s2Candidate = cleanJunkScoreWord(String(sc?.score2 || ''));
+                      if (s2Candidate && s2Candidate !== s1.main && !s2Candidate.startsWith(s1.main)) {
                         return splitScoreParts(s2Candidate);
                       }
                       return { main: `${targetRuns - 1} runs`, ov: '' };
                     }
-                    if (sc?.score2 && String(sc.score2).trim() !== s1.main && !String(sc.score2).includes(s1.main) && !/^ytb$/i.test(sc.score2)) {
-                      return splitScoreParts(sc.score2);
+                    const sc2Clean = cleanJunkScoreWord(String(sc?.score2 || ''));
+                    if (sc2Clean && sc2Clean !== s1.main && !sc2Clean.includes(s1.main)) {
+                      return splitScoreParts(sc2Clean);
                     }
-                    return { main: 'YTB', ov: '' };
+                    return { main: '', ov: '' };
                   })();
 
                   const displayScore1Ov =
@@ -5943,38 +5972,51 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                           (sc?.lastBalls && sc.lastBalls.length > 0 ? sc.lastBalls[sc.lastBalls.length - 1] : undefined);
                   const eventKind = isCricketSport ? (remarkLiveEvent?.kind || sc?.ballEventKind) : undefined;
 
-                  const hasAnyCricketScoreData = Boolean(
+                  const hasRealCricketScoreData = Boolean(
                     isCricketSport &&
-                      (s1.main ||
-                        s2.main ||
+                      (sc?.liveScoreFeed === true ||
+                        Boolean(s1.main) ||
+                        Boolean(s2.main) ||
                         displayOverGroups.length > 0 ||
-                        (sc?.lastBalls && sc.lastBalls.length > 0) ||
                         (sc?.batsmen && sc.batsmen.length > 0) ||
                         (sc?.bowlers && sc.bowlers.length > 0) ||
-                        sc?.target ||
-                        eventToken)
+                        sc?.target)
                   );
+                  const hasAnyCricketScoreData = hasRealCricketScoreData;
+                  const activeDerivedHint = sc?.derivedHint;
                   const activeBallBadge = !matchHasStarted
                     ? null
-                    : isCricketSport && hasAnyCricketScoreData
+                    : isCricketSport && hasRealCricketScoreData
                       ? ballDecisionMeta(
                           eventToken,
                           !isThirdUmpireEvent && !isBallAirEvent && isLiveBallRunning,
                           eventKind
-                        ) || (selectedMatch.isLive ? {
+                        ) || (isLiveBallRunning ? {
                             label: 'BALL RUNNING',
                             sub: 'Live Delivery',
                             cls: 'bg-amber-500/90 border-amber-200 text-slate-950 font-extrabold animate-pulse shadow-sm',
                           } : {
-                            label: 'DOT • 0',
+                            label: selectedMatch.isLive ? 'IN-PLAY' : 'ACTIVE',
                             sub: 'In-Play',
-                            cls: 'bg-[#1b3442] border-cyan-400/40 text-cyan-200 font-bold',
+                            cls: 'bg-emerald-600/90 border-emerald-400 text-white font-extrabold shadow-sm',
                           })
-                      : {
-                          label: selectedMatch.isLive ? (selectedMatch.sport === 'football' ? 'IN-PLAY' : 'IN-PLAY') : 'ACTIVE',
-                          sub: '',
-                          cls: 'bg-emerald-500/20 border-emerald-400/60 text-emerald-200 font-extrabold',
-                        };
+                      : activeDerivedHint
+                        ? {
+                            label: activeDerivedHint.label,
+                            sub: activeDerivedHint.badge || 'IN-PLAY',
+                            cls: activeDerivedHint.isBallRunning
+                              ? 'bg-amber-500/95 border-amber-200 text-slate-950 font-extrabold animate-pulse shadow-sm'
+                              : isFootballSport
+                                ? 'bg-emerald-600/95 border-emerald-300 text-white font-extrabold shadow-sm'
+                                : isTennisSport
+                                  ? 'bg-sky-600/95 border-sky-300 text-white font-extrabold shadow-sm'
+                                  : 'bg-[#f5cc2e]/95 border-[#ffe67c] text-[#14120a] font-extrabold shadow-sm',
+                          }
+                        : {
+                            label: isVirtualSelectedMatch ? 'LIVE VIRTUAL' : selectedMatch.isLive ? 'IN-PLAY' : 'ACTIVE',
+                            sub: '',
+                            cls: 'bg-emerald-600/90 border-emerald-400 text-white font-extrabold shadow-sm',
+                          };
 
                   const ballChipCls = (tk: string) => {
                     const up = tk.toUpperCase();
@@ -6144,18 +6186,23 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                           </div>
                         ) : (
                           <div className="px-3 pt-2.5 pb-1.5 flex items-center justify-between gap-2">
-                            {/* Left Team Score (1st inns score + RRR during chase, or active score in 1st inns) */}
+                            {/* Left Team Score */}
                             <div className="flex items-center gap-2.5 min-w-0">
                               {renderTeamFlagBadge(team1Display, teamACode)}
                               <div className="min-w-0">
                                 <div
                                   className={`font-extrabold font-mono leading-none tracking-tight tabular-nums ${
-                                    !isTeam2Batting
-                                      ? 'text-[22px] sm:text-[26px] text-white'
-                                      : 'text-[18px] sm:text-[22px] text-slate-100'
+                                    s1.main
+                                      ? !isTeam2Batting
+                                        ? 'text-[22px] sm:text-[26px] text-white'
+                                        : 'text-[18px] sm:text-[22px] text-slate-100'
+                                      : 'text-[14px] sm:text-[16px] text-slate-200 tracking-wide'
                                   }`}
                                 >
-                                  {s1.main || (hasAnyCricketScoreData ? (isTeam2Batting ? (sc?.target ? `${Math.max(0, Number(sc.target) - 1)} runs` : '1st inns') : 'LIVE') : '—')}
+                                  {s1.main ||
+                                    (isCricketSport && isTeam2Batting && sc?.target
+                                      ? `${Math.max(0, Number(sc.target) - 1)} runs`
+                                      : teamACode)}
                                 </div>
                                 {isCricketSport && (displayScore1Ov || (!isTeam2Batting && (sc?.crr1 || sc?.crr)) || (isTeam2Batting && sc?.rrr)) && (
                                   <div className="mt-0.5 flex flex-col text-[11px] sm:text-[12px] font-bold text-slate-200 leading-tight tabular-nums">
@@ -6164,23 +6211,28 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                     {!isTeam2Batting && (sc?.crr1 || sc?.crr) && <span>CRR {sc?.crr1 || sc?.crr}</span>}
                                   </div>
                                 )}
+                                {!s1.main && isVirtualSelectedMatch && activeDerivedHint?.activeTeam && activeDerivedHint.activeTeam.includes(teamACode.slice(0, 2).toUpperCase()) && (
+                                  <div className="mt-0.5 text-[10px] font-bold text-[#f5cc2e] uppercase leading-tight">
+                                    Batting
+                                  </div>
+                                )}
                               </div>
                             </div>
 
-                            {/* Center Live Status / Cricket Ball-Running + Chase Equation Callout */}
-                            <div className="flex flex-col items-center justify-center px-1 min-w-[96px] sm:min-w-[135px] text-center">
+                            {/* Center Live Status / Derived Match Info / Ball Event Callout */}
+                            <div className="flex flex-col items-center justify-center px-1 min-w-[100px] sm:min-w-[155px] text-center">
                               {activeBallBadge ? (
                                 <div
                                   className={`px-2.5 sm:px-3 py-0.5 rounded border text-center shadow transition-all ${activeBallBadge.cls}`}
                                 >
-                                  <div className="text-[11px] sm:text-[12px] font-extrabold tracking-wide leading-tight whitespace-nowrap">
+                                  <div className="text-[11px] sm:text-[12.5px] font-extrabold tracking-wide leading-tight whitespace-nowrap">
                                     {activeBallBadge.label}
                                   </div>
                                 </div>
                               ) : null}
-                              {cleanStatusText && (
-                                <div className="mt-1 text-[10.5px] sm:text-[11px] font-bold text-slate-100 leading-tight max-w-[155px] line-clamp-2">
-                                  {cleanStatusText}
+                              {(activeDerivedHint?.detail || cleanStatusText) && (
+                                <div className="mt-1 text-[10px] sm:text-[11px] font-bold text-slate-100 leading-tight max-w-[190px] line-clamp-2 tabular-nums">
+                                  {hasRealCricketScoreData ? cleanStatusText : (activeDerivedHint?.detail || cleanStatusText)}
                                 </div>
                               )}
                               {isCricketSport && !isTeam2Batting && sc?.rrr && (
@@ -6195,17 +6247,24 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                               <div className="text-right min-w-0">
                                 <div
                                   className={`font-extrabold font-mono leading-none tabular-nums ${
-                                    isTeam2Batting
-                                      ? 'text-[22px] sm:text-[26px] text-white'
-                                      : 'text-[18px] sm:text-[22px] text-slate-200'
+                                    s2.main
+                                      ? isTeam2Batting
+                                        ? 'text-[22px] sm:text-[26px] text-white'
+                                        : 'text-[18px] sm:text-[22px] text-slate-200'
+                                      : 'text-[14px] sm:text-[16px] text-slate-200 tracking-wide'
                                   }`}
                                 >
-                                  {s2.main || (hasAnyCricketScoreData ? 'YTB' : '—')}
+                                  {s2.main || (isCricketSport && hasRealCricketScoreData && s1.main ? 'YTB' : teamBCode)}
                                 </div>
                                 {isCricketSport && (displayScore2Ov || (isTeam2Batting && (sc?.crr2 || sc?.crr))) && (
                                   <div className="mt-0.5 flex flex-col text-[11px] sm:text-[12px] font-bold text-slate-200 leading-tight tabular-nums">
                                     {displayScore2Ov && <span>{displayScore2Ov}</span>}
                                     {isTeam2Batting && (sc?.crr2 || sc?.crr) && <span>CRR {sc?.crr2 || sc?.crr}</span>}
+                                  </div>
+                                )}
+                                {!s2.main && isVirtualSelectedMatch && activeDerivedHint?.activeTeam && activeDerivedHint.activeTeam.includes(teamBCode.slice(0, 2).toUpperCase()) && (
+                                  <div className="mt-0.5 text-[10px] font-bold text-[#f5cc2e] uppercase leading-tight">
+                                    Batting
                                   </div>
                                 )}
                               </div>
@@ -6311,32 +6370,48 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                   </React.Fragment>
                                 ))
                               ) : (
-                                <div className="flex items-center gap-2 min-w-0">
-                                  <span className="text-[11.5px] font-bold text-slate-100 whitespace-nowrap tabular-nums">
-                                    {activeScoreObj.ov ? `Over ${activeScoreObj.ov}` : hasAnyCricketScoreData ? 'Live' : 'Scorecard'}
-                                  </span>
-                                  {sc?.lastBalls && sc.lastBalls.length > 0 ? (
-                                    <div className="flex items-center gap-1">
-                                      {sc.lastBalls.slice(-6).map((b, bIdx) => (
-                                        <span
-                                          key={`initball-${bIdx}`}
-                                          className={`min-w-[22px] h-5 px-1 rounded-full border text-[10px] font-extrabold flex items-center justify-center shrink-0 tabular-nums ${ballChipCls(b)}`}
-                                        >
-                                          {b}
-                                        </span>
-                                      ))}
-                                      {sc?.ballRunning && (
-                                        <span className="w-5 h-5 rounded-full bg-amber-400 border border-amber-200 text-slate-950 text-[8px] font-extrabold flex items-center justify-center shrink-0 animate-pulse">
-                                          •
-                                        </span>
-                                      )}
-                                    </div>
-                                  ) : (
-                                    <span className="text-[10.5px] font-semibold text-slate-300 truncate">
-                                      {sc?.ballRunning && hasAnyCricketScoreData
-                                        ? 'Ball running...'
-                                        : 'Live score feed not provided by upstream for this match — markets are live.'}
+                                <div className="flex items-center justify-between gap-2 w-full min-w-0">
+                                  <div className="flex items-center gap-2 min-w-0">
+                                    <span className="text-[11px] font-extrabold text-[#f5cc2e] uppercase whitespace-nowrap shrink-0">
+                                      {activeScoreObj.ov
+                                        ? `Over ${activeScoreObj.ov}`
+                                        : activeDerivedHint?.activeOver || (isVirtualSelectedMatch ? 'Live Broadcast' : 'Live')}
                                     </span>
+                                    {sc?.lastBalls && sc.lastBalls.length > 0 ? (
+                                      <div className="flex items-center gap-1">
+                                        {sc.lastBalls.slice(-6).map((b, bIdx) => (
+                                          <span
+                                            key={`initball-${bIdx}`}
+                                            className={`min-w-[22px] h-5 px-1 rounded-full border text-[10px] font-extrabold flex items-center justify-center shrink-0 tabular-nums ${ballChipCls(b)}`}
+                                          >
+                                            {b}
+                                          </span>
+                                        ))}
+                                        {sc?.ballRunning && (
+                                          <span className="w-5 h-5 rounded-full bg-amber-400 border border-amber-200 text-slate-950 text-[8px] font-extrabold flex items-center justify-center shrink-0 animate-pulse">
+                                            •
+                                          </span>
+                                        )}
+                                      </div>
+                                    ) : (
+                                      <span className="text-[10.5px] font-semibold text-slate-200 truncate">
+                                        {activeDerivedHint?.sessionLine ||
+                                          (isVirtualSelectedMatch
+                                            ? matchTvOpen
+                                              ? 'Live scoreboard is displayed on the video stream below.'
+                                              : 'Tap Live TV for the real-time virtual scoreboard stream.'
+                                            : cleanStatusText || 'Live session & match markets are active.')}
+                                      </span>
+                                    )}
+                                  </div>
+                                  {isVirtualSelectedMatch && !matchTvOpen && (
+                                    <button
+                                      type="button"
+                                      onClick={() => void toggleMatchLiveTv(false)}
+                                      className="px-2 py-0.5 rounded bg-[#f5cc2e] hover:bg-[#ffe055] text-[#14120a] text-[10px] font-extrabold uppercase whitespace-nowrap shrink-0"
+                                    >
+                                      Watch Live TV
+                                    </button>
                                   )}
                                 </div>
                               )}
@@ -6355,8 +6430,14 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                           </div>
                           ) : (
                             <div className="border-y border-white/15 bg-[#112630] px-3 py-1.5 flex items-center justify-between gap-2 text-[11px] font-bold text-slate-200">
-                              <span className="truncate">{cleanStatusText || 'Match In-Play'}</span>
-                              <span className="text-[10px] font-extrabold uppercase text-emerald-300 shrink-0">{selectedMatch.league}</span>
+                              <span className="truncate">
+                                {activeDerivedHint?.detail
+                                  ? `${activeDerivedHint.label} · ${activeDerivedHint.detail}`
+                                  : cleanStatusText || 'Match In-Play · Live Markets Open'}
+                              </span>
+                              <span className="text-[10px] font-extrabold uppercase text-emerald-300 shrink-0">
+                                {activeDerivedHint?.period || selectedMatch.league}
+                              </span>
                             </div>
                           )
                         ) : (
