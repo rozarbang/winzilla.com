@@ -919,18 +919,18 @@ function createDefaultCasinoGames(): CasinoGameItem[] {
 
 function createDefaultBonusConfig(): BonusConfig {
   return {
-    enabled: true,
-    title: 'Welcome Joining Bonus',
-    subtitle: 'Apply bonus code & complete 3x real-money wagering to unlock bonus for play or withdrawal.',
-    bonusCode: 'WIN500',
+    enabled: false,
+    title: '',
+    subtitle: '',
+    bonusCode: '',
     bonusMode: 'PERCENT_DEPOSIT',
-    bonusPercent: 100,
-    fixedAmount: 500,
-    maxBonusAmount: 15000,
-    minDeposit: 500,
-    wagerMultiplier: 3,
+    bonusPercent: 0,
+    fixedAmount: 0,
+    maxBonusAmount: 0,
+    minDeposit: 0,
+    wagerMultiplier: 1,
     refillBonusEnabled: false,
-    refillBonusPercent: 5,
+    refillBonusPercent: 0,
     updatedAt: new Date().toISOString(),
   };
 }
@@ -1157,15 +1157,15 @@ function normalizeLoadedDb(parsed: Partial<WinzillDatabase>): {
       ? {
           ...createDefaultBonusConfig(),
           ...parsed.bonusConfig,
-          bonusCode: String(parsed.bonusConfig.bonusCode || 'WIN500').trim().toUpperCase(),
-          wagerMultiplier: Math.max(1, Number(parsed.bonusConfig.wagerMultiplier) || 3),
+          bonusCode: String(parsed.bonusConfig.bonusCode || '').trim().toUpperCase(),
+          wagerMultiplier: Math.max(1, Number(parsed.bonusConfig.wagerMultiplier) || 1),
           refillBonusEnabled: Boolean(parsed.bonusConfig.refillBonusEnabled),
           refillBonusPercent:
             Number.isFinite(Number(parsed.bonusConfig.refillBonusPercent)) &&
             Number(parsed.bonusConfig.refillBonusPercent) >= 0 &&
             Number(parsed.bonusConfig.refillBonusPercent) <= 50
               ? Math.round(Number(parsed.bonusConfig.refillBonusPercent) * 100) / 100
-              : 5,
+              : 0,
         }
       : createDefaultBonusConfig(),
     domainConfig: (() => {
@@ -2211,7 +2211,7 @@ function applyRefillBonusIfEnabled(params: {
   if (!cfg?.refillBonusEnabled) {
     return { applied: false, bonusAmount: 0, bonusPercent: 0 };
   }
-  const pct = Number(cfg.refillBonusPercent ?? 5);
+  const pct = Number(cfg.refillBonusPercent ?? 0);
   if (!Number.isFinite(pct) || pct <= 0 || pct > 50) {
     return { applied: false, bonusAmount: 0, bonusPercent: 0 };
   }
@@ -4391,6 +4391,10 @@ async function startServer(): Promise<void> {
       res.status(404).json({ error: 'Account not found.' });
       return;
     }
+    if (acc.username.toLowerCase() === 'demouser') {
+      res.status(403).json({ error: 'Demo ID se live matches / betting allowed nahi hai. Real ID se login karein.' });
+      return;
+    }
     if (!requirePasswordChangeComplete(acc, res)) return;
     const lock = isAccountEffectivelyLocked(acc);
     if (lock.userLocked || lock.betLocked) {
@@ -6193,32 +6197,34 @@ async function startServer(): Promise<void> {
       .slice(0, 24);
     const bonusMode: 'PERCENT_DEPOSIT' | 'FIXED' =
       req.body?.bonusMode === 'FIXED' ? 'FIXED' : 'PERCENT_DEPOSIT';
-    const bonusPercent = Number(req.body?.bonusPercent ?? prev.bonusPercent);
-    const fixedAmount = Number(req.body?.fixedAmount ?? prev.fixedAmount);
-    const maxBonusAmount = Number(req.body?.maxBonusAmount ?? prev.maxBonusAmount);
-    const minDeposit = Number(req.body?.minDeposit ?? prev.minDeposit);
-    const wagerMultiplier = Number(req.body?.wagerMultiplier ?? prev.wagerMultiplier ?? 3);
+    const bonusPercent = Number(req.body?.bonusPercent ?? prev.bonusPercent ?? 0);
+    const fixedAmount = Number(req.body?.fixedAmount ?? prev.fixedAmount ?? 0);
+    const maxBonusAmount = Number(req.body?.maxBonusAmount ?? prev.maxBonusAmount ?? 0);
+    const minDeposit = Number(req.body?.minDeposit ?? prev.minDeposit ?? 0);
+    const wagerMultiplier = Number(req.body?.wagerMultiplier ?? prev.wagerMultiplier ?? 1);
     const refillBonusEnabled =
       typeof req.body?.refillBonusEnabled === 'boolean'
         ? req.body.refillBonusEnabled
         : Boolean(prev.refillBonusEnabled);
-    const refillBonusPercent = Number(req.body?.refillBonusPercent ?? prev.refillBonusPercent ?? 5);
+    const refillBonusPercent = Number(req.body?.refillBonusPercent ?? prev.refillBonusPercent ?? 0);
 
-    if (!title) {
-      res.status(400).json({ error: 'Bonus title is required.' });
-      return;
-    }
-    if (bonusCode.length < 3) {
-      res.status(400).json({ error: 'Bonus code must be at least 3 alphanumeric characters.' });
-      return;
-    }
-    if (bonusMode === 'PERCENT_DEPOSIT' && (!Number.isFinite(bonusPercent) || bonusPercent <= 0 || bonusPercent > 1000)) {
-      res.status(400).json({ error: 'Bonus percentage must be between 1 and 1000.' });
-      return;
-    }
-    if (bonusMode === 'FIXED' && (!Number.isFinite(fixedAmount) || fixedAmount <= 0 || fixedAmount > 10_000_000)) {
-      res.status(400).json({ error: 'Fixed bonus amount must be positive.' });
-      return;
+    if (enabled) {
+      if (!title) {
+        res.status(400).json({ error: 'Bonus title is required to turn Bonus ON.' });
+        return;
+      }
+      if (bonusCode.length < 3) {
+        res.status(400).json({ error: 'Bonus code must be at least 3 alphanumeric characters to turn Bonus ON.' });
+        return;
+      }
+      if (bonusMode === 'PERCENT_DEPOSIT' && (!Number.isFinite(bonusPercent) || bonusPercent <= 0 || bonusPercent > 1000)) {
+        res.status(400).json({ error: 'Bonus percentage must be between 1 and 1000.' });
+        return;
+      }
+      if (bonusMode === 'FIXED' && (!Number.isFinite(fixedAmount) || fixedAmount <= 0 || fixedAmount > 10_000_000)) {
+        res.status(400).json({ error: 'Fixed bonus amount must be positive.' });
+        return;
+      }
     }
     if (!Number.isFinite(maxBonusAmount) || maxBonusAmount < 0 || !Number.isFinite(minDeposit) || minDeposit < 0) {
       res.status(400).json({ error: 'Max bonus cap and minimum deposit must be zero or positive.' });
@@ -6238,11 +6244,13 @@ async function startServer(): Promise<void> {
       title,
       subtitle:
         subtitle ||
-        `Apply ${bonusCode} and wager ${wagerMultiplier}x from real money first to unlock bonus for play or withdrawal.`,
+        (enabled && bonusCode
+          ? `Apply ${bonusCode} and wager ${wagerMultiplier}x from real money first to unlock bonus for play or withdrawal.`
+          : ''),
       bonusCode,
       bonusMode,
-      bonusPercent: Math.round(bonusPercent * 100) / 100,
-      fixedAmount: Math.round(fixedAmount * 100) / 100,
+      bonusPercent: Number.isFinite(bonusPercent) ? Math.round(Math.max(0, bonusPercent) * 100) / 100 : 0,
+      fixedAmount: Number.isFinite(fixedAmount) ? Math.round(Math.max(0, fixedAmount) * 100) / 100 : 0,
       maxBonusAmount: Math.round(maxBonusAmount * 100) / 100,
       minDeposit: Math.round(minDeposit * 100) / 100,
       wagerMultiplier: Math.round(wagerMultiplier * 100) / 100,
@@ -6257,7 +6265,7 @@ async function startServer(): Promise<void> {
         accountId: caller.id,
         username: caller.username,
         action: 'BONUS_CONFIG_UPDATED',
-        detail: `Bonus updated: Refill ${updated.refillBonusPercent}% (${updated.refillBonusEnabled ? 'ON' : 'OFF'}), Promo ${updated.bonusCode} (${updated.bonusMode === 'FIXED' ? `Flat ${updated.fixedAmount}` : `${updated.bonusPercent}%`}, ${updated.wagerMultiplier}x wager, ${updated.enabled ? 'LIVE' : 'PAUSED'})`,
+        detail: `Bonus updated: Refill ${updated.refillBonusPercent}% (${updated.refillBonusEnabled ? 'ON' : 'OFF'}), Promo ${updated.bonusCode || 'NONE'} (${updated.enabled ? 'ON' : 'CLOSED'})`,
         ip: req.ip || '127.0.0.1',
         createdAt: updated.updatedAt!,
       });
@@ -6322,8 +6330,8 @@ async function startServer(): Promise<void> {
     }
 
     const cfg = db.bonusConfig || createDefaultBonusConfig();
-    if (!cfg.enabled) {
-      res.status(400).json({ error: 'Bonus campaign is currently paused by Admin.' });
+    if (!cfg.enabled || !cfg.bonusCode) {
+      res.status(400).json({ error: 'Bonus is currently closed by Admin.' });
       return;
     }
 
@@ -11090,6 +11098,10 @@ async function startServer(): Promise<void> {
     const acc = db.accounts.find((a) => a.id === req.auth?.sub);
     if (!acc || acc.role !== 'CLIENT') {
       res.status(403).json({ error: 'Only client accounts can launch games.' });
+      return;
+    }
+    if (acc.username.toLowerCase() === 'demouser') {
+      res.status(403).json({ error: 'Demo ID se live games allowed nahi hain. Real ID se login karein.' });
       return;
     }
     if (!requirePasswordChangeComplete(acc, res)) return;
@@ -16272,6 +16284,14 @@ async function startServer(): Promise<void> {
 
   // Register verified stream hostnames when probing TV endpoints & proxy companion CDNs cleanly without leaking API key
   app.get('/api/diamond/sports/tv/:gmid', async (req, res) => {
+    const authHeader = String(req.headers.authorization || '');
+    if (authHeader.startsWith('Bearer ')) {
+      const tok = verifyToken(authHeader.slice(7).trim());
+      if (tok && String(tok.username || '').toLowerCase() === 'demouser') {
+        res.status(403).json({ error: 'Demo ID se live match TV allowed nahi hai. Real ID se login karein.' });
+        return;
+      }
+    }
     const gmid = isValidDiamondGmid(req.params.gmid, 48);
     if (!gmid) {
       res.status(400).json({ error: 'Invalid match gmid.' });

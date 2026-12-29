@@ -970,17 +970,16 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
   const liveBonusConfig = useMemo(
     () =>
       bootstrap.bonusConfig || {
-        enabled: true,
-        bonusCode: 'WIN500',
+        enabled: false,
+        bonusCode: '',
         bonusMode: 'PERCENT_DEPOSIT' as const,
-        bonusPercent: 500,
-        fixedAmount: 1000,
-        maxBonusAmount: 25000,
-        minDeposit: 500,
-        wagerMultiplier: 3,
-        title: '500% Welcome Deposit Bonus',
-        subtitle:
-          'Apply bonus code & complete 3x bets from real money first to unlock bonus for betting or withdrawal.',
+        bonusPercent: 0,
+        fixedAmount: 0,
+        maxBonusAmount: 0,
+        minDeposit: 0,
+        wagerMultiplier: 1,
+        title: '',
+        subtitle: '',
       },
     [bootstrap.bonusConfig]
   );
@@ -989,6 +988,10 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
     e.preventDefault();
     setCouponStatus(null);
     setCouponError(null);
+    if (!liveBonusConfig.enabled || !liveBonusConfig.bonusCode) {
+      setCouponError('Bonus is currently closed by Admin.');
+      return;
+    }
     const code = couponInput.trim().toUpperCase();
     if (!code) {
       setCouponError(`Please enter a bonus code (Live code: ${liveBonusConfig.bonusCode}).`);
@@ -1333,6 +1336,11 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
   const scorecardUserToggledRef = useRef(false);
   const inlineMatchPanelRef = useRef<HTMLElement | null>(null);
   const openMatchInline = (matchIdToOpen: string) => {
+    if (clientAccount && clientAccount.username.toLowerCase() === 'demouser') {
+      setAuthError('Demo ID se live matches nahi chalenge. Please Real ID se login karein.');
+      setAuthModalMode('login');
+      return;
+    }
     setSelectedMatchId(matchIdToOpen);
     if (typeof window !== 'undefined') {
       window.requestAnimationFrame(() => {
@@ -2621,6 +2629,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
   // Auto-open live video stream on Virtual Cricket matches (matching Virtual exchange layout)
   useEffect(() => {
     if (!baseSelectedMatch || activeBottomTab === 'casino') return;
+    if (clientAccount && clientAccount.username.toLowerCase() === 'demouser') return;
     if (!isVirtualMatch(baseSelectedMatch) || !baseSelectedMatch.id.startsWith('dm-')) return;
     if (autoTvMatchIdRef.current === baseSelectedMatch.id) return;
     autoTvMatchIdRef.current = baseSelectedMatch.id;
@@ -2650,7 +2659,9 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
     const tvEtId = sportEtMap[baseSelectedMatch.sport] || '';
     const tvQs = new URLSearchParams();
     if (tvEtId) tvQs.set('etId', tvEtId);
-    fetch(`/api/diamond/sports/tv/${encodeURIComponent(gmid)}${tvQs.toString() ? `?${tvQs.toString()}` : ''}`)
+    fetch(`/api/diamond/sports/tv/${encodeURIComponent(gmid)}${tvQs.toString() ? `?${tvQs.toString()}` : ''}`, {
+      headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
+    })
       .then((res) => res.json().then((json) => ({ ok: res.ok, json })).catch(() => ({ ok: false, json: null })))
       .then(({ ok, json }) => {
         if (cancelled) return;
@@ -3436,6 +3447,8 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
         setAuthError(data.error || 'Unable to start demo session.');
       } else {
         onClientAuthSuccess(data.token, data.account);
+        setSelectedMatchId(null);
+        setMatchTvOpen(false);
         setAuthModalMode(null);
       }
     } catch {
@@ -5522,6 +5535,11 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                       : [];
 
                   const toggleMatchLiveTv = async (forceReload = false) => {
+                    if (clientAccount && clientAccount.username.toLowerCase() === 'demouser') {
+                      setAuthError('Demo ID se live match TV nahi chalega. Please Real ID se login karein.');
+                      setAuthModalMode('login');
+                      return;
+                    }
                     if (matchTvOpen && !forceReload) {
                       setMatchTvOpen(false);
                       return;
@@ -5562,7 +5580,10 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                       if (forceReload) tvQs.set('refresh', '1');
                       if (tvEtId) tvQs.set('etId', tvEtId);
                       const res = await fetch(
-                        `/api/diamond/sports/tv/${encodeURIComponent(gmid)}${tvQs.toString() ? `?${tvQs.toString()}` : ''}`
+                        `/api/diamond/sports/tv/${encodeURIComponent(gmid)}${tvQs.toString() ? `?${tvQs.toString()}` : ''}`,
+                        {
+                          headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
+                        }
                       );
                       const json = await res.json().catch(() => null);
                       const rawStreamType =
@@ -10419,7 +10440,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                     type="text"
                     value={couponInput}
                     onChange={(e) => setCouponInput(e.target.value)}
-                    placeholder={liveBonusConfig.bonusCode || 'WIN500'}
+                    placeholder={liveBonusConfig.bonusCode || 'Enter bonus code'}
                     className="flex-1 px-3 py-2 rounded-lg bg-[#252110] border border-white/15 text-white uppercase font-mono focus:outline-none focus:border-[#7c00ff]"
                   />
                   <button

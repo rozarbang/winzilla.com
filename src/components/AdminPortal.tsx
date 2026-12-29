@@ -331,18 +331,18 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
 
   // Main Admin (SDM) Live Bonus Campaign Editor state
   const [bonusConfigDraft, setBonusConfigDraft] = useState<BonusConfig>({
-    enabled: true,
-    title: 'Welcome Joining Bonus',
-    subtitle: 'Apply bonus code & complete 3x real-money wagering to unlock bonus for play or withdrawal.',
-    bonusCode: 'WIN500',
+    enabled: false,
+    title: '',
+    subtitle: '',
+    bonusCode: '',
     bonusMode: 'PERCENT_DEPOSIT',
-    bonusPercent: 100,
-    fixedAmount: 500,
-    maxBonusAmount: 15000,
-    minDeposit: 500,
-    wagerMultiplier: 3,
+    bonusPercent: 0,
+    fixedAmount: 0,
+    maxBonusAmount: 0,
+    minDeposit: 0,
+    wagerMultiplier: 1,
     refillBonusEnabled: false,
-    refillBonusPercent: 5,
+    refillBonusPercent: 0,
   });
   const [bonusDirty, setBonusDirty] = useState(false);
   const [bonusBusy, setBonusBusy] = useState(false);
@@ -1103,7 +1103,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         await onBootstrapRefresh();
         cloudSync?.syncNow();
         setAdminToast(
-          `Bonus ${data.bonusConfig?.bonusCode || bonusConfigDraft.bonusCode} (${data.bonusConfig?.wagerMultiplier || 3}x wager) saved & published live to Client site!`
+          `Bonus settings saved (${data.bonusConfig?.enabled ? 'ON' : 'CLOSED'} · Refill ${data.bonusConfig?.refillBonusEnabled ? `ON ${data.bonusConfig?.refillBonusPercent}%` : 'OFF'}).`
         );
       }
     } catch {
@@ -4047,7 +4047,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               {activeView === 'market_analysis' && 'Market Analysis & Exposure'}
               {activeView === 'game_apis' && 'Per-Game Custom API & Casino Hub'}
               {activeView === 'whatsapp_link' && 'WhatsApp Link & Branch Customer Support'}
-              {activeView === 'bonus' && 'Refill Bonus (5%) & Promo History'}
+              {activeView === 'bonus' && 'Bonus Management & History'}
             </h1>
             <div className="text-xs text-neutral-300 mt-1 tabular-nums flex flex-wrap items-center gap-x-4 gap-y-1">
               <span>
@@ -5208,10 +5208,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                     </div>
 
                     <div className="p-3 rounded bg-sky-50 border border-sky-200 text-[11px] text-sky-900 space-y-1">
-                      <div className="font-bold">Self-Service Quick Guide (No Code Update Needed):</div>
-                      <div>1. Naya short domain (jaise <span className="font-mono font-bold">wz99.in</span>) Railway → Settings → Networking → Custom Domain mein add karein.</div>
-                      <div>2. Yahan Backup Mirrors mein add karke <span className="font-bold">Activate</span> dabayein — sabhi client &amp; short links turant naye domain par shift ho jayenge.</div>
-                      <div>3. <span className="font-mono font-bold">/c</span> (Client), <span className="font-mono font-bold">/m</span> (Master/Admin), aur <span className="font-mono font-bold">/go/play</span> hamesha short route ke taur par kaam karte hain.</div>
+                      <div className="font-bold">Domain Setup Steps:</div>
+                      <div>1. Add custom domain in hosting settings.</div>
+                      <div>2. Add it to Backup Mirrors and click <span className="font-bold">Activate</span>.</div>
+                      <div>3. <span className="font-mono font-bold">/c</span> (Client), <span className="font-mono font-bold">/m</span> (Master/Admin), <span className="font-mono font-bold">/go/play</span>.</div>
                     </div>
 
                     {domainError && (
@@ -5823,7 +5823,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                       <span>Master / Branch WhatsApp Support List ({branchList.length})</span>
                     </h2>
                     <p className="text-[11px] text-emerald-200">
-                      Har Master / Branch (jaise winz101, winz102) ke samne WhatsApp link update karein — update hote hi us branch ke saare clients ko ACTIVE Customer Support / Branch Support link mil jayega.
+                      Update WhatsApp support link for each Master / Branch.
                     </p>
                   </div>
                   <div className="relative">
@@ -5832,7 +5832,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                       type="text"
                       value={branchWhatsappSearch}
                       onChange={(e) => setBranchWhatsappSearch(e.target.value)}
-                      placeholder="Search winz101..."
+                      placeholder="Search branch..."
                       className="pl-8 pr-3 py-1.5 rounded-md bg-white/10 border border-emerald-300/40 text-xs text-white placeholder-emerald-200/70 focus:outline-none focus:ring-2 focus:ring-emerald-300"
                     />
                   </div>
@@ -5953,20 +5953,21 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           const totalBonusGiven = filteredBonus.reduce((s, r) => s + Number(r.bonusAmount || 0), 0);
           const totalRefillVolume = filteredBonus.reduce((s, r) => s + Number(r.refillAmount || 0), 0);
           const uniqueClients = new Set(filteredBonus.map((r) => r.clientId)).size;
-          const activePct = Number(bonusConfigDraft.refillBonusPercent ?? 5);
+          const activePct = Number(bonusConfigDraft.refillBonusPercent ?? 0);
           return (
             <div className="space-y-5">
-              {/* Every-Refill Bonus Control Card (5% ON/OFF — SDM controls, Master sees live status) */}
+              {/* Every-Refill Bonus Control Card (Manual ON/OFF — SDM controls, Master sees live status) */}
               <section className="rounded-lg bg-white border border-emerald-300 shadow-sm overflow-hidden">
                 <div className="bg-gradient-to-r from-[#064e3b] to-[#1e1b4b] text-white px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
                   <div>
                     <h2 className="font-display font-bold text-base text-[#f5cc2e] flex items-center gap-2">
                       <Gift className="w-4 h-4 text-emerald-300" />
-                      <span>Every-Refill Bonus ({activePct}% Auto Bonus · Cut From Dashboard)</span>
+                      <span>
+                        {bonusConfigDraft.refillBonusEnabled
+                          ? `Every-Refill Bonus (${activePct}% ON)`
+                          : 'Every-Refill Bonus (Closed)'}
+                      </span>
                     </h2>
-                    <p className="text-[11px] text-emerald-100">
-                      Example: Client ₹100 refill kare → {activePct}% (₹{((100 * activePct) / 100).toFixed(2)}) automatically client ID mein add hoga aur connected Dashboard Desk balance se cut hoga.
-                    </p>
                   </div>
                   <span
                     className={`px-3 py-1 rounded-full text-xs font-extrabold border ${
@@ -6003,13 +6004,13 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                         </button>
                       </div>
                       <div>
-                        <label className="block font-bold text-slate-700 mb-1">Refill Bonus % (Default 5%)</label>
+                        <label className="block font-bold text-slate-700 mb-1">Refill Bonus %</label>
                         <input
                           type="number"
                           min={0}
                           max={50}
                           step={0.5}
-                          value={bonusConfigDraft.refillBonusPercent ?? 5}
+                          value={bonusConfigDraft.refillBonusPercent ?? 0}
                           onChange={(e) => {
                             setBonusDirty(true);
                             setBonusConfigDraft((prev) => ({
@@ -6128,11 +6129,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                     <div>
                       <h2 className="font-display font-bold text-base text-[#f5cc2e] flex items-center gap-2">
                         <Gift className="w-4 h-4 text-violet-300" />
-                        <span>Client Bonus Code &amp; 3x Wagering Campaign (Live)</span>
+                        <span>Client Bonus Code &amp; Wagering Campaign</span>
                       </h2>
-                      <p className="text-[11px] text-violet-200">
-                        Promo code &amp; wagering multiplier settings for client site banner.
-                      </p>
                     </div>
                     <label className="inline-flex items-center gap-2 text-xs font-bold bg-white/10 px-3 py-1.5 rounded-md cursor-pointer">
                       <input
@@ -6144,16 +6142,17 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                         }}
                         className="rounded border-white/30 text-violet-500"
                       />
-                      <span>{bonusConfigDraft.enabled ? 'Campaign LIVE' : 'Campaign PAUSED'}</span>
+                      <span>{bonusConfigDraft.enabled ? 'Bonus ON' : 'Bonus CLOSED'}</span>
                     </label>
                   </div>
                   <form onSubmit={handleSaveBonusConfig} className="p-4 sm:p-5 space-y-3 text-xs">
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                       <div>
-                        <label className="block font-bold text-slate-700 mb-1">Bonus Code (Client Applies)</label>
+                        <label className="block font-bold text-slate-700 mb-1">Bonus Code</label>
                         <input
                           type="text"
                           value={bonusConfigDraft.bonusCode}
+                          placeholder="Enter code"
                           onChange={(e) => {
                             setBonusDirty(true);
                             setBonusConfigDraft((prev) => ({ ...prev, bonusCode: e.target.value.toUpperCase() }));
@@ -6183,7 +6182,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                           <label className="block font-bold text-slate-700 mb-1">Fixed Bonus Amount</label>
                           <input
                             type="number"
-                            min={1}
+                            min={0}
                             value={bonusConfigDraft.fixedAmount}
                             onChange={(e) => {
                               setBonusDirty(true);
@@ -6197,7 +6196,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                           <label className="block font-bold text-slate-700 mb-1">Bonus Percentage (%)</label>
                           <input
                             type="number"
-                            min={1}
+                            min={0}
                             max={1000}
                             value={bonusConfigDraft.bonusPercent}
                             onChange={(e) => {
@@ -6209,7 +6208,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                         </div>
                       )}
                       <div>
-                        <label className="block font-bold text-slate-700 mb-1">Real-Money Wager Multiplier (x)</label>
+                        <label className="block font-bold text-slate-700 mb-1">Wager Multiplier (x)</label>
                         <input
                           type="number"
                           min={1}
@@ -6255,6 +6254,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                         <input
                           type="text"
                           value={bonusConfigDraft.title}
+                          placeholder="Enter title"
                           onChange={(e) => {
                             setBonusDirty(true);
                             setBonusConfigDraft((prev) => ({ ...prev, title: e.target.value }));
@@ -6267,6 +6267,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                         <input
                           type="text"
                           value={bonusConfigDraft.subtitle}
+                          placeholder="Enter terms"
                           onChange={(e) => {
                             setBonusDirty(true);
                             setBonusConfigDraft((prev) => ({ ...prev, subtitle: e.target.value }));
@@ -6275,16 +6276,13 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                         />
                       </div>
                     </div>
-                    <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-                      <span className="text-[11px] text-slate-600">
-                        Rule: Player applies <strong>{bonusConfigDraft.bonusCode}</strong> → bonus goes to Locked Bonus Wallet → player places <strong>{bonusConfigDraft.wagerMultiplier}x</strong> real-money bets first.
-                      </span>
+                    <div className="flex flex-wrap items-center justify-end gap-3 pt-1">
                       <button
                         type="submit"
                         disabled={bonusBusy}
                         className="px-5 py-2.5 rounded-md bg-violet-700 hover:bg-violet-800 text-white font-extrabold text-xs shadow-sm disabled:opacity-60"
                       >
-                        {bonusBusy ? 'Publishing Live...' : 'Save Bonus & Publish Live'}
+                        {bonusBusy ? 'Saving...' : 'Save Bonus Settings'}
                       </button>
                     </div>
                     {bonusError && (
