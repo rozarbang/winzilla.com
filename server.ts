@@ -4484,6 +4484,11 @@ async function startServer(): Promise<void> {
         .trim()
         .slice(0, 64) || undefined;
 
+    const resolvedMarketTitle =
+      String(req.body?.marketTitle || extraMarketMatch?.title || '')
+        .trim()
+        .slice(0, 120) || undefined;
+
     const bet: BetRecord = {
       id: `bet-${Date.now()}`,
       userId: acc.id,
@@ -4494,6 +4499,7 @@ async function startServer(): Promise<void> {
       matchTitle: match.title,
       marketType,
       ...(resolvedMarketId ? { marketId: resolvedMarketId } : {}),
+      ...(resolvedMarketTitle ? { marketTitle: resolvedMarketTitle } : {}),
       ...(resolvedSelectionId ? { selectionId: resolvedSelectionId } : {}),
       runnerName,
       side,
@@ -18409,18 +18415,47 @@ async function startServer(): Promise<void> {
           if (!m || typeof m !== 'object') continue;
           const gt = String(m.gtype ?? '').toUpperCase().trim();
           const mn = String(m.mname ?? '').toUpperCase().trim();
+          const isExcludedSub =
+            mn.includes('GAME WINNER') ||
+            mn.includes('SET WINNER') ||
+            mn.includes('NEXT GOAL') ||
+            mn.includes('OVER_UNDER') ||
+            mn.includes('OVER/UNDER') ||
+            mn.includes('UNDER/OVER') ||
+            mn.includes('BTTS') ||
+            mn.includes('BOTH TEAMS') ||
+            mn.includes('TOSS') ||
+            mn.includes('HANDICAP') ||
+            mn.includes('PERIOD WINNER') ||
+            mn.includes('HALF WINNER') ||
+            mn.includes('POINT WINNER') ||
+            mn.includes('TO DEUCE');
           const isMoBmRow =
-            gt === 'MATCH_ODDS' ||
-            gt === 'ODDS' ||
-            gt === 'BOOKMAKER' ||
-            (gt === 'MATCH' &&
-              (mn === 'MATCH_ODDS' ||
-                mn === 'MATCH ODDS' ||
-                mn === 'BOOKMAKER' ||
-                mn === 'BOOKMAKER 0' ||
-                mn === 'WINNER' ||
-                mn === 'MATCH WINNER' ||
-                mn === 'FULL TIME RESULT'));
+            !isExcludedSub &&
+            (gt === 'MATCH_ODDS' ||
+              gt === 'ODDS' ||
+              gt === 'BOOKMAKER' ||
+              gt === 'MATCH1' ||
+              ((gt === 'MATCH' || gt === '1X2') &&
+                (mn === 'MATCH_ODDS' ||
+                  mn === 'MATCH ODDS' ||
+                  mn === 'MATCH ODDS 0%' ||
+                  mn === 'MATCH ODDS 0' ||
+                  mn === 'BOOKMAKER' ||
+                  mn === 'BOOKMAKER 0' ||
+                  mn === 'BOOKMAKER 0%' ||
+                  mn === 'BOOKMAKER 1' ||
+                  mn === 'BOOKMAKER 2' ||
+                  mn === 'MINI BOOKMAKER' ||
+                  mn === 'WINNER' ||
+                  mn === 'MATCH WINNER' ||
+                  mn === 'FULL TIME RESULT' ||
+                  mn === 'FULL TIME' ||
+                  mn === '1X2' ||
+                  mn === 'HEAD TO HEAD' ||
+                  mn === 'MONEYLINE' ||
+                  mn === 'TO WIN THE MATCH' ||
+                  mn === 'TO WIN')));
           if (isMoBmRow) moBmMarketRows.push(m);
         }
       }
@@ -18428,11 +18463,25 @@ async function startServer(): Promise<void> {
     };
     collectMarkets(payload, 0);
     for (const mr of moBmMarketRows) {
-      const mSt = String(mr.status ?? mr.gstatus ?? '').toUpperCase().trim();
+      const mSt = String(mr.status ?? mr.gstatus ?? mr.marketStatus ?? '').toUpperCase().trim();
       if (VOID_RESULT_TERMS.has(mSt)) {
         return { decided: true, isVoid: true, rawWinnerCandidates: [...textCandidates, mSt] };
       }
-      if (mSt && !['SETTLE', 'SETTLED', 'RESULT', 'DECLARED', 'CLOSED', 'COMPLETE', 'COMPLETED'].includes(mSt)) {
+      if (
+        mSt &&
+        ![
+          'SETTLE',
+          'SETTLED',
+          'RESULT',
+          'RESULT_DECLARED',
+          'DECLARED',
+          'CLOSED',
+          'COMPLETE',
+          'COMPLETED',
+          'FINISHED',
+          'DONE',
+        ].includes(mSt)
+      ) {
         continue;
       }
       const wName = mr.winnerName ?? mr.winner_name ?? mr.winner;
@@ -18720,16 +18769,27 @@ async function startServer(): Promise<void> {
     return { decided: false, isVoid: false };
   };
 
-  // Match an exact Diamond sub-market `mid` (TOSS, Mini BM, Football O/U/BTTS/Next Goal, Tennis Set/Game/Point Winner)
+  // Match an exact Diamond sub-market by `stdtro_id`/`mid`/`marketId` OR normalized `mname`
+  // (TOSS, Mini BM, Football NEXT GOAL / O-U / BTTS, Tennis 1ST/2ND SET WINNER / GAME WINNER)
   // inside /api/v/get_result so sub-markets settle strictly on their own callback row instead of Match Odds.
   const parseDiamondSubMarketResultByMid = (
     payload: any,
     targetMid: string,
     runners: Array<{ name: string; selectionId?: string }>,
-    openBets: BetRecord[]
+    openBets: BetRecord[],
+    targetTitles: string[] = []
   ): { decided: boolean; isVoid: boolean; winnerRunner?: string } => {
     const cleanMid = String(targetMid || '').trim();
-    if (!cleanMid || !payload || typeof payload !== 'object') {
+    const normTitle = (s: string) => s.toUpperCase().replace(/[^A-Z0-9/.\s]/g, ' ').replace(/\s+/g, ' ').trim();
+    const titleSet = new Set(
+      [
+        ...targetTitles,
+        ...openBets.map((b) => b.marketTitle || ''),
+      ]
+        .map((t) => normTitle(t))
+        .filter((t) => t.length >= 3)
+    );
+    if ((!cleanMid && titleSet.size === 0) || !payload || typeof payload !== 'object') {
       return { decided: false, isVoid: false };
     }
     const seen = new Set<any>();
@@ -18752,13 +18812,30 @@ async function startServer(): Promise<void> {
     walk(payload, 0);
 
     for (const mr of rows) {
-      const rowMid = String(mr?.mid ?? mr?.marketId ?? mr?.market_id ?? '').trim();
-      if (!rowMid || rowMid !== cleanMid) continue;
+      const rowMid = String(mr?.stdtro_id ?? mr?.mid ?? mr?.marketId ?? mr?.market_id ?? '').trim();
+      const rowMname = normTitle(String(mr?.mname ?? ''));
+      const idMatched = Boolean(cleanMid && rowMid && rowMid === cleanMid);
+      const nameMatched = Boolean(rowMname && titleSet.has(rowMname));
+      if (!idMatched && !nameMatched) continue;
       const mSt = String(mr?.status ?? mr?.gstatus ?? mr?.marketStatus ?? '').toUpperCase().trim();
       if (VOID_RESULT_TERMS.has(mSt)) {
         return { decided: true, isVoid: true };
       }
-      if (mSt && !['SETTLE', 'SETTLED', 'RESULT', 'RESULT_DECLARED', 'DECLARED', 'CLOSED', 'COMPLETE', 'COMPLETED', 'FINISHED'].includes(mSt)) {
+      if (
+        mSt &&
+        ![
+          'SETTLE',
+          'SETTLED',
+          'RESULT',
+          'RESULT_DECLARED',
+          'DECLARED',
+          'CLOSED',
+          'COMPLETE',
+          'COMPLETED',
+          'FINISHED',
+          'DONE',
+        ].includes(mSt)
+      ) {
         continue;
       }
       const wName = mr?.winnerName ?? mr?.winner_name ?? mr?.winner;
@@ -19300,6 +19377,7 @@ async function startServer(): Promise<void> {
 
   const diamondFancyMissingSince = new Map<string, number>();
   const diamondMatchDeadSince = new Map<string, number>();
+  const diamondUnsettledLogAt = new Map<string, number>();
 
   const hasUsefulDiamondResultData = (data: any): boolean => {
     if (!data || typeof data !== 'object') return false;
@@ -19573,13 +19651,19 @@ async function startServer(): Promise<void> {
             ...(match?.tossMarketId === subMid ? match.tossRunners || [] : []),
             ...runnersList,
           ];
+          const subTitles: string[] = [
+            extraObj?.title || '',
+            match?.miniBmMarketId === subMid ? match.miniBmTitle || 'MINI BOOKMAKER' : '',
+            match?.tossMarketId === subMid ? 'TOSS' : '',
+            ...remainingSub.map((b) => b.marketTitle || ''),
+          ].filter(Boolean);
           let subDecision = resHasUseful
-            ? parseDiamondSubMarketResultByMid(resObj.data, subMid, subRunners, remainingSub)
+            ? parseDiamondSubMarketResultByMid(resObj.data, subMid, subRunners, remainingSub, subTitles)
             : { decided: false, isVoid: false };
           if (!subDecision.decided) {
             const midRes = await fetchDiamondResultPayload(sid, gmid, subMid);
             if (midRes.ok && hasUsefulDiamondResultData(midRes.data)) {
-              subDecision = parseDiamondSubMarketResultByMid(midRes.data, subMid, subRunners, remainingSub);
+              subDecision = parseDiamondSubMarketResultByMid(midRes.data, subMid, subRunners, remainingSub, subTitles);
             }
           }
           if (subDecision.decided && (subDecision.isVoid || subDecision.winnerRunner)) {
@@ -19724,6 +19808,17 @@ async function startServer(): Promise<void> {
             } finally {
               settlementInFlight.delete(fSettleKey);
             }
+          }
+        }
+
+        const deadSince = diamondMatchDeadSince.get(autoSettleKey);
+        if (deadSince && Date.now() - deadSince > 5 * 60_000) {
+          const lastLogged = diamondUnsettledLogAt.get(autoSettleKey) || 0;
+          if (Date.now() - lastLogged > 5 * 60_000) {
+            diamondUnsettledLogAt.set(autoSettleKey, Date.now());
+            console.warn(
+              `[DIAMOND SETTLE PENDING] ${matchId} (${match?.title || openMoBmBets[0]?.matchTitle || gmid}) openMO=${openMoBmBets.length} openFancy=${openFancyBets.length} resOk=${resObj.ok} useful=${resHasUseful} deadMins=${Math.round((Date.now() - deadSince) / 60_000)}`
+            );
           }
         }
       }
@@ -21039,7 +21134,7 @@ async function startServer(): Promise<void> {
   setInterval(checkAndRunMondayAutoSettlement, 15000);
   setInterval(() => {
     void autoCheckAndSettleDiamondMatches();
-  }, 25000);
+  }, 10000);
 
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`WINZILLA BOOK server running on http://0.0.0.0:${PORT} (Data: ${DB_PATH})`);

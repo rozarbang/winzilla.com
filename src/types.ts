@@ -209,6 +209,7 @@ export interface BetRecord {
   matchTitle: string;
   marketType: 'MO' | 'BM' | 'FANCY' | 'CASINO';
   marketId?: string;
+  marketTitle?: string;
   selectionId?: string;
   runnerName: string;
   side: 'BACK' | 'LAY';

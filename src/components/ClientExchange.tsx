@@ -3195,6 +3195,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
           odds: selection.odds,
           stake: betStake,
           ...(selection.marketId ? { marketId: selection.marketId } : {}),
+          ...(selection.marketTitle ? { marketTitle: selection.marketTitle } : {}),
           ...(selection.selectionId ? { selectionId: selection.selectionId } : {}),
         }),
       });
