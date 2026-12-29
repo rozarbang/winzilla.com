@@ -178,6 +178,8 @@ export interface MatchMarket {
   hasFancy: boolean;
   moMarketId?: string;
   bmMarketId?: string;
+  miniBmMarketId?: string;
+  tossMarketId?: string;
   moMin?: number;
   moMax?: number;
   bmMin?: number;

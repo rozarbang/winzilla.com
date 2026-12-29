@@ -1471,6 +1471,10 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
     miniBmRunners?: OddsRunner[];
     miniBmTitle?: string;
     tossRunners?: OddsRunner[];
+    moMarketId?: string;
+    bmMarketId?: string;
+    miniBmMarketId?: string;
+    tossMarketId?: string;
     moMin?: number;
     moMax?: number;
     bmMin?: number;
@@ -2327,6 +2331,14 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
             : Array.isArray(serverParsed?.tossRunners) && serverParsed.tossRunners.length > 0
             ? serverParsed.tossRunners
             : undefined;
+        const pickMid = (rawObj: any, fallback: unknown): string | undefined => {
+          const val = String(rawObj?.mid ?? rawObj?.marketId ?? rawObj?.market_id ?? fallback ?? '').trim();
+          return val || undefined;
+        };
+        const moMarketId = pickMid(rawMo, serverParsed?.moMarketId);
+        const bmMarketId = pickMid(rawBm, serverParsed?.bmMarketId);
+        const miniBmMarketId = pickMid(rawMiniBm, serverParsed?.miniBmMarketId);
+        const tossMarketId = pickMid(rawToss, serverParsed?.tossMarketId);
 
         const anyRunnerBallRunning = isCricketMatch && (
           (runners || []).some((r) => String(r.statusLabel || '').toUpperCase().includes('BALL')) ||
@@ -2398,6 +2410,10 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
               miniBmRunners || (prev?.matchId === matchId ? prev.miniBmRunners : undefined),
             miniBmTitle: miniBmTitle || (prev?.matchId === matchId ? prev.miniBmTitle : undefined),
             tossRunners: tossRunners || (prev?.matchId === matchId ? prev.tossRunners : undefined),
+            moMarketId: moMarketId || (prev?.matchId === matchId ? prev.moMarketId : undefined),
+            bmMarketId: bmMarketId || (prev?.matchId === matchId ? prev.bmMarketId : undefined),
+            miniBmMarketId: miniBmMarketId || (prev?.matchId === matchId ? prev.miniBmMarketId : undefined),
+            tossMarketId: tossMarketId || (prev?.matchId === matchId ? prev.tossMarketId : undefined),
             moMin: moMin ?? (prev?.matchId === matchId ? prev.moMin : undefined),
             moMax: moMax ?? (prev?.matchId === matchId ? prev.moMax : undefined),
             bmMin: bmMin ?? (prev?.matchId === matchId ? prev.bmMin : undefined),
@@ -2603,6 +2619,10 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
           }
         : {}),
       ...(diamondMatchOverlay.tossRunners ? { tossRunners: diamondMatchOverlay.tossRunners } : {}),
+      ...(diamondMatchOverlay.moMarketId ? { moMarketId: diamondMatchOverlay.moMarketId } : {}),
+      ...(diamondMatchOverlay.bmMarketId ? { bmMarketId: diamondMatchOverlay.bmMarketId } : {}),
+      ...(diamondMatchOverlay.miniBmMarketId ? { miniBmMarketId: diamondMatchOverlay.miniBmMarketId } : {}),
+      ...(diamondMatchOverlay.tossMarketId ? { tossMarketId: diamondMatchOverlay.tossMarketId } : {}),
       ...(diamondMatchOverlay.moMin ? { moMin: diamondMatchOverlay.moMin } : {}),
       ...(diamondMatchOverlay.moMax ? { moMax: diamondMatchOverlay.moMax } : {}),
       ...(diamondMatchOverlay.bmMin ? { bmMin: diamondMatchOverlay.bmMin } : {}),
@@ -7705,111 +7725,206 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                             </div>
                           );
 
+                          const isVirt = isVirtualMatch(selectedMatch);
+                          const sportQuickTabs: Array<{ id: string; label: string }> = [];
+                          if (selectedMatch.runners.length > 0) {
+                            sportQuickTabs.push({
+                              id: 'mkt-mo',
+                              label: isFootballSport ? 'Match Odds (1X2)' : 'Match Odds',
+                            });
+                          }
+                          if (bmList.length > 0) {
+                            sportQuickTabs.push({ id: 'mkt-bm', label: 'Bookmaker' });
+                          }
+                          if (miniBmList.length > 0) {
+                            sportQuickTabs.push({
+                              id: 'mkt-minibm',
+                              label: selectedMatch.miniBmTitle || 'Mini BM',
+                            });
+                          }
+                          if (tossList.length > 0) {
+                            sportQuickTabs.push({ id: 'mkt-toss', label: 'Toss' });
+                          }
+                          if (preFancyExtraMarkets.length > 0) {
+                            sportQuickTabs.push({
+                              id: 'mkt-extra',
+                              label: isFootballSport
+                                ? `Goals / O-U (${preFancyExtraMarkets.length})`
+                                : isTennisSport
+                                ? `Set Winner (${preFancyExtraMarkets.length})`
+                                : `Markets (${preFancyExtraMarkets.length})`,
+                            });
+                          }
+                          if (allFancyLines.length > 0) {
+                            sportQuickTabs.push({
+                              id: 'mkt-fancy',
+                              label: `${isCricketSport || isVirt ? 'Fancy' : 'Sessions'} (${allFancyLines.length})`,
+                            });
+                          }
+                          if (postFancyExtraMarkets.length > 0) {
+                            sportQuickTabs.push({
+                              id: 'mkt-post',
+                              label: isTennisSport
+                                ? `Game / Point (${postFancyExtraMarkets.length})`
+                                : `More (${postFancyExtraMarkets.length})`,
+                            });
+                          }
+
+                          const jumpToMarket = (elId: string) => {
+                            const el = document.getElementById(elId);
+                            if (el) el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                          };
+
                           return (
                             <div className="bg-[#14120a] space-y-1.5">
-                              {/* 1. MATCH_ODDS (3-level Back/Lay ladder) */}
-                              {selectedMatch.runners.length > 0 &&
-                                renderClassicMarketCard(
-                                  'mo',
-                                  'MATCH_ODDS',
-                                  formatMarketLimit(selectedMatch.moMin, selectedMatch.moMax, 'Min: 100 Max: 5L'),
-                                  selectedMatch.runners,
-                                  'MO',
-                                  true,
-                                  { marketId: selectedMatch.moMarketId, forceDepth: true }
-                                )}
-
-                              {/* 2. Bookmaker */}
-                              {bmList.length > 0 &&
-                                renderClassicMarketCard(
-                                  'bm',
-                                  'Bookmaker',
-                                  formatMarketLimit(selectedMatch.bmMin, selectedMatch.bmMax, 'Min: 100 Max: 25K'),
-                                  bmList,
-                                  'BM',
-                                  true,
-                                  { marketId: selectedMatch.bmMarketId }
-                                )}
-
-                              {/* 3. Mini Bookmaker */}
-                              {miniBmList.length > 0 &&
-                                renderClassicMarketCard(
-                                  'minibm',
-                                  selectedMatch.miniBmTitle || 'Mini Bookmaker',
-                                  formatMarketLimit(selectedMatch.miniBmMin, selectedMatch.miniBmMax, 'Min: 100 Max: 1L'),
-                                  miniBmList,
-                                  'BM',
-                                  true
-                                )}
-
-                              {/* 4. TOSS */}
-                              {tossList.length > 0 &&
-                                renderClassicMarketCard(
-                                  'toss',
-                                  'TOSS',
-                                  formatMarketLimit(selectedMatch.tossMin, selectedMatch.tossMax, 'Min: 100 Max: 5L'),
-                                  tossList,
-                                  'BM',
-                                  false
-                                )}
-
-                              {/* 5. Extra Exchange Markets (Football: OVER_UNDER, Next Goal, BTTS; Tennis: BM 1st/2nd Set Winner) */}
-                              {preFancyExtraMarkets.map((em) =>
-                                renderClassicMarketCard(
-                                  `ex-${em.id}`,
-                                  em.title,
-                                  formatMarketLimit(em.min, em.max, em.marketType === 'BM' ? 'Min: 100 Max: 1L' : 'Max: 50K'),
-                                  em.runners,
-                                  em.marketType,
-                                  true,
-                                  { marketId: em.id, forceDepth: Boolean(em.hasDepth), allowCashout: false }
-                                )
-                              )}
-
-                              {/* 6. Grouped Fancy / Session Sections (Normal, Over By Over, W/P Market, Odd/Even, Meter, Khado, Extra) */}
-                              {groupedFancySections.length > 1 && (
-                                <div className="bg-[#14120a] px-2 py-1.5 flex items-center gap-1.5 overflow-x-auto [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden">
-                                  <button
-                                    type="button"
-                                    onClick={() => setMatchFancyCat('ALL')}
-                                    className={`px-2.5 py-1 rounded text-[10.5px] font-extrabold uppercase whitespace-nowrap shrink-0 transition-colors ${
-                                      matchFancyCat === 'ALL'
-                                        ? 'bg-[#f5cc2e] text-[#14120a]'
-                                        : 'bg-[#252110] text-[#e5dec2] hover:bg-[#403513]'
-                                    }`}
-                                  >
-                                    All ({allFancyLines.length})
-                                  </button>
-                                  {groupedFancySections.map((sec) => (
+                              {/* Sport-Aware Diamond Market Quick-Jump Bar */}
+                              {sportQuickTabs.length > 1 && (
+                                <div className="bg-[#1b180e] border-b border-[#f5cc2e]/20 px-2 py-1.5 flex items-center gap-1.5 overflow-x-auto [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden">
+                                  <span className="text-[10px] uppercase tracking-wider text-[#f5cc2e] shrink-0 pr-1 border-r border-[#f5cc2e]/25">
+                                    {isVirt
+                                      ? `Virtual ${selectedMatch.sport}`
+                                      : selectedMatch.sport}
+                                  </span>
+                                  {sportQuickTabs.map((tab) => (
                                     <button
-                                      key={`chip-${sec.name}`}
+                                      key={tab.id}
                                       type="button"
-                                      onClick={() => setMatchFancyCat(sec.name)}
-                                      className={`px-2.5 py-1 rounded text-[10.5px] font-extrabold uppercase whitespace-nowrap shrink-0 transition-colors ${
-                                        matchFancyCat === sec.name
-                                          ? 'bg-[#f5cc2e] text-[#14120a]'
-                                          : 'bg-[#252110] text-[#e5dec2] hover:bg-[#403513]'
-                                      }`}
+                                      onClick={() => jumpToMarket(tab.id)}
+                                      className="px-2 py-1 rounded bg-[#252110] hover:bg-[#f5cc2e] hover:text-[#14120a] text-[10.5px] uppercase text-[#f5f3ea] whitespace-nowrap shrink-0 transition-colors border border-[#f5cc2e]/20"
                                     >
-                                      {sec.name} ({sec.items.length})
+                                      {tab.label}
                                     </button>
                                   ))}
                                 </div>
                               )}
 
-                              {visibleFancySections.map(renderFancyGroupSection)}
+                              {/* 1. MATCH_ODDS (3-level Back/Lay ladder) */}
+                              {selectedMatch.runners.length > 0 && (
+                                <div id="mkt-mo">
+                                  {renderClassicMarketCard(
+                                    'mo',
+                                    isFootballSport ? 'MATCH_ODDS (1X2)' : 'MATCH_ODDS',
+                                    formatMarketLimit(selectedMatch.moMin, selectedMatch.moMax, 'Min: 100 Max: 5L'),
+                                    selectedMatch.runners,
+                                    'MO',
+                                    true,
+                                    { marketId: selectedMatch.moMarketId, forceDepth: true }
+                                  )}
+                                </div>
+                              )}
+
+                              {/* 2. Bookmaker */}
+                              {bmList.length > 0 && (
+                                <div id="mkt-bm">
+                                  {renderClassicMarketCard(
+                                    'bm',
+                                    'Bookmaker',
+                                    formatMarketLimit(selectedMatch.bmMin, selectedMatch.bmMax, 'Min: 100 Max: 25K'),
+                                    bmList,
+                                    'BM',
+                                    true,
+                                    { marketId: selectedMatch.bmMarketId }
+                                  )}
+                                </div>
+                              )}
+
+                              {/* 3. Mini Bookmaker */}
+                              {miniBmList.length > 0 && (
+                                <div id="mkt-minibm">
+                                  {renderClassicMarketCard(
+                                    'minibm',
+                                    selectedMatch.miniBmTitle || 'Mini Bookmaker',
+                                    formatMarketLimit(selectedMatch.miniBmMin, selectedMatch.miniBmMax, 'Min: 100 Max: 1L'),
+                                    miniBmList,
+                                    'BM',
+                                    true,
+                                    { marketId: selectedMatch.miniBmMarketId, allowCashout: !selectedMatch.miniBmMarketId || selectedMatch.miniBmMarketId === selectedMatch.bmMarketId }
+                                  )}
+                                </div>
+                              )}
+
+                              {/* 4. TOSS */}
+                              {tossList.length > 0 && (
+                                <div id="mkt-toss">
+                                  {renderClassicMarketCard(
+                                    'toss',
+                                    'TOSS',
+                                    formatMarketLimit(selectedMatch.tossMin, selectedMatch.tossMax, 'Min: 100 Max: 5L'),
+                                    tossList,
+                                    'BM',
+                                    false,
+                                    { marketId: selectedMatch.tossMarketId, allowCashout: false }
+                                  )}
+                                </div>
+                              )}
+
+                              {/* 5. Extra Exchange Markets (Football: OVER_UNDER, Next Goal, BTTS; Tennis: 1st/2nd Set Winner) */}
+                              {preFancyExtraMarkets.length > 0 && (
+                                <div id="mkt-extra" className="space-y-1.5">
+                                  {preFancyExtraMarkets.map((em) =>
+                                    renderClassicMarketCard(
+                                      `ex-${em.id}`,
+                                      em.title,
+                                      formatMarketLimit(em.min, em.max, em.marketType === 'BM' ? 'Min: 100 Max: 1L' : 'Max: 50K'),
+                                      em.runners,
+                                      em.marketType,
+                                      true,
+                                      { marketId: em.id, forceDepth: Boolean(em.hasDepth), allowCashout: false }
+                                    )
+                                  )}
+                                </div>
+                              )}
+
+                              {/* 6. Grouped Fancy / Session Sections (Normal, Over By Over, W/P Market, Odd/Even, Meter, Khado, Extra) */}
+                              <div id="mkt-fancy" className="space-y-1.5">
+                                {groupedFancySections.length > 1 && (
+                                  <div className="bg-[#14120a] px-2 py-1.5 flex items-center gap-1.5 overflow-x-auto [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden">
+                                    <button
+                                      type="button"
+                                      onClick={() => setMatchFancyCat('ALL')}
+                                      className={`px-2.5 py-1 rounded text-[10.5px] font-extrabold uppercase whitespace-nowrap shrink-0 transition-colors ${
+                                        matchFancyCat === 'ALL'
+                                          ? 'bg-[#f5cc2e] text-[#14120a]'
+                                          : 'bg-[#252110] text-[#e5dec2] hover:bg-[#403513]'
+                                      }`}
+                                    >
+                                      All ({allFancyLines.length})
+                                    </button>
+                                    {groupedFancySections.map((sec) => (
+                                      <button
+                                        key={`chip-${sec.name}`}
+                                        type="button"
+                                        onClick={() => setMatchFancyCat(sec.name)}
+                                        className={`px-2.5 py-1 rounded text-[10.5px] font-extrabold uppercase whitespace-nowrap shrink-0 transition-colors ${
+                                          matchFancyCat === sec.name
+                                            ? 'bg-[#f5cc2e] text-[#14120a]'
+                                            : 'bg-[#252110] text-[#e5dec2] hover:bg-[#403513]'
+                                        }`}
+                                      >
+                                        {sec.name} ({sec.items.length})
+                                      </button>
+                                    ))}
+                                  </div>
+                                )}
+
+                                {visibleFancySections.map(renderFancyGroupSection)}
+                              </div>
 
                               {/* 7. Post-Fancy Extra Markets (Tennis: Game Winner, Game To Deuce, Point Winner) */}
-                              {postFancyExtraMarkets.map((em) =>
-                                renderClassicMarketCard(
-                                  `ex-${em.id}`,
-                                  em.title,
-                                  formatMarketLimit(em.min, em.max, 'Max: 1L'),
-                                  em.runners,
-                                  em.marketType,
-                                  true,
-                                  { marketId: em.id, forceDepth: Boolean(em.hasDepth), allowCashout: false }
-                                )
+                              {postFancyExtraMarkets.length > 0 && (
+                                <div id="mkt-post" className="space-y-1.5">
+                                  {postFancyExtraMarkets.map((em) =>
+                                    renderClassicMarketCard(
+                                      `ex-${em.id}`,
+                                      em.title,
+                                      formatMarketLimit(em.min, em.max, 'Max: 1L'),
+                                      em.runners,
+                                      em.marketType,
+                                      true,
+                                      { marketId: em.id, forceDepth: Boolean(em.hasDepth), allowCashout: false }
+                                    )
+                                  )}
+                                </div>
                               )}
 
                               {selectedMatch.runners.length === 0 &&

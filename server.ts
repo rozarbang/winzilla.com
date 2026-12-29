@@ -4431,16 +4431,32 @@ async function startServer(): Promise<void> {
     const potentialProfit = side === 'BACK' ? Math.round((odds - 1) * stake * 100) / 100 : stake;
     const liability = side === 'BACK' ? stake : Math.round((odds - 1) * stake * 100) / 100;
 
+    const requestedMarketId = String(req.body?.marketId || '').trim().slice(0, 64);
+    const runnerNameLower = runnerName.toLowerCase().trim();
+    const extraMarketMatch = requestedMarketId
+      ? (match.extraMarkets || []).find((em) => String(em.id || '').trim() === requestedMarketId)
+      : undefined;
+    const extraMatchedRunner = extraMarketMatch?.runners.find(
+      (r) => r.name.toLowerCase().trim() === runnerNameLower
+    );
     const matchedRunnerObj =
-      marketType === 'BM'
-        ? (match.bmRunners || match.runners).find(
-            (r) => r.name.toLowerCase().trim() === runnerName.toLowerCase().trim()
-          )
+      extraMatchedRunner ||
+      (requestedMarketId && match.miniBmMarketId && requestedMarketId === match.miniBmMarketId
+        ? (match.miniBmRunners || []).find((r) => r.name.toLowerCase().trim() === runnerNameLower)
+        : undefined) ||
+      (requestedMarketId && match.tossMarketId && requestedMarketId === match.tossMarketId
+        ? (match.tossRunners || []).find((r) => r.name.toLowerCase().trim() === runnerNameLower)
+        : undefined) ||
+      (marketType === 'BM'
+        ? [
+            ...(match.bmRunners || []),
+            ...(match.miniBmRunners || []),
+            ...(match.tossRunners || []),
+            ...(match.runners || []),
+          ].find((r) => r.name.toLowerCase().trim() === runnerNameLower)
         : marketType === 'MO'
-          ? match.runners.find(
-              (r) => r.name.toLowerCase().trim() === runnerName.toLowerCase().trim()
-            )
-          : undefined;
+          ? (match.runners || []).find((r) => r.name.toLowerCase().trim() === runnerNameLower)
+          : undefined);
     const matchedFancyObj =
       marketType === 'FANCY'
         ? (match.fancyLines || []).find((fl) => {
@@ -4453,7 +4469,7 @@ async function startServer(): Promise<void> {
         : undefined;
     const resolvedMarketId =
       String(
-        req.body?.marketId ||
+        requestedMarketId ||
           (marketType === 'MO'
             ? match.moMarketId
             : marketType === 'BM'
@@ -12389,6 +12405,8 @@ async function startServer(): Promise<void> {
     hasFancy?: boolean;
     moMarketId?: string;
     bmMarketId?: string;
+    miniBmMarketId?: string;
+    tossMarketId?: string;
     marketBallRunning?: boolean;
     marketStatusLabel?: string;
     marketRemark?: string;
@@ -13051,6 +13069,8 @@ async function startServer(): Promise<void> {
 
     const moMarketId = String(mo?.mid ?? mo?.marketId ?? mo?.market_id ?? '').trim() || undefined;
     const bmMarketId = String(bmMarket?.mid ?? bmMarket?.marketId ?? bmMarket?.market_id ?? '').trim() || undefined;
+    const miniBmMarketId = String(miniBmMarket?.mid ?? miniBmMarket?.marketId ?? miniBmMarket?.market_id ?? '').trim() || undefined;
+    const tossMarketId = String(tossMarket?.mid ?? tossMarket?.marketId ?? tossMarket?.market_id ?? '').trim() || undefined;
 
     return {
       runners,
@@ -13065,6 +13085,8 @@ async function startServer(): Promise<void> {
       hasFancy: fancyLines.length > 0,
       ...(moMarketId ? { moMarketId } : {}),
       ...(bmMarketId ? { bmMarketId } : {}),
+      ...(miniBmMarketId ? { miniBmMarketId } : {}),
+      ...(tossMarketId ? { tossMarketId } : {}),
       marketBallRunning,
       ...(marketStatusLabel ? { marketStatusLabel } : {}),
       ...(marketRemarkRaw && marketRemarkRaw.length <= 120 ? { marketRemark: marketRemarkRaw } : {}),
@@ -13231,6 +13253,8 @@ async function startServer(): Promise<void> {
           }
           if (parsed.moMarketId) m.moMarketId = parsed.moMarketId;
           if (parsed.bmMarketId) m.bmMarketId = parsed.bmMarketId;
+          if (parsed.miniBmMarketId) m.miniBmMarketId = parsed.miniBmMarketId;
+          if (parsed.tossMarketId) m.tossMarketId = parsed.tossMarketId;
           if (parsed.hasMO) m.hasMO = true;
         })
       );
@@ -13662,6 +13686,8 @@ async function startServer(): Promise<void> {
       }
       if (parsed.moMarketId) syncMatchObj.moMarketId = parsed.moMarketId;
       if (parsed.bmMarketId) syncMatchObj.bmMarketId = parsed.bmMarketId;
+      if (parsed.miniBmMarketId) syncMatchObj.miniBmMarketId = parsed.miniBmMarketId;
+      if (parsed.tossMarketId) syncMatchObj.tossMarketId = parsed.tossMarketId;
     }
     const responseBody = attachParsed(result.data, parsed);
     setDiamondGameDataCache(cacheKey, responseBody);
@@ -18694,6 +18720,65 @@ async function startServer(): Promise<void> {
     return { decided: false, isVoid: false };
   };
 
+  // Match an exact Diamond sub-market `mid` (TOSS, Mini BM, Football O/U/BTTS/Next Goal, Tennis Set/Game/Point Winner)
+  // inside /api/v/get_result so sub-markets settle strictly on their own callback row instead of Match Odds.
+  const parseDiamondSubMarketResultByMid = (
+    payload: any,
+    targetMid: string,
+    runners: Array<{ name: string; selectionId?: string }>,
+    openBets: BetRecord[]
+  ): { decided: boolean; isVoid: boolean; winnerRunner?: string } => {
+    const cleanMid = String(targetMid || '').trim();
+    if (!cleanMid || !payload || typeof payload !== 'object') {
+      return { decided: false, isVoid: false };
+    }
+    const seen = new Set<any>();
+    const rows: any[] = [];
+    const walk = (node: any, depth: number) => {
+      if (!node || depth > 5 || typeof node !== 'object' || seen.has(node)) return;
+      seen.add(node);
+      if (Array.isArray(node)) {
+        for (const item of node.slice(0, 2000)) {
+          if (item && typeof item === 'object') rows.push(item);
+          walk(item, depth + 1);
+        }
+        return;
+      }
+      rows.push(node);
+      for (const v of Object.values(node)) {
+        if (v && typeof v === 'object') walk(v, depth + 1);
+      }
+    };
+    walk(payload, 0);
+
+    for (const mr of rows) {
+      const rowMid = String(mr?.mid ?? mr?.marketId ?? mr?.market_id ?? '').trim();
+      if (!rowMid || rowMid !== cleanMid) continue;
+      const mSt = String(mr?.status ?? mr?.gstatus ?? mr?.marketStatus ?? '').toUpperCase().trim();
+      if (VOID_RESULT_TERMS.has(mSt)) {
+        return { decided: true, isVoid: true };
+      }
+      if (mSt && !['SETTLE', 'SETTLED', 'RESULT', 'RESULT_DECLARED', 'DECLARED', 'CLOSED', 'COMPLETE', 'COMPLETED', 'FINISHED'].includes(mSt)) {
+        continue;
+      }
+      const wName = mr?.winnerName ?? mr?.winner_name ?? mr?.winner;
+      const wId = mr?.winnerId ?? mr?.winner_id;
+      if (wName !== undefined && wName !== null && String(wName).trim()) {
+        const s = String(wName).trim();
+        if (VOID_RESULT_TERMS.has(s.toUpperCase())) return { decided: true, isVoid: true };
+        const matched = resolveDiamondWinnerFromCandidates([s], runners, openBets, true);
+        if (matched) return { decided: true, isVoid: false, winnerRunner: matched };
+      }
+      if (wId !== undefined && wId !== null && String(wId).trim()) {
+        const s = String(wId).trim();
+        if (s === '-1') return { decided: true, isVoid: true };
+        const matched = resolveDiamondWinnerFromCandidates([s], runners, openBets, false);
+        if (matched) return { decided: true, isVoid: false, winnerRunner: matched };
+      }
+    }
+    return { decided: false, isVoid: false };
+  };
+
   // Shared helper to settle a list of MO/BM/OPEN/cashout bets on a match inside executeAtomicBatchSettlement
   const settleMatchMoBmBetsInternal = (
     matchId: string,
@@ -18702,11 +18787,13 @@ async function startServer(): Promise<void> {
     isVoid: boolean,
     actor: string,
     reasonLabel: string,
-    markSettledMarket = true
+    markSettledMarket = true,
+    closeParentMatch = true,
+    overrideSettleKey?: string
   ): { settledBets: number; voidedOpenBets: number; creditedCashoutBets: number } => {
     if (targetBets.length === 0) return { settledBets: 0, voidedOpenBets: 0, creditedCashoutBets: 0 };
     const match = db.matches.find((m) => m.id === matchId);
-    const settleKey = `${matchId}::MO_BM`;
+    const settleKey = overrideSettleKey || `${matchId}::MO_BM`;
     const now = new Date().toISOString();
     let settledBets = 0;
     let voidedOpenBets = 0;
@@ -18809,7 +18896,7 @@ async function startServer(): Promise<void> {
         assertPositiveBalanceConstraint(user);
       }
 
-      if (match) {
+      if (match && closeParentMatch) {
         match.betLocked = true;
         match.isLive = false;
       }
@@ -19030,7 +19117,20 @@ async function startServer(): Promise<void> {
 
       const moKey = `${b.matchId}::MO_BM`;
       const moRec = settledMap[moKey];
-      if (moRec && (b.marketType !== 'FANCY' || moRec.winner === '__VOID__' || b.status === 'OPEN')) {
+      const matchObjForSweep = db.matches.find((x) => x.id === b.matchId);
+      const isDistinctSubMarketBet = Boolean(
+        b.marketType !== 'FANCY' &&
+          b.marketId &&
+          matchObjForSweep &&
+          b.marketId !== matchObjForSweep.moMarketId &&
+          b.marketId !== matchObjForSweep.bmMarketId
+      );
+      if (
+        moRec &&
+        (b.marketType !== 'FANCY'
+          ? !isDistinctSubMarketBet || moRec.winner === '__VOID__' || b.status === 'OPEN'
+          : moRec.winner === '__VOID__' || b.status === 'OPEN')
+      ) {
         if (moRec.settledAt && b.placedAt && Date.parse(b.placedAt) > Date.parse(moRec.settledAt)) {
           delete settledMap[moKey];
           dirty = true;
@@ -19406,12 +19506,35 @@ async function startServer(): Promise<void> {
         let moSettleReason = 'Auto-Settled';
         let moSettleActor = 'AUTO_RESULT_CALLBACK';
 
+        const primaryMoId = String(match?.moMarketId || parsedGd?.moMarketId || '').trim();
+        const primaryBmId = String(match?.bmMarketId || parsedGd?.bmMarketId || '').trim();
+        const mainMoBmBets: BetRecord[] = [];
+        const subMarketBetsByMid = new Map<string, BetRecord[]>();
+        for (const mb of openMoBmBets) {
+          const bMid = String(mb.marketId || '').trim();
+          const isDistinctSub = Boolean(
+            bMid &&
+              bMid !== primaryMoId &&
+              bMid !== primaryBmId &&
+              !bMid.startsWith('ex-')
+          );
+          if (isDistinctSub) {
+            const list = subMarketBetsByMid.get(bMid) || [];
+            list.push(mb);
+            subMarketBetsByMid.set(bMid, list);
+          } else {
+            mainMoBmBets.push(mb);
+          }
+        }
+
         if (
           effectiveDecision.decided &&
           !settlementInFlight.has(autoSettleKey) &&
           !db.settledMarkets?.[autoSettleKey]
         ) {
-          const targetBets = effectiveDecision.isVoid ? [...openMoBmBets, ...openFancyBets] : openMoBmBets;
+          const targetBets = effectiveDecision.isVoid
+            ? [...mainMoBmBets, ...openFancyBets, ...Array.from(subMarketBetsByMid.values()).flat()]
+            : mainMoBmBets;
           if (targetBets.length > 0 && (effectiveDecision.isVoid || effectiveDecision.winnerRunner)) {
             settlementInFlight.add(autoSettleKey);
             try {
@@ -19432,6 +19555,53 @@ async function startServer(): Promise<void> {
               }
             } finally {
               settlementInFlight.delete(autoSettleKey);
+            }
+          }
+        }
+
+        // Auto-settle distinct Diamond sub-markets (TOSS, Mini BM, Football O/U/BTTS/Next Goal, Tennis Set/Game/Point Winner)
+        // strictly by their own `mid` callback row without closing the parent match.
+        for (const [subMid, subBets] of subMarketBetsByMid.entries()) {
+          const subSettleKey = `${matchId}::MID::${subMid}`;
+          if (settlementInFlight.has(subSettleKey) || db.settledMarkets?.[subSettleKey]) continue;
+          const remainingSub = subBets.filter((b) => b.status === 'MATCHED' || b.status === 'OPEN');
+          if (remainingSub.length === 0) continue;
+          const extraObj = (match?.extraMarkets || []).find((em) => String(em.id || '').trim() === subMid);
+          const subRunners: Array<{ name: string; selectionId?: string }> = [
+            ...(extraObj?.runners || []),
+            ...(match?.miniBmMarketId === subMid ? match.miniBmRunners || [] : []),
+            ...(match?.tossMarketId === subMid ? match.tossRunners || [] : []),
+            ...runnersList,
+          ];
+          let subDecision = resHasUseful
+            ? parseDiamondSubMarketResultByMid(resObj.data, subMid, subRunners, remainingSub)
+            : { decided: false, isVoid: false };
+          if (!subDecision.decided) {
+            const midRes = await fetchDiamondResultPayload(sid, gmid, subMid);
+            if (midRes.ok && hasUsefulDiamondResultData(midRes.data)) {
+              subDecision = parseDiamondSubMarketResultByMid(midRes.data, subMid, subRunners, remainingSub);
+            }
+          }
+          if (subDecision.decided && (subDecision.isVoid || subDecision.winnerRunner)) {
+            settlementInFlight.add(subSettleKey);
+            try {
+              const r = settleMatchMoBmBetsInternal(
+                matchId,
+                remainingSub,
+                subDecision.isVoid ? '__VOID__' : String(subDecision.winnerRunner || ''),
+                subDecision.isVoid,
+                'AUTO_RESULT_CALLBACK',
+                `Sub-Market Auto-Settled (${subMid})`,
+                true,
+                false,
+                subSettleKey
+              );
+              if (r.settledBets > 0) {
+                settledBets += r.settledBets;
+                dbDirty = true;
+              }
+            } finally {
+              settlementInFlight.delete(subSettleKey);
             }
           }
         }
