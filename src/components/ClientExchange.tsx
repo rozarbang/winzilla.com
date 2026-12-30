@@ -270,6 +270,8 @@ interface BetSlipSelection {
   selectionId?: string;
   marketTitle?: string;
   marketRunners?: OddsRunner[];
+  minStake?: number;
+  maxStake?: number;
 }
 
 type BottomNavTab = 'sportsbook' | 'inplay' | 'home' | 'casino' | 'preferences';
@@ -1890,8 +1892,56 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
     };
 
     const extractNum = (raw: unknown): number | undefined => {
-      const n = Number(raw);
-      return Number.isFinite(n) && n > 0 ? n : undefined;
+      if (typeof raw === 'number') return Number.isFinite(raw) && raw > 0 ? Math.round(raw) : undefined;
+      const cleaned = String(raw ?? '').replace(/,/g, '').trim();
+      if (!cleaned || cleaned === '-') return undefined;
+      const n = Number(cleaned);
+      return Number.isFinite(n) && n > 0 ? Math.round(n) : undefined;
+    };
+
+    const extractDiamondMinMax = (mkt: any, fallbackSec?: any): { min?: number; max?: number } => {
+      if (!mkt && !fallbackSec) return {};
+      const firstSec =
+        fallbackSec ||
+        (Array.isArray(mkt?.section) && mkt.section[0]
+          ? mkt.section[0]
+          : Array.isArray(mkt?.runners) && mkt.runners[0]
+            ? mkt.runners[0]
+            : undefined);
+      const rawMin =
+        extractNum(mkt?.min) ??
+        extractNum(mkt?.minbet) ??
+        extractNum(mkt?.minBet) ??
+        extractNum(mkt?.smin) ??
+        extractNum(firstSec?.min) ??
+        extractNum(firstSec?.minbet) ??
+        extractNum(firstSec?.minBet) ??
+        extractNum(firstSec?.smin);
+      const maxbVal = extractNum(mkt?.maxb) ?? extractNum(firstSec?.maxb);
+      const maxVal =
+        extractNum(mkt?.max) ??
+        extractNum(mkt?.maxbet) ??
+        extractNum(mkt?.maxBet) ??
+        extractNum(mkt?.smax) ??
+        extractNum(firstSec?.max) ??
+        extractNum(firstSec?.maxbet) ??
+        extractNum(firstSec?.maxBet) ??
+        extractNum(firstSec?.smax);
+      const umaxVal = extractNum(mkt?.umaxbof) ?? extractNum(firstSec?.umaxbof);
+      const resolvedMax =
+        (maxbVal && maxbVal >= 100 ? maxbVal : undefined) ??
+        (maxVal && maxVal >= 100 ? maxVal : undefined) ??
+        (umaxVal && umaxVal >= 100 ? umaxVal : undefined) ??
+        maxVal ??
+        maxbVal;
+      const resolvedMin =
+        (rawMin && rawMin >= 100 ? rawMin : undefined) ??
+        (rawMin && rawMin > 0 ? rawMin : undefined) ??
+        (resolvedMax ? 100 : undefined);
+      return {
+        ...(resolvedMin !== undefined ? { min: resolvedMin } : {}),
+        ...(resolvedMax !== undefined ? { max: resolvedMax } : {}),
+      };
     };
 
     const isCricketMatch = baseSelectedMatch.sport === 'cricket';
@@ -2035,7 +2085,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
         const isPrimaryMo = (m: any) => {
           const mn = String(m?.mname || '').toUpperCase().trim();
           const gt = String(m?.gtype || '').toLowerCase().trim();
-          return (mn === 'MATCH_ODDS' || mn === 'MATCH ODDS' || mn === 'ODDS') && (gt === 'match' || gt === '' || !gt.includes('fancy'));
+          return (mn === 'MATCH_ODDS' || mn === 'MATCH ODDS' || mn === 'ODDS' || mn === 'MATCH RESULT') && (gt === 'match' || gt === '' || !gt.includes('fancy'));
         };
         const isPrimaryBm = (m: any) => {
           const mn = String(m?.mname || '').toUpperCase().trim();
@@ -2086,21 +2136,27 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
         const rawMiniBm = rawMarkets.find(isMiniBmMkt);
         const rawToss = rawMarkets.find(isTossMkt);
 
-        const moMin = extractNum(rawMo?.min);
-        const moMax = extractNum(rawMo?.max);
-        const bmMin = extractNum(rawBm?.min);
-        const bmMax = extractNum(rawBm?.max);
-        const miniBmMin = extractNum(rawMiniBm?.min);
-        const miniBmMax = extractNum(rawMiniBm?.max);
-        const tossMin = extractNum(rawToss?.min);
-        const tossMax = extractNum(rawToss?.max);
+        const serverParsed = json?._parsed && typeof json._parsed === 'object' ? json._parsed : null;
+
+        const moLimits = extractDiamondMinMax(rawMo);
+        const bmLimits = extractDiamondMinMax(rawBm);
+        const miniBmLimits = extractDiamondMinMax(rawMiniBm);
+        const tossLimits = extractDiamondMinMax(rawToss);
+
+        const moMin = moLimits.min ?? extractNum(serverParsed?.moMin);
+        const moMax = moLimits.max ?? extractNum(serverParsed?.moMax);
+        const bmMin = bmLimits.min ?? extractNum(serverParsed?.bmMin);
+        const bmMax = bmLimits.max ?? extractNum(serverParsed?.bmMax);
+        const miniBmMin = miniBmLimits.min ?? extractNum(serverParsed?.miniBmMin);
+        const miniBmMax = miniBmLimits.max ?? extractNum(serverParsed?.miniBmMax);
+        const tossMin = tossLimits.min ?? extractNum(serverParsed?.tossMin);
+        const tossMax = tossLimits.max ?? extractNum(serverParsed?.tossMax);
 
         const rawMoRunners = rawMo ? parseSections(rawMo, 4) : undefined;
         const rawBmRunners = rawBm ? parseSections(rawBm, 4) : undefined;
         const rawMiniBmRunners = rawMiniBm ? parseSections(rawMiniBm, 4) : undefined;
         const rawTossRunners = rawToss ? parseSections(rawToss, 4) : undefined;
 
-        const serverParsed = json?._parsed && typeof json._parsed === 'object' ? json._parsed : null;
         let runners: OddsRunner[] | undefined =
           rawMoRunners && rawMoRunners.length > 0
             ? rawMoRunners
@@ -2129,18 +2185,23 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
           const hasDepth = parsedRunners.some(
             (r) => (r.backLevels && r.backLevels.length > 1) || (r.layLevels && r.layLevels.length > 1)
           );
+          const mkLimits = extractDiamondMinMax(mk);
           extraMarkets.push({
             id: String(mk?.mid || `ex-${i}-${mkTitle}`),
             title: mkTitle,
             marketType: isBm ? 'BM' : 'MO',
-            ...(extractNum(mk?.min) ? { min: extractNum(mk?.min) } : {}),
-            ...(extractNum(mk?.max) ? { max: extractNum(mk?.max) } : {}),
+            ...(mkLimits.min ? { min: mkLimits.min } : {}),
+            ...(mkLimits.max ? { max: mkLimits.max } : {}),
             hasDepth,
             runners: parsedRunners,
           });
-          extraRunnerTitles.add(mkTitle.toLowerCase());
+          const mkLow = mkTitle.toLowerCase();
+          const mkNorm = mkLow.replace(/_/g, ' ');
+          extraRunnerTitles.add(mkLow);
+          extraRunnerTitles.add(mkNorm);
           for (const pr of parsedRunners) {
-            extraRunnerTitles.add(`${mkTitle}:${pr.name}`.toLowerCase());
+            extraRunnerTitles.add(`${mkLow}:${pr.name}`.toLowerCase());
+            extraRunnerTitles.add(`${mkNorm}:${pr.name}`.toLowerCase());
             if (!isCricketMatch) extraRunnerTitles.add(pr.name.toLowerCase());
           }
         }
@@ -2160,7 +2221,10 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
               mn.includes('SESSION') ||
               mn.includes('NORMAL') ||
               mn.includes('METER') ||
-              mn.includes('ODD') ||
+              mn.includes('ODDEVEN') ||
+              mn.includes('ODD EVEN') ||
+              mn.includes('ODD/EVEN') ||
+              mn.includes('ODD_EVEN') ||
               mn.includes('KHADO') ||
               mn.includes('OVER') ||
               mn.includes('BALL') ||
@@ -2256,6 +2320,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                 .replace(/_/g, ' ')
                 .trim()
                 .toUpperCase();
+              const fLimits = extractDiamondMinMax(s);
               collected.push({
                 id,
                 title,
@@ -2263,6 +2328,8 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                 noPrice: lay.rate,
                 yesRun: back.run,
                 yesPrice: back.rate,
+                ...(fLimits.min ? { min: fLimits.min } : {}),
+                ...(fLimits.max ? { max: fLimits.max } : {}),
                 locked: isSusp || (lay.run <= 0 && back.run <= 0),
                 ...(cat && cat !== 'FANCY' ? { category: cat } : {}),
                 ...(isSusp ? { statusLabel: isCricketMatch && st.includes('BALL') ? 'BALL RUNNING' : 'SUSPENDED' } : {}),
@@ -2304,7 +2371,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
         // Remove Football/Tennis/extra exchange markets from fancyLines so they render cleanly as dedicated cards only
         if (extraMarkets.length > 0 && fancyLines.length > 0) {
           fancyLines = fancyLines.filter((fl) => {
-            const catLow = String(fl.category || '').trim().toLowerCase();
+            const catLow = String(fl.category || '').trim().toLowerCase().replace(/_/g, ' ');
             const titleLow = String(fl.title || '').trim().toLowerCase();
             if (extraRunnerTitles.has(catLow)) return false;
             if (extraRunnerTitles.has(`${catLow}:${titleLow}`)) return false;
@@ -3175,6 +3242,16 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
       setAuthModalMode('login');
       return;
     }
+    const minReq = selection.minStake && selection.minStake >= 100 ? selection.minStake : 100;
+    const maxAllowed = selection.maxStake && selection.maxStake > 0 ? selection.maxStake : 0;
+    if (!Number.isFinite(betStake) || betStake < minReq) {
+      setBetFeedback({ type: 'err', text: `Minimum bet limit is ${minReq.toLocaleString()}.` });
+      return;
+    }
+    if (maxAllowed > 0 && betStake > maxAllowed) {
+      setBetFeedback({ type: 'err', text: `Maximum bet limit for this market is ${maxAllowed.toLocaleString()}.` });
+      return;
+    }
     if (betSubmitting) return;
     setBetSubmitting(true);
     setBetFeedback(null);
@@ -3227,6 +3304,8 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
       selectionId?: string;
       marketTitle?: string;
       marketRunners?: OddsRunner[];
+      minStake?: number;
+      maxStake?: number;
     }
   ) => {
     if (match.betLocked) return;
@@ -3244,6 +3323,34 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
           ? match.bmRunners
           : getBookmakerRunners(match)
         : undefined);
+    const matchedExtra = resolvedMarketId
+      ? (match.extraMarkets || []).find((em) => String(em.id || '') === resolvedMarketId)
+      : undefined;
+    const resolvedMinStake =
+      meta?.minStake ??
+      matchedExtra?.min ??
+      (resolvedMarketId && match.miniBmMarketId === resolvedMarketId
+        ? match.miniBmMin
+        : resolvedMarketId && match.tossMarketId === resolvedMarketId
+        ? match.tossMin
+        : marketType === 'BM'
+        ? match.bmMin
+        : marketType === 'MO'
+        ? match.moMin
+        : undefined) ??
+      100;
+    const resolvedMaxStake =
+      meta?.maxStake ??
+      matchedExtra?.max ??
+      (resolvedMarketId && match.miniBmMarketId === resolvedMarketId
+        ? match.miniBmMax
+        : resolvedMarketId && match.tossMarketId === resolvedMarketId
+        ? match.tossMax
+        : marketType === 'BM'
+        ? match.bmMax
+        : marketType === 'MO'
+        ? match.moMax
+        : undefined);
     const nextSlip: BetSlipSelection = {
       match,
       runner,
@@ -3255,13 +3362,23 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
       ...(resolvedSelectionId ? { selectionId: resolvedSelectionId } : {}),
       ...(meta?.marketTitle ? { marketTitle: meta.marketTitle } : {}),
       ...(resolvedRunners ? { marketRunners: resolvedRunners } : {}),
+      ...(resolvedMinStake ? { minStake: resolvedMinStake } : {}),
+      ...(resolvedMaxStake ? { maxStake: resolvedMaxStake } : {}),
     };
     setBetSlip(nextSlip);
     setSidebarTab('betslip');
     setBetFeedback(null);
-    if (oneClickEnabled && clientAccount && authToken && oneClickStake >= 100) {
-      setStake(oneClickStake);
-      void submitDirectBet(nextSlip, oneClickStake);
+    if (oneClickEnabled && clientAccount && authToken && oneClickStake >= resolvedMinStake) {
+      if (resolvedMaxStake && oneClickStake > resolvedMaxStake) {
+        setStake(oneClickStake);
+        setBetFeedback({
+          type: 'err',
+          text: `1-Click stake (${oneClickStake.toLocaleString()}) exceeds market Max (${resolvedMaxStake.toLocaleString()}).`,
+        });
+      } else {
+        setStake(oneClickStake);
+        void submitDirectBet(nextSlip, oneClickStake);
+      }
     } else {
       setStake(0);
     }
@@ -5198,7 +5315,8 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                     return String(Math.round(n));
                   };
                   const formatMarketLimit = (minVal?: number, maxVal?: number, fallback = 'Min: 100 Max: 50K'): string => {
-                    if (minVal && maxVal) return `Min: ${formatLimitNum(minVal)} Max: ${formatLimitNum(maxVal)}`;
+                    const effectiveMin = minVal && minVal > 0 ? minVal : maxVal && maxVal > 0 ? 100 : undefined;
+                    if (effectiveMin && maxVal) return `Min: ${formatLimitNum(effectiveMin)} Max: ${formatLimitNum(maxVal)}`;
                     if (maxVal) return `Max: ${formatLimitNum(maxVal)}`;
                     if (minVal) return `Min: ${formatLimitNum(minVal)}`;
                     return fallback;
@@ -5211,7 +5329,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                     runnersList: OddsRunner[],
                     marketType: 'MO' | 'BM',
                     showBookPos: boolean,
-                    opts?: { marketId?: string; forceDepth?: boolean; allowCashout?: boolean }
+                    opts?: { marketId?: string; forceDepth?: boolean; allowCashout?: boolean; minStake?: number; maxStake?: number }
                   ) => {
                     const showCornerCashout =
                       opts?.allowCashout !== false &&
@@ -5245,7 +5363,11 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                       const best = src[0] || { price: runner.layPrice, size: runner.laySize };
                       return [best, { price: 0, size: '' }, { price: 0, size: '' }];
                     };
-                    const resolvedMeta = opts?.marketId ? { marketId: opts.marketId } : undefined;
+                    const resolvedMeta = {
+                      ...(opts?.marketId ? { marketId: opts.marketId } : {}),
+                      ...(opts?.minStake ? { minStake: opts.minStake } : {}),
+                      ...(opts?.maxStake ? { maxStake: opts.maxStake } : {}),
+                    };
                     const backDepthBg = ['bg-[#c9e7fb] hover:bg-[#b5dcf8]', 'bg-[#a7d8f8] hover:bg-[#8fcbef]', 'bg-[#72bbef] hover:bg-[#52acee] active:bg-[#3a9ee8]'];
                     const layDepthBg = ['bg-[#faa9ba] hover:bg-[#f78da4] active:bg-[#f3728d]', 'bg-[#fbc4d0] hover:bg-[#f8aec0]', 'bg-[#fdd9e1] hover:bg-[#fac6d2]'];
 
@@ -7605,16 +7727,25 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                               ? groupedFancySections
                               : groupedFancySections.filter((sec) => sec.name === matchFancyCat);
 
-                          const renderFancyGroupSection = (sec: { name: string; items: FancyLine[] }) => (
+                          const renderFancyGroupSection = (sec: { name: string; items: FancyLine[] }) => {
+                            const grpMin = sec.items.find((f) => f.min && f.min > 0)?.min ?? 100;
+                            const grpMax = sec.items.find((f) => f.max && f.max > 0)?.max;
+                            const grpLimitText = formatMarketLimit(grpMin, grpMax, 'Min: 100 Max: 50K');
+                            return (
                             <div key={`fg-${sec.name}`} className="bg-white border-b border-slate-300 overflow-hidden">
                               {/* SDM Section Header with aligned No (pink) / Yes (blue) columns */}
                               <div className="flex items-stretch bg-[#252110] border-b border-[#f5cc2e]/25 text-white">
-                                <div className="flex-1 min-w-0 px-2.5 py-1.5 flex items-center gap-1.5">
-                                  <span className="text-[12.5px] sm:text-[13px] font-extrabold tracking-wide leading-none truncate text-[#f5cc2e]">
-                                    {sec.name}
-                                  </span>
-                                  <span className="text-[10px] font-bold text-[#e5dec2]/80 tabular-nums shrink-0">
-                                    ({sec.items.length})
+                                <div className="flex-1 min-w-0 px-2.5 py-1.5 flex items-center justify-between gap-2">
+                                  <div className="flex items-center gap-1.5 min-w-0">
+                                    <span className="text-[12.5px] sm:text-[13px] font-extrabold tracking-wide leading-none truncate text-[#f5cc2e]">
+                                      {sec.name}
+                                    </span>
+                                    <span className="text-[10px] font-bold text-[#e5dec2]/80 tabular-nums shrink-0">
+                                      ({sec.items.length})
+                                    </span>
+                                  </div>
+                                  <span className="text-[10px] font-bold text-[#e5dec2] tabular-nums shrink-0">
+                                    {grpLimitText}
                                   </span>
                                 </div>
                                 <div className="w-[152px] sm:w-[196px] md:w-[228px] shrink-0 grid grid-cols-2 text-[11.5px] font-extrabold text-slate-950">
@@ -7631,6 +7762,9 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                     selectedMatch.sport !== 'cricket' && String(fl.statusLabel || '').toUpperCase().includes('BALL')
                                       ? 'SUSPENDED'
                                       : fl.statusLabel || 'SUSPENDED';
+                                  const rowMin = fl.min && fl.min > 0 ? fl.min : 100;
+                                  const rowMax = fl.max && fl.max > 0 ? fl.max : grpMax;
+                                  const rowLimitLabel = formatMarketLimit(rowMin, rowMax, 'Min: 100 Max: 50K');
                                   return (
                                     <div
                                       key={fl.id}
@@ -7641,7 +7775,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                           {fl.title}
                                         </span>
                                         <span
-                                          title={fl.category ? `${fl.category} · Min: 100 Max: 50K` : 'Min: 100 Max: 50K'}
+                                          title={fl.category ? `${fl.category} · ${rowLimitLabel}` : rowLimitLabel}
                                           className="w-4 h-4 rounded-full bg-[#252110] text-[#f5cc2e] flex items-center justify-center text-[9.5px] font-extrabold shrink-0"
                                         >
                                           i
@@ -7676,7 +7810,12 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                                 'LAY',
                                                 'FANCY',
                                                 noOdds,
-                                                { marketId: fl.id, selectionId: fl.id }
+                                                {
+                                                  marketId: fl.id,
+                                                  selectionId: fl.id,
+                                                  minStake: rowMin,
+                                                  ...(rowMax ? { maxStake: rowMax } : {}),
+                                                }
                                               )
                                             }
                                             className="bg-[#faa9ba] hover:bg-[#f78da4] active:bg-[#f3728d] border-l border-white text-slate-950 flex flex-col items-center justify-center py-1 font-mono tabular-nums disabled:opacity-60 transition-colors"
@@ -7705,7 +7844,12 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                                 'BACK',
                                                 'FANCY',
                                                 yesOdds,
-                                                { marketId: fl.id, selectionId: fl.id }
+                                                {
+                                                  marketId: fl.id,
+                                                  selectionId: fl.id,
+                                                  minStake: rowMin,
+                                                  ...(rowMax ? { maxStake: rowMax } : {}),
+                                                }
                                               )
                                             }
                                             className="bg-[#72bbef] hover:bg-[#52acee] active:bg-[#3a9ee8] border-l border-white text-slate-950 flex flex-col items-center justify-center py-1 font-mono tabular-nums disabled:opacity-60 transition-colors"
@@ -7724,7 +7868,8 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                 })}
                               </div>
                             </div>
-                          );
+                            );
+                          };
 
                           const isVirt = isVirtualMatch(selectedMatch);
                           const sportQuickTabs: Array<{ id: string; label: string }> = [];
@@ -7809,7 +7954,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                     selectedMatch.runners,
                                     'MO',
                                     true,
-                                    { marketId: selectedMatch.moMarketId, forceDepth: true }
+                                    { marketId: selectedMatch.moMarketId, forceDepth: true, minStake: selectedMatch.moMin, maxStake: selectedMatch.moMax }
                                   )}
                                 </div>
                               )}
@@ -7820,11 +7965,11 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                   {renderClassicMarketCard(
                                     'bm',
                                     'Bookmaker',
-                                    formatMarketLimit(selectedMatch.bmMin, selectedMatch.bmMax, 'Min: 100 Max: 25K'),
+                                    formatMarketLimit(selectedMatch.bmMin, selectedMatch.bmMax, 'Min: 100 Max: 2L'),
                                     bmList,
                                     'BM',
                                     true,
-                                    { marketId: selectedMatch.bmMarketId }
+                                    { marketId: selectedMatch.bmMarketId, minStake: selectedMatch.bmMin, maxStake: selectedMatch.bmMax }
                                   )}
                                 </div>
                               )}
@@ -7839,7 +7984,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                     miniBmList,
                                     'BM',
                                     true,
-                                    { marketId: selectedMatch.miniBmMarketId, allowCashout: !selectedMatch.miniBmMarketId || selectedMatch.miniBmMarketId === selectedMatch.bmMarketId }
+                                    { marketId: selectedMatch.miniBmMarketId, allowCashout: !selectedMatch.miniBmMarketId || selectedMatch.miniBmMarketId === selectedMatch.bmMarketId, minStake: selectedMatch.miniBmMin, maxStake: selectedMatch.miniBmMax }
                                   )}
                                 </div>
                               )}
@@ -7854,7 +7999,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                     tossList,
                                     'BM',
                                     false,
-                                    { marketId: selectedMatch.tossMarketId, allowCashout: false }
+                                    { marketId: selectedMatch.tossMarketId, allowCashout: false, minStake: selectedMatch.tossMin, maxStake: selectedMatch.tossMax }
                                   )}
                                 </div>
                               )}
@@ -7866,11 +8011,11 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                     renderClassicMarketCard(
                                       `ex-${em.id}`,
                                       em.title,
-                                      formatMarketLimit(em.min, em.max, em.marketType === 'BM' ? 'Min: 100 Max: 1L' : 'Max: 50K'),
+                                      formatMarketLimit(em.min, em.max, em.marketType === 'BM' ? 'Min: 100 Max: 1L' : 'Min: 100 Max: 50K'),
                                       em.runners,
                                       em.marketType,
                                       true,
-                                      { marketId: em.id, forceDepth: Boolean(em.hasDepth), allowCashout: false }
+                                      { marketId: em.id, forceDepth: Boolean(em.hasDepth), allowCashout: false, minStake: em.min, maxStake: em.max }
                                     )
                                   )}
                                 </div>
@@ -7918,11 +8063,11 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                     renderClassicMarketCard(
                                       `ex-${em.id}`,
                                       em.title,
-                                      formatMarketLimit(em.min, em.max, 'Max: 1L'),
+                                      formatMarketLimit(em.min, em.max, 'Min: 100 Max: 25K'),
                                       em.runners,
                                       em.marketType,
                                       true,
-                                      { marketId: em.id, forceDepth: Boolean(em.hasDepth), allowCashout: false }
+                                      { marketId: em.id, forceDepth: Boolean(em.hasDepth), allowCashout: false, minStake: em.min, maxStake: em.max }
                                     )
                                   )}
                                 </div>
@@ -8808,13 +8953,24 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
           setBetSlip((prev) => (prev ? { ...prev, odds: getExchangeTick(prev.odds, dir) } : null));
         };
 
+        const slipMinStake = betSlip.minStake && betSlip.minStake >= 100 ? betSlip.minStake : 100;
+        const slipMaxStake = betSlip.maxStake && betSlip.maxStake > 0 ? betSlip.maxStake : 0;
+        const slipLimitBad =
+          stake > 0 && (stake < slipMinStake || (slipMaxStake > 0 && stake > slipMaxStake));
+
         return (
           <div className="fixed inset-x-0 bottom-14 lg:bottom-4 lg:inset-x-auto lg:right-5 lg:w-[420px] z-40 rounded-t-lg lg:rounded-lg overflow-hidden shadow-2xl border border-[#f5cc2e]/45 max-h-[82dvh] overflow-y-auto">
             {/* SDM Obsidian & Gold Header Bar */}
             <div className="bg-[#252110] text-white px-3.5 py-2.5 flex items-center justify-between gap-2 border-b border-[#f5cc2e]/30">
-              <span className="text-[14px] font-extrabold tracking-wide text-[#f5cc2e]">
-                Place Bet
-              </span>
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="text-[14px] font-extrabold tracking-wide text-[#f5cc2e]">
+                  Place Bet
+                </span>
+                <span className="text-[11px] font-bold text-[#e5dec2] tabular-nums truncate">
+                  Min: {slipMinStake.toLocaleString()}
+                  {slipMaxStake > 0 ? ` · Max: ${slipMaxStake.toLocaleString()}` : ''}
+                </span>
+              </div>
               <button
                 type="button"
                 onClick={() => setBetSlip(null)}
@@ -8913,6 +9069,14 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                   ))}
                 </div>
 
+                {slipLimitBad && (
+                  <div className="text-[11px] font-extrabold text-rose-900 bg-rose-100/90 border border-rose-300 rounded px-2 py-1 text-center tabular-nums">
+                    {stake < slipMinStake
+                      ? `Minimum bet limit: ${slipMinStake.toLocaleString()}`
+                      : `Maximum bet limit: ${slipMaxStake.toLocaleString()}`}
+                  </div>
+                )}
+
                 {/* 4-Column Action Row: Clear | Edit | Reset | Place Bet */}
                 <div className="grid grid-cols-4 gap-1.5 pt-0.5">
                   <button
@@ -8949,7 +9113,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                   </button>
                   <button
                     type="button"
-                    disabled={betSubmitting || stake < 100}
+                    disabled={betSubmitting || stake < slipMinStake || (slipMaxStake > 0 && stake > slipMaxStake)}
                     onClick={handlePlaceBet}
                     className="min-h-[40px] rounded bg-[#4f9a38] hover:bg-[#3f822b] disabled:opacity-65 disabled:cursor-not-allowed text-white text-[13px] font-extrabold flex items-center justify-center whitespace-nowrap shadow-sm transition-colors"
                   >

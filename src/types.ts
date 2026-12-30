@@ -159,6 +159,8 @@ export interface FancyLine {
   noPrice: number;
   yesRun: number;
   yesPrice: number;
+  min?: number;
+  max?: number;
   locked?: boolean;
   category?: string;
   statusLabel?: string;

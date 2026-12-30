@@ -31,6 +31,7 @@ import type {
   DepositWithdrawRequest,
   DiamondCallbackLogItem,
   DomainConfig,
+  ExtraExchangeMarket,
   FancyLine,
   GameApiConfigPublic,
   LedgerEntry,
@@ -4412,8 +4413,8 @@ async function startServer(): Promise<void> {
     const odds = Number(req.body?.odds);
     const stake = Number(req.body?.stake);
 
-    if (!matchId || !runnerName || !Number.isFinite(odds) || odds <= 1 || !Number.isFinite(stake) || stake < 100) {
-      res.status(400).json({ error: 'Valid match, runner, odds (>1.01), and minimum stake (100) required.' });
+    if (!matchId || !runnerName || !Number.isFinite(odds) || odds <= 1 || !Number.isFinite(stake) || stake <= 0) {
+      res.status(400).json({ error: 'Valid match, runner, odds (>1.01), and stake required.' });
       return;
     }
 
@@ -4427,9 +4428,6 @@ async function startServer(): Promise<void> {
       res.status(403).json({ error: `This game is not enabled on your ID.` });
       return;
     }
-
-    const potentialProfit = side === 'BACK' ? Math.round((odds - 1) * stake * 100) / 100 : stake;
-    const liability = side === 'BACK' ? stake : Math.round((odds - 1) * stake * 100) / 100;
 
     const requestedMarketId = String(req.body?.marketId || '').trim().slice(0, 64);
     const runnerNameLower = runnerName.toLowerCase().trim();
@@ -4460,6 +4458,7 @@ async function startServer(): Promise<void> {
     const matchedFancyObj =
       marketType === 'FANCY'
         ? (match.fancyLines || []).find((fl) => {
+            if (requestedMarketId && String(fl.id || '').trim() === requestedMarketId) return true;
             const fInfo = extractFancySessionInfo(runnerName);
             return (
               fl.title.toUpperCase().trim() === fInfo.sessionKey ||
@@ -4467,6 +4466,46 @@ async function startServer(): Promise<void> {
             );
           })
         : undefined;
+
+    const resolveLimitPair = (): { min?: number; max?: number } => {
+      if (marketType === 'FANCY') {
+        return { min: matchedFancyObj?.min, max: matchedFancyObj?.max };
+      }
+      if (extraMarketMatch) {
+        return { min: extraMarketMatch.min, max: extraMarketMatch.max };
+      }
+      if (requestedMarketId && match.miniBmMarketId && requestedMarketId === match.miniBmMarketId) {
+        return { min: match.miniBmMin, max: match.miniBmMax };
+      }
+      if (requestedMarketId && match.tossMarketId && requestedMarketId === match.tossMarketId) {
+        return { min: match.tossMin, max: match.tossMax };
+      }
+      if (marketType === 'BM') {
+        return { min: match.bmMin, max: match.bmMax };
+      }
+      return { min: match.moMin, max: match.moMax };
+    };
+    const mktLimits = resolveLimitPair();
+    const minBetLimit =
+      typeof mktLimits.min === 'number' && Number.isFinite(mktLimits.min) && mktLimits.min >= 100
+        ? mktLimits.min
+        : 100;
+    const maxBetLimit =
+      typeof mktLimits.max === 'number' && Number.isFinite(mktLimits.max) && mktLimits.max > 0
+        ? mktLimits.max
+        : 0;
+    if (stake < minBetLimit) {
+      res.status(400).json({ error: `Minimum bet limit for this market is ${minBetLimit.toLocaleString()}.` });
+      return;
+    }
+    if (maxBetLimit > 0 && stake > maxBetLimit) {
+      res.status(400).json({ error: `Maximum bet limit for this market is ${maxBetLimit.toLocaleString()}.` });
+      return;
+    }
+
+    const potentialProfit = side === 'BACK' ? Math.round((odds - 1) * stake * 100) / 100 : stake;
+    const liability = side === 'BACK' ? stake : Math.round((odds - 1) * stake * 100) / 100;
+
     const resolvedMarketId =
       String(
         requestedMarketId ||
@@ -12405,6 +12444,7 @@ async function startServer(): Promise<void> {
     miniBmRunners?: OddsRunner[];
     miniBmTitle?: string;
     tossRunners?: OddsRunner[];
+    extraMarkets?: ExtraExchangeMarket[];
     fancyLines?: FancyLine[];
     hasMO?: boolean;
     hasBM?: boolean;
@@ -12413,6 +12453,14 @@ async function startServer(): Promise<void> {
     bmMarketId?: string;
     miniBmMarketId?: string;
     tossMarketId?: string;
+    moMin?: number;
+    moMax?: number;
+    bmMin?: number;
+    bmMax?: number;
+    miniBmMin?: number;
+    miniBmMax?: number;
+    tossMin?: number;
+    tossMax?: number;
     marketBallRunning?: boolean;
     marketStatusLabel?: string;
     marketRemark?: string;
@@ -12422,6 +12470,58 @@ async function startServer(): Promise<void> {
     const root = unwrapObj(payload?.data?.data) || unwrapObj(payload?.data) || unwrapObj(payload) || {};
     const top = unwrapObj(payload?.data) || unwrapObj(payload) || {};
 
+    const extractDiamondMarketLimits = (mk: any, fallbackSec?: any): { min?: number; max?: number } => {
+      if (!mk && !fallbackSec) return {};
+      const posInt = (v: unknown): number | undefined => {
+        if (typeof v === 'number') return Number.isFinite(v) && v > 0 ? Math.round(v) : undefined;
+        const cleaned = String(v ?? '').replace(/,/g, '').trim();
+        if (!cleaned || cleaned === '-') return undefined;
+        const n = Number(cleaned);
+        return Number.isFinite(n) && n > 0 ? Math.round(n) : undefined;
+      };
+      const firstSec =
+        fallbackSec ||
+        (Array.isArray(mk?.section) && mk.section[0]
+          ? mk.section[0]
+          : Array.isArray(mk?.runners) && mk.runners[0]
+            ? mk.runners[0]
+            : undefined);
+      const rawMin =
+        posInt(mk?.min) ??
+        posInt(mk?.minbet) ??
+        posInt(mk?.minBet) ??
+        posInt(mk?.smin) ??
+        posInt(firstSec?.min) ??
+        posInt(firstSec?.minbet) ??
+        posInt(firstSec?.minBet) ??
+        posInt(firstSec?.smin);
+      const maxbVal = posInt(mk?.maxb) ?? posInt(firstSec?.maxb);
+      const maxVal =
+        posInt(mk?.max) ??
+        posInt(mk?.maxbet) ??
+        posInt(mk?.maxBet) ??
+        posInt(mk?.smax) ??
+        posInt(firstSec?.max) ??
+        posInt(firstSec?.maxbet) ??
+        posInt(firstSec?.maxBet) ??
+        posInt(firstSec?.smax);
+      const umaxVal = posInt(mk?.umaxbof) ?? posInt(firstSec?.umaxbof);
+      const resolvedMax =
+        (maxbVal && maxbVal >= 100 ? maxbVal : undefined) ??
+        (maxVal && maxVal >= 100 ? maxVal : undefined) ??
+        (umaxVal && umaxVal >= 100 ? umaxVal : undefined) ??
+        maxVal ??
+        maxbVal;
+      const resolvedMin =
+        (rawMin && rawMin >= 100 ? rawMin : undefined) ??
+        (rawMin && rawMin > 0 ? rawMin : undefined) ??
+        (resolvedMax ? 100 : undefined);
+      return {
+        ...(resolvedMin !== undefined ? { min: resolvedMin } : {}),
+        ...(resolvedMax !== undefined ? { max: resolvedMax } : {}),
+      };
+    };
+
     const toArray = (v: unknown): any[] => (Array.isArray(v) ? v : []);
     const isFancyLabel = (raw: string): boolean => {
       const mn = raw.toUpperCase();
@@ -12430,7 +12530,10 @@ async function startServer(): Promise<void> {
         mn.includes('SESSION') ||
         mn.includes('NORMAL') ||
         mn.includes('METER') ||
-        mn.includes('ODD') ||
+        mn.includes('ODDEVEN') ||
+        mn.includes('ODD EVEN') ||
+        mn.includes('ODD/EVEN') ||
+        mn.includes('ODD_EVEN') ||
         mn.includes('KHADO') ||
         mn.includes('OVER') ||
         mn.includes('BALL') ||
@@ -12621,6 +12724,7 @@ async function startServer(): Promise<void> {
         .trim()
         .toUpperCase();
       const locked = statusInfo.locked || (lay.run <= 0 && back.run <= 0);
+      const itemLimits = extractDiamondMarketLimits(s);
       return {
         id: String(
           s?.sid ||
@@ -12638,6 +12742,8 @@ async function startServer(): Promise<void> {
         noPrice: lay.rate,
         yesRun: back.run,
         yesPrice: back.rate,
+        ...(itemLimits.min ? { min: itemLimits.min } : {}),
+        ...(itemLimits.max ? { max: itemLimits.max } : {}),
         locked,
         ...(cat && cat !== 'FANCY' ? { category: cat } : {}),
         ...(statusInfo.label ? { statusLabel: statusInfo.label } : {}),
@@ -12676,7 +12782,11 @@ async function startServer(): Promise<void> {
 
     const looksLikeFancyMarketContainer = (m: any): boolean => {
       if (!m || typeof m !== 'object') return false;
-      const mn = String(m?.mname || m?.gtype || m?.name || '').toUpperCase();
+      const mn = String(m?.mname || m?.gtype || m?.name || '').toUpperCase().trim();
+      const secs = getSections(m);
+      if ((mn === 'MATCH_ODDS' || mn === 'MATCH ODDS' || mn === 'ODDS' || mn === 'MATCH RESULT') && secs.length > 0) {
+        return false;
+      }
       if (
         mn.includes('BOOKMAKER') ||
         mn === 'BM' ||
@@ -12688,7 +12798,6 @@ async function startServer(): Promise<void> {
       ) {
         return true;
       }
-      const secs = getSections(m);
       if (secs.length === 0) return true;
       if (
         secs.some((s: any) =>
@@ -12704,9 +12813,9 @@ async function startServer(): Promise<void> {
 
     const mo =
       rawMarkets.find((m) => {
-        const mn = String(m?.mname || m?.gtype || '').toUpperCase();
+        const mn = String(m?.mname || m?.gtype || '').toUpperCase().trim();
         return (
-          (mn.includes('MATCH_ODDS') || mn === 'MATCH ODDS' || mn === 'ODDS') &&
+          (mn.includes('MATCH_ODDS') || mn === 'MATCH ODDS' || mn === 'ODDS' || mn === 'MATCH RESULT') &&
           !looksLikeFancyMarketContainer(m)
         );
       }) ||
@@ -13048,6 +13157,81 @@ async function startServer(): Promise<void> {
       walk(payload, 0, 'FANCY');
     }
 
+    const extraMarkets: ExtraExchangeMarket[] = [];
+    const extraTitles = new Set<string>();
+    const isExchangeExtraContainer = (m: any): boolean => {
+      if (!m || typeof m !== 'object' || m === mo || m === bmMarket || m === miniBmMarket || m === tossMarket) {
+        return false;
+      }
+      const gt = String(m?.gtype || '').toLowerCase().trim();
+      const mn = String(m?.mname || '').toUpperCase().trim();
+      if (mn === 'MATCH_ODDS' || mn === 'MATCH ODDS' || mn === 'ODDS' || mn === 'MATCH RESULT') {
+        return false;
+      }
+      if (gt === 'fancy' || gt === 'fancy1' || gt === 'fancy2' || gt === 'meter' || gt === 'khado' || gt === 'oddeven') {
+        return false;
+      }
+      if (mn === 'NORMAL' || mn === 'OVER BY OVER' || mn === 'W/P MARKET' || mn === 'METER' || mn === 'KHADO' || mn === 'ODD/EVEN' || mn === 'ODD EVEN' || mn === 'BALL BY BALL') {
+        return false;
+      }
+      if (getSections(m).length === 0) return false;
+      return (
+        gt === 'match' ||
+        gt === 'match1' ||
+        mn.includes('OVER_UNDER') ||
+        mn.includes('BM_') ||
+        mn.includes('NEXT GOAL') ||
+        mn.includes('BOTH TEAMS TO SCORE') ||
+        mn.includes('SET WINNER') ||
+        mn.includes('GAME WINNER') ||
+        mn.includes('GAME TO DEUCE') ||
+        mn.includes('POINT WINNER') ||
+        mn.includes('HALF') ||
+        mn.includes('HANDICAP') ||
+        mn.includes('DRAW NO BET') ||
+        mn.includes('DOUBLE CHANCE') ||
+        mn.includes('CORRECT SCORE')
+      );
+    };
+    for (let i = 0; i < rawMarkets.length && extraMarkets.length < 24; i++) {
+      const em = rawMarkets[i];
+      if (!isExchangeExtraContainer(em)) continue;
+      const emTitle = String(em?.mname || em?.name || '').trim();
+      if (!emTitle) continue;
+      const emRunners = parseRunnerList(em, 6);
+      if (!emRunners || emRunners.length === 0) continue;
+      const gt = String(em?.gtype || '').toLowerCase().trim();
+      const up = emTitle.toUpperCase();
+      const isBm = gt === 'match1' || up.startsWith('BM ') || up.startsWith('BM_') || up.includes('BOOKMAKER');
+      const emLimits = extractDiamondMarketLimits(em);
+      const emId = String(em?.mid ?? em?.marketId ?? `ex-${i}-${emTitle}`).trim();
+      extraMarkets.push({
+        id: emId,
+        title: emTitle,
+        marketType: isBm ? 'BM' : 'MO',
+        ...(emLimits.min ? { min: emLimits.min } : {}),
+        ...(emLimits.max ? { max: emLimits.max } : {}),
+        runners: emRunners,
+      });
+      const emTitleLow = emTitle.toLowerCase();
+      const emTitleNorm = emTitleLow.replace(/_/g, ' ');
+      extraTitles.add(emTitleLow);
+      extraTitles.add(emTitleNorm);
+      for (const r of emRunners) {
+        extraTitles.add(`${emTitleLow}:${r.name.toLowerCase()}`);
+        extraTitles.add(`${emTitleNorm}:${r.name.toLowerCase()}`);
+        if (!isCricketSport) extraTitles.add(r.name.toLowerCase());
+      }
+    }
+    const filteredFancyLines =
+      extraTitles.size > 0
+        ? fancyLines.filter((fl) => {
+            const c = String(fl.category || '').trim().toLowerCase().replace(/_/g, ' ');
+            const t = String(fl.title || '').trim().toLowerCase();
+            return !extraTitles.has(c) && !extraTitles.has(`${c}:${t}`) && (isCricketSport || !extraTitles.has(t));
+          })
+        : fancyLines;
+
     const moStatusRaw = String(mo?.gstatus ?? mo?.status ?? mo?.marketStatus ?? mo?.GameStatus ?? '').trim().toUpperCase();
     const bmStatusRaw = String(bmMarket?.gstatus ?? bmMarket?.status ?? bmMarket?.marketStatus ?? bmMarket?.GameStatus ?? '').trim().toUpperCase();
     const marketRemarkRaw = String(
@@ -13078,6 +13262,11 @@ async function startServer(): Promise<void> {
     const miniBmMarketId = String(miniBmMarket?.mid ?? miniBmMarket?.marketId ?? miniBmMarket?.market_id ?? '').trim() || undefined;
     const tossMarketId = String(tossMarket?.mid ?? tossMarket?.marketId ?? tossMarket?.market_id ?? '').trim() || undefined;
 
+    const moLimits = extractDiamondMarketLimits(mo);
+    const bmLimits = extractDiamondMarketLimits(bmMarket, bmDirectRows[0]);
+    const miniBmLimits = extractDiamondMarketLimits(miniBmMarket);
+    const tossLimits = extractDiamondMarketLimits(tossMarket);
+
     return {
       runners,
       bmRunners,
@@ -13085,14 +13274,23 @@ async function startServer(): Promise<void> {
         ? { miniBmRunners, miniBmTitle: miniBmTitle || 'Mini Bookmaker' }
         : {}),
       ...(tossRunners && tossRunners.length > 0 ? { tossRunners } : {}),
-      fancyLines: fancyLines.length > 0 ? fancyLines : undefined,
+      ...(extraMarkets.length > 0 ? { extraMarkets } : {}),
+      fancyLines: filteredFancyLines.length > 0 ? filteredFancyLines : undefined,
       hasMO: Boolean(runners && runners.length > 0),
       hasBM: Boolean(bmRunners && bmRunners.length > 0),
-      hasFancy: fancyLines.length > 0,
+      hasFancy: filteredFancyLines.length > 0,
       ...(moMarketId ? { moMarketId } : {}),
       ...(bmMarketId ? { bmMarketId } : {}),
       ...(miniBmMarketId ? { miniBmMarketId } : {}),
       ...(tossMarketId ? { tossMarketId } : {}),
+      ...(moLimits.min ? { moMin: moLimits.min } : {}),
+      ...(moLimits.max ? { moMax: moLimits.max } : {}),
+      ...(bmLimits.min ? { bmMin: bmLimits.min } : {}),
+      ...(bmLimits.max ? { bmMax: bmLimits.max } : {}),
+      ...(miniBmLimits.min ? { miniBmMin: miniBmLimits.min } : {}),
+      ...(miniBmLimits.max ? { miniBmMax: miniBmLimits.max } : {}),
+      ...(tossLimits.min ? { tossMin: tossLimits.min } : {}),
+      ...(tossLimits.max ? { tossMax: tossLimits.max } : {}),
       marketBallRunning,
       ...(marketStatusLabel ? { marketStatusLabel } : {}),
       ...(marketRemarkRaw && marketRemarkRaw.length <= 120 ? { marketRemark: marketRemarkRaw } : {}),
@@ -13261,6 +13459,15 @@ async function startServer(): Promise<void> {
           if (parsed.bmMarketId) m.bmMarketId = parsed.bmMarketId;
           if (parsed.miniBmMarketId) m.miniBmMarketId = parsed.miniBmMarketId;
           if (parsed.tossMarketId) m.tossMarketId = parsed.tossMarketId;
+          if (parsed.moMin) m.moMin = parsed.moMin;
+          if (parsed.moMax) m.moMax = parsed.moMax;
+          if (parsed.bmMin) m.bmMin = parsed.bmMin;
+          if (parsed.bmMax) m.bmMax = parsed.bmMax;
+          if (parsed.miniBmMin) m.miniBmMin = parsed.miniBmMin;
+          if (parsed.miniBmMax) m.miniBmMax = parsed.miniBmMax;
+          if (parsed.tossMin) m.tossMin = parsed.tossMin;
+          if (parsed.tossMax) m.tossMax = parsed.tossMax;
+          if (parsed.extraMarkets && parsed.extraMarkets.length > 0) m.extraMarkets = parsed.extraMarkets;
           if (parsed.hasMO) m.hasMO = true;
         })
       );
@@ -13694,6 +13901,17 @@ async function startServer(): Promise<void> {
       if (parsed.bmMarketId) syncMatchObj.bmMarketId = parsed.bmMarketId;
       if (parsed.miniBmMarketId) syncMatchObj.miniBmMarketId = parsed.miniBmMarketId;
       if (parsed.tossMarketId) syncMatchObj.tossMarketId = parsed.tossMarketId;
+      if (parsed.moMin) syncMatchObj.moMin = parsed.moMin;
+      if (parsed.moMax) syncMatchObj.moMax = parsed.moMax;
+      if (parsed.bmMin) syncMatchObj.bmMin = parsed.bmMin;
+      if (parsed.bmMax) syncMatchObj.bmMax = parsed.bmMax;
+      if (parsed.miniBmMin) syncMatchObj.miniBmMin = parsed.miniBmMin;
+      if (parsed.miniBmMax) syncMatchObj.miniBmMax = parsed.miniBmMax;
+      if (parsed.tossMin) syncMatchObj.tossMin = parsed.tossMin;
+      if (parsed.tossMax) syncMatchObj.tossMax = parsed.tossMax;
+      if (parsed.extraMarkets && parsed.extraMarkets.length > 0) {
+        syncMatchObj.extraMarkets = parsed.extraMarkets;
+      }
     }
     const responseBody = attachParsed(result.data, parsed);
     setDiamondGameDataCache(cacheKey, responseBody);
