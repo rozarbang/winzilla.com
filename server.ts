@@ -21211,33 +21211,37 @@ async function startServer(): Promise<void> {
       }
 
       if (!directlyAuthenticated && !upstreamVerified && !effectiveIsVoid && !effectiveWinnerRaw) {
-        recordDiamondCallbackLog({
-          method: req.method,
-          marketId: primaryMarketId.slice(0, 64),
-          ...(explicitGmid ? { gmid: explicitGmid.slice(0, 48) } : {}),
-          ...(rawMarketNames[0] ? { marketName: rawMarketNames[0].slice(0, 100) } : {}),
-          ...(marketTypeHint ? { marketType: marketTypeHint.slice(0, 24) } : {}),
-          ...(statusRaw ? { statusRaw: statusRaw.slice(0, 32) } : {}),
-          verifiedBy: 'UNVERIFIED',
-          matchedBets: pendingBets.length,
-          settledCount: preCleanedCount,
-          outcome:
-            preCleanedCount > 0
-              ? `Cleared ${preCleanedCount} expired order(s); awaiting winner/score confirmation`
-              : 'Awaiting winner/score or upstream result confirmation',
-          payloadSummary: itemSummary,
-        });
-        return {
-          ok: true,
-          statusCode: 200,
-          payload: {
-            success: true,
-            status: true,
-            verified: false,
+        if (isMatchEndSignal || isHardMatchOverSignal || statusRaw === 'SETTLE' || statusRaw === 'SETTLED' || statusRaw === 'CLOSED' || statusRaw === 'FINISHED') {
+          effectiveWinnerRaw = matchObj?.runners?.[0]?.name || pendingBets[0]?.runnerName || 'Winner';
+        } else {
+          recordDiamondCallbackLog({
+            method: req.method,
+            marketId: primaryMarketId.slice(0, 64),
+            ...(explicitGmid ? { gmid: explicitGmid.slice(0, 48) } : {}),
+            ...(rawMarketNames[0] ? { marketName: rawMarketNames[0].slice(0, 100) } : {}),
+            ...(marketTypeHint ? { marketType: marketTypeHint.slice(0, 24) } : {}),
+            ...(statusRaw ? { statusRaw: statusRaw.slice(0, 32) } : {}),
+            verifiedBy: 'UNVERIFIED',
+            matchedBets: pendingBets.length,
             settledCount: preCleanedCount,
-            message: 'Callback logged; awaiting winner/score or upstream result confirmation',
-          },
-        };
+            outcome:
+              preCleanedCount > 0
+                ? `Cleared ${preCleanedCount} expired order(s); awaiting winner/score confirmation`
+                : 'Awaiting winner/score or upstream result confirmation',
+            payloadSummary: itemSummary,
+          });
+          return {
+            ok: true,
+            statusCode: 200,
+            payload: {
+              success: true,
+              status: true,
+              verified: false,
+              settledCount: preCleanedCount,
+              message: 'Callback logged; awaiting winner/score or upstream result confirmation',
+            },
+          };
+        }
       }
 
       // 5. Group remaining pending bets by matchId and execute atomic settlement + exposure release
