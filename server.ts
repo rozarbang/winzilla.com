@@ -4862,22 +4862,6 @@ async function startServer(): Promise<void> {
         acc.chips = walletCheck.remainingAvailableBalance;
         acc.exposure = walletCheck.updatedTotalExposure;
         trackRealMoneyWagerAndUnlockBonus(acc, stake, `Sports Bet (${match.title})`);
-
-        db.ledger.unshift({
-          id: `led-${Date.now()}`,
-          accountId: acc.id,
-          username: acc.username,
-          type: deltaExp < 0 ? 'BET_SETTLED' : 'BET_PLACED',
-          credit: deltaExp < 0 ? Math.abs(deltaExp) : 0,
-          debit: deltaExp > 0 ? deltaExp : 0,
-          balanceAfter: acc.chips,
-          remark:
-            deltaExp < 0
-              ? `Hedge Bet (${side} ${stake} @ ${odds} on ${runnerName}): ${Math.abs(deltaExp)} exposure released (${match.title})`
-              : `${side} ${stake} @ ${odds} on ${runnerName} (${match.title})`,
-          counterparty: 'EXCHANGE_ESCROW',
-          createdAt: bet.placedAt,
-        });
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Unable to place bet.';
@@ -4940,15 +4924,17 @@ async function startServer(): Promise<void> {
     bet.cashoutCreditedAt = now;
     reconcileAccountExposure(user);
 
+    const coSportLabel = bet.sport ? bet.sport.charAt(0).toUpperCase() + bet.sport.slice(1) : 'Sports';
+    const coMarketLabel = bet.marketTitle || (bet.marketType === 'BM' ? 'Bookmaker' : bet.marketType === 'FANCY' ? 'Fancy' : 'Match Odds');
     db.ledger.unshift({
       id: `led-${Date.now()}-co-${bet.id}`,
       accountId: user.id,
       username: user.username,
       type: 'BET_SETTLED',
-      credit: rawPendingCredit,
-      debit: 0,
+      credit: grossLockedPnl > 0 ? grossLockedPnl : 0,
+      debit: grossLockedPnl < 0 ? Math.abs(grossLockedPnl) : 0,
       balanceAfter: Math.round((user.chips + commAmt) * 100) / 100,
-      remark: `Cash Out Finalized (${grossLockedPnl >= 0 ? `+${grossLockedPnl}` : grossLockedPnl}, exp cleared ${releasedExposure}) · ${reasonLabel}: ${bet.runnerName} (${bet.matchTitle})`,
+      remark: `${coSportLabel} / ${bet.matchTitle} / ${coMarketLabel} / ${bet.runnerName} (Cash Out, ${reasonLabel}, Net P/L: ${grossLockedPnl >= 0 ? `+${grossLockedPnl}` : grossLockedPnl})`,
       counterparty,
       createdAt: now,
     });
@@ -5050,6 +5036,12 @@ async function startServer(): Promise<void> {
     const releasedExp = Math.max(0, expDelta);
     user.exposure = afterExp;
 
+    const mktSportRaw = parentMatch?.sport || groupBets[0]?.sport || 'sports';
+    const mktSportLabel = mktSportRaw.charAt(0).toUpperCase() + mktSportRaw.slice(1);
+    const mktTitleLabel =
+      groupBets[0]?.marketTitle || (marketType === 'BM' ? 'Bookmaker' : 'Match Odds');
+    const mktMatchTitle = parentMatch?.title || groupBets[0]?.matchTitle || matchId;
+
     if (isVoid) {
       user.chips = Math.max(0, Math.round((user.chips + expDelta) * 100) / 100);
       db.ledger.unshift({
@@ -5057,10 +5049,10 @@ async function startServer(): Promise<void> {
         accountId: user.id,
         username: user.username,
         type: 'BET_SETTLED',
-        credit: releasedExp,
+        credit: 0,
         debit: 0,
         balanceAfter: user.chips,
-        remark: `${reasonLabel} (VOID): ${groupBets[0]?.matchTitle || matchId} [${marketType}]`,
+        remark: `${mktSportLabel} / ${mktMatchTitle} / ${mktTitleLabel} / VOID (${reasonLabel})`,
         counterparty,
         createdAt: now,
       });
@@ -5070,22 +5062,40 @@ async function startServer(): Promise<void> {
     const commRate = marketType === 'MO' && grossPnl > 0 ? getMatchOddsCommissionPct(user) : 0;
     const commAmt = commRate > 0 ? Math.round(grossPnl * (commRate / 100) * 100) / 100 : 0;
     const netClientPnl = Math.round((grossPnl - commAmt) * 100) / 100;
-    const grossPayout = Math.max(0, Math.round((expDelta + grossPnl) * 100) / 100);
 
     user.chips = Math.max(0, Math.round((user.chips + expDelta + netClientPnl) * 100) / 100);
     user.myPL = Math.round((user.myPL + netClientPnl) * 100) / 100;
     user.settlementBalance = Math.round((user.settlementBalance + netClientPnl) * 100) / 100;
     applyUplinePLFlow(user, grossPnl, { marketType });
 
+    const formatGroupPlayedSummary = (betsList: BetRecord[], isBm: boolean): string => {
+      if (betsList.length === 0) return '';
+      const fmtRate = (b: BetRecord) => {
+        const isToss = String(b.marketTitle || '').toUpperCase().includes('TOSS');
+        if (isBm && !isToss && Number.isFinite(b.odds) && b.odds > 1) {
+          const bhav = Math.round((b.odds - 1) * 1000) / 10;
+          return Number.isInteger(bhav) ? String(bhav) : bhav.toFixed(1);
+        }
+        return String(Math.round(b.odds * 100) / 100);
+      };
+      if (betsList.length === 1) {
+        const b = betsList[0];
+        return ` | ${b.side} ${b.stake} @ ${fmtRate(b)} on ${b.runnerName}`;
+      }
+      const totalStake = Math.round(betsList.reduce((s, b) => s + (Number(b.stake) || 0), 0) * 100) / 100;
+      return ` | ${betsList.length} bets, Stake: ${totalStake}`;
+    };
+    const playedSummary = formatGroupPlayedSummary(groupBets, marketType === 'BM');
+
     db.ledger.unshift({
       id: `led-${Date.now()}-stl-${matchId}-${marketType}`,
       accountId: user.id,
       username: user.username,
       type: 'BET_SETTLED',
-      credit: grossPayout,
-      debit: 0,
+      credit: grossPnl > 0 ? grossPnl : 0,
+      debit: grossPnl < 0 ? Math.abs(grossPnl) : 0,
       balanceAfter: Math.round((user.chips + commAmt) * 100) / 100,
-      remark: `${reasonLabel} (Winner: ${winnerRunner}, ${marketType}, Net P/L: ${grossPnl >= 0 ? `+${grossPnl}` : grossPnl}): ${groupBets[0]?.matchTitle || matchId}`,
+      remark: `${mktSportLabel} / ${mktMatchTitle} / ${mktTitleLabel} / ${winnerRunner}${playedSummary} (${reasonLabel}, Net P/L: ${grossPnl >= 0 ? `+${grossPnl}` : grossPnl})`,
       counterparty,
       createdAt: now,
     });
@@ -5338,22 +5348,6 @@ async function startServer(): Promise<void> {
         acc.chips = walletCheck.remainingAvailableBalance;
         acc.exposure = walletCheck.updatedTotalExposure;
         placedHedgeBets = legsBuilt;
-
-        db.ledger.unshift({
-          id: `led-${Date.now()}-com-${matchId}`,
-          accountId: acc.id,
-          username: acc.username,
-          type: 'BET_SETTLED',
-          credit: deltaExp < 0 ? Math.abs(deltaExp) : 0,
-          debit: deltaExp > 0 ? deltaExp : 0,
-          balanceAfter: acc.chips,
-          remark:
-            equalPnl < 0
-              ? `Cashout Auto-Hedge (${cashoutAction} ${totalHedgeStake} @ ${hedgeOddsUsed}, ${placedHedgeBets.length} leg${placedHedgeBets.length > 1 ? 's' : ''}): Book balanced at ${equalPnl} (0 comm on loss · ${match.title})`
-              : `Cashout Auto-Hedge (${cashoutAction} ${totalHedgeStake} @ ${hedgeOddsUsed}, ${placedHedgeBets.length} leg${placedHedgeBets.length > 1 ? 's' : ''}): Book balanced at +${equalPnl} · ${match.title}`,
-          counterparty: 'EXCHANGE_CASHOUT',
-          createdAt: now,
-        });
 
         reconcileAccountExposure(acc);
       });
@@ -8567,7 +8561,7 @@ async function startServer(): Promise<void> {
                   accountId: user.id,
                   username: user.username,
                   type: 'BET_SETTLED',
-                  credit: releasedExp,
+                  credit: 0,
                   debit: 0,
                   balanceAfter: user.chips,
                   remark: `Branch Mass-Settle Void (${releasedExp} exposure returned)`,
@@ -8859,7 +8853,7 @@ async function startServer(): Promise<void> {
               accountId: user.id,
               username: user.username,
               type: 'BET_SETTLED',
-              credit: Math.max(0, expDelta),
+              credit: 0,
               debit: 0,
               balanceAfter: user.chips,
               remark: `Unmatched Order Cancelled (Market Closed): ${ob.runnerName} (${ob.matchTitle})`,
@@ -9011,6 +9005,8 @@ async function startServer(): Promise<void> {
         const releasedExp = Math.max(0, expDelta);
         user.exposure = afterExp;
 
+        const betSportLabel = bet.sport ? bet.sport.charAt(0).toUpperCase() + bet.sport.slice(1) : 'Sports';
+        const betMktLabel = bet.marketTitle || (bet.marketType === 'BM' ? 'Bookmaker' : bet.marketType === 'FANCY' ? 'Fancy' : 'Match Odds');
         if (isVoidOutcome) {
           user.chips = Math.max(0, Math.round((user.chips + expDelta) * 100) / 100);
           db.ledger.unshift({
@@ -9018,10 +9014,10 @@ async function startServer(): Promise<void> {
             accountId: user.id,
             username: user.username,
             type: 'BET_SETTLED',
-            credit: releasedExp,
+            credit: 0,
             debit: 0,
             balanceAfter: user.chips,
-            remark: `Bet VOID: ${bet.matchTitle} (${bet.runnerName})`,
+            remark: `${betSportLabel} / ${bet.matchTitle} / ${betMktLabel} / ${bet.runnerName} (VOID)`,
             counterparty: req.auth!.username,
             createdAt: nowIso,
           });
@@ -9030,7 +9026,6 @@ async function startServer(): Promise<void> {
           const commAmt = commRate > 0 ? Math.round(grossPnl * (commRate / 100) * 100) / 100 : 0;
           const netClientPnl = Math.round((grossPnl - commAmt) * 100) / 100;
           bet.pnl = netClientPnl;
-          const grossPayout = Math.max(0, Math.round((expDelta + grossPnl) * 100) / 100);
 
           user.myPL = Math.round((user.myPL + netClientPnl) * 100) / 100;
           user.settlementBalance = Math.round((user.settlementBalance + netClientPnl) * 100) / 100;
@@ -9042,10 +9037,10 @@ async function startServer(): Promise<void> {
             accountId: user.id,
             username: user.username,
             type: 'BET_SETTLED',
-            credit: grossPayout,
-            debit: 0,
+            credit: grossPnl > 0 ? grossPnl : 0,
+            debit: grossPnl < 0 ? Math.abs(grossPnl) : 0,
             balanceAfter: Math.round((user.chips + commAmt) * 100) / 100,
-            remark: `Bet ${outcome}: ${bet.matchTitle} (${bet.runnerName})`,
+            remark: `${betSportLabel} / ${bet.matchTitle} / ${betMktLabel} / ${bet.runnerName} (${outcome}, Net P/L: ${grossPnl >= 0 ? `+${grossPnl}` : grossPnl})`,
             counterparty: req.auth!.username,
             createdAt: nowIso,
           });
@@ -9142,7 +9137,7 @@ async function startServer(): Promise<void> {
               accountId: user.id,
               username: user.username,
               type: 'BET_SETTLED',
-              credit: Math.max(0, expDelta),
+              credit: 0,
               debit: 0,
               balanceAfter: user.chips,
               remark: `Unmatched Order Cancelled (Match Settled): ${bet.runnerName} (${bet.matchTitle})`,
@@ -9184,7 +9179,7 @@ async function startServer(): Promise<void> {
             accountId: user.id,
             username: user.username,
             type: 'BET_SETTLED',
-            credit: Math.max(0, expDelta),
+            credit: 0,
             debit: 0,
             balanceAfter: user.chips,
             remark: `Match Settled (VOID): ${bet.matchTitle}`,
@@ -9338,17 +9333,18 @@ async function startServer(): Promise<void> {
           reconcileAccountExposure(user);
           assertPositiveBalanceConstraint(user);
 
+          const fcySportLabel = match.sport ? match.sport.charAt(0).toUpperCase() + match.sport.slice(1) : 'Sports';
           db.ledger.unshift({
             id: `led-${Date.now()}-fcy-${uid}`,
             accountId: user.id,
             username: user.username,
             type: 'BET_SETTLED',
-            credit: Math.max(0, Math.round((expDelta + Math.max(0, netSessionPL)) * 100) / 100),
-            debit: netSessionPL < 0 && expDelta < Math.abs(netSessionPL) ? Math.round((Math.abs(netSessionPL) - expDelta) * 100) / 100 : 0,
+            credit: !isVoid && netSessionPL > 0 ? netSessionPL : 0,
+            debit: !isVoid && netSessionPL < 0 ? Math.abs(netSessionPL) : 0,
             balanceAfter: user.chips,
             remark: isVoid
-              ? `Fancy Settlement VOID (Session Abandoned): ${rawSessionKey} (${match.title})`
-              : `Fancy Settlement (Score: ${actualScore}, Net P/L: ${netSessionPL >= 0 ? `+${netSessionPL}` : netSessionPL}, 0% comm): ${rawSessionKey} (${match.title})`,
+              ? `${fcySportLabel} / ${match.title} / Fancy / ${rawSessionKey} (VOID)`
+              : `${fcySportLabel} / ${match.title} / Fancy / ${rawSessionKey} (Score: ${actualScore}, Net P/L: ${netSessionPL >= 0 ? `+${netSessionPL}` : netSessionPL})`,
             counterparty: req.auth!.username,
             createdAt: now,
           });
@@ -13219,6 +13215,17 @@ async function startServer(): Promise<void> {
 
     const mo = rawMarkets.find(isPrimaryMoContainer) || null;
 
+    const isExcludedMainBmLabel = (mnUp: string): boolean =>
+      mnUp.includes('OVER_UNDER') ||
+      mnUp.includes('OVER/UNDER') ||
+      mnUp.includes('UNDER/OVER') ||
+      mnUp.includes('SUPER OVER') ||
+      mnUp.includes('TIED') ||
+      mnUp.includes('TOSS') ||
+      mnUp.includes('HALF') ||
+      mnUp.includes('SET ') ||
+      mnUp.includes('HANDICAP');
+
     const allBookmakerMarkets = [
       ...rawMarkets,
       ...toArray(root?.t2),
@@ -13230,7 +13237,8 @@ async function startServer(): Promise<void> {
       ...toArray(payload?.t2),
     ].filter((m) => {
       if (!m || typeof m !== 'object') return false;
-      const mn = String(m?.mname || m?.gtype || m?.name || '').toUpperCase();
+      const mn = String(m?.mname || m?.gtype || m?.name || '').toUpperCase().trim();
+      if (isExcludedMainBmLabel(mn)) return false;
       return (
         mn.includes('BOOKMAKER') ||
         mn.includes('MINI BM') ||
@@ -13242,7 +13250,7 @@ async function startServer(): Promise<void> {
     });
 
     const isMiniBmLabel = (m: any): boolean => {
-      const mn = String(m?.mname || m?.gtype || m?.name || '').toUpperCase();
+      const mn = String(m?.mname || m?.gtype || m?.name || '').toUpperCase().trim();
       return (
         mn.includes('MINI') ||
         mn.includes('BOOKMAKER 2') ||
@@ -13254,15 +13262,14 @@ async function startServer(): Promise<void> {
 
     const bmMarket =
       allBookmakerMarkets.find((m) => !isMiniBmLabel(m)) ||
-      toArray(root?.t2)[0] ||
+      toArray(root?.t2).find((m) => !isExcludedMainBmLabel(String(m?.mname || m?.name || '').toUpperCase())) ||
       toArray(root?.bookmaker)[0] ||
       toArray(root?.bm)[0] ||
-      toArray(payload?.t2)[0] ||
+      toArray(payload?.t2).find((m) => !isExcludedMainBmLabel(String(m?.mname || m?.name || '').toUpperCase())) ||
       null;
 
     const miniBmMarket =
       allBookmakerMarkets.find((m) => m !== bmMarket && isMiniBmLabel(m)) ||
-      allBookmakerMarkets.find((m) => m !== bmMarket && getSections(m).length > 0) ||
       toArray(root?.miniBookmaker)[0] ||
       toArray(root?.minibookmaker)[0] ||
       toArray(root?.mini_bookmaker)[0] ||
@@ -13352,8 +13359,8 @@ async function startServer(): Promise<void> {
             const statusInfo = isSuspendedStatus(
               sec?.gstatus ?? sec?.GameStatus ?? sec?.status ?? sec?.bstatus
             );
-            const back = statusInfo.locked ? { price: 0, size: '' } : extractBestPriceAndSize(sec, 'back');
-            const lay = statusInfo.locked ? { price: 0, size: '' } : extractBestPriceAndSize(sec, 'lay');
+            const back = statusInfo.locked ? { price: 0, size: '' } : extractBestPriceAndSize(sec, 'back', true);
+            const lay = statusInfo.locked ? { price: 0, size: '' } : extractBestPriceAndSize(sec, 'lay', true);
             const selId = String(sec?.sid ?? sec?.selectionId ?? sec?.SelectionId ?? sec?.id ?? '').trim();
             return {
               name: String(sec?.nat || sec?.name || sec?.rname || sec?.RunnerName || `Runner ${idx + 1}`).trim(),
@@ -19591,7 +19598,7 @@ async function startServer(): Promise<void> {
             accountId: user.id,
             username: user.username,
             type: 'BET_SETTLED',
-            credit: Math.max(0, expDelta),
+            credit: 0,
             debit: 0,
             balanceAfter: user.chips,
             remark: `Unmatched Order Cancelled (${reasonLabel}): ${bet.runnerName} (${bet.matchTitle})`,
@@ -19636,7 +19643,7 @@ async function startServer(): Promise<void> {
           accountId: user.id,
           username: user.username,
           type: 'BET_SETTLED',
-          credit: Math.max(0, expDelta),
+          credit: 0,
           debit: 0,
           balanceAfter: user.chips,
           remark: `${reasonLabel} (VOID): ${bet.matchTitle}`,
@@ -19831,20 +19838,34 @@ async function startServer(): Promise<void> {
         reconcileAccountExposure(user);
         assertPositiveBalanceConstraint(user);
 
+        const fcySportRaw = match?.sport || sessionBets[0]?.sport || 'sports';
+        const fcySportLabel = fcySportRaw.charAt(0).toUpperCase() + fcySportRaw.slice(1);
+        const fcyMatchTitle = match?.title || sessionBets[0]?.matchTitle || matchId;
+        const matchedFcyBets = uBets.filter((b) => b.status !== 'VOID');
+        let fcyPlayedSummary = '';
+        if (matchedFcyBets.length === 1) {
+          const fb = matchedFcyBets[0];
+          const info = extractFancySessionInfo(fb.runnerName);
+          const lineTag =
+            info.runLine !== null && Number.isFinite(info.runLine)
+              ? ` ${info.lineType || (fb.side === 'BACK' ? 'YES' : 'NO')} ${info.runLine}`
+              : '';
+          fcyPlayedSummary = ` | ${fb.side} ${fb.stake} @ ${Math.round(fb.odds * 100) / 100}${lineTag}`;
+        } else if (matchedFcyBets.length > 1) {
+          const totSt = Math.round(matchedFcyBets.reduce((s, b) => s + (Number(b.stake) || 0), 0) * 100) / 100;
+          fcyPlayedSummary = ` | ${matchedFcyBets.length} bets, Stake: ${totSt}`;
+        }
         db.ledger.unshift({
           id: `led-${Date.now()}-fcy-${uid}`,
           accountId: user.id,
           username: user.username,
           type: 'BET_SETTLED',
-          credit: Math.max(0, Math.round((expDelta + Math.max(0, netSessionPL)) * 100) / 100),
-          debit:
-            netSessionPL < 0 && expDelta < Math.abs(netSessionPL)
-              ? Math.round((Math.abs(netSessionPL) - expDelta) * 100) / 100
-              : 0,
+          credit: !isVoid && netSessionPL > 0 ? netSessionPL : 0,
+          debit: !isVoid && netSessionPL < 0 ? Math.abs(netSessionPL) : 0,
           balanceAfter: user.chips,
           remark: isVoid
-            ? `${reasonLabel} VOID: ${sessionKey} (${match?.title || sessionBets[0]?.matchTitle || matchId})`
-            : `${reasonLabel} (Score: ${actualScore}, Net P/L: ${netSessionPL >= 0 ? `+${netSessionPL}` : netSessionPL}): ${sessionKey} (${match?.title || sessionBets[0]?.matchTitle || matchId})`,
+            ? `${fcySportLabel} / ${fcyMatchTitle} / Fancy / ${sessionKey} (${reasonLabel}, VOID)`
+            : `${fcySportLabel} / ${fcyMatchTitle} / Fancy / ${sessionKey}${fcyPlayedSummary} (${reasonLabel}, Score: ${actualScore}, Net P/L: ${netSessionPL >= 0 ? `+${netSessionPL}` : netSessionPL})`,
           counterparty: actor,
           createdAt: now,
         });
@@ -20067,7 +20088,7 @@ async function startServer(): Promise<void> {
             accountId: user.id,
             username: user.username,
             type: 'BET_SETTLED',
-            credit: Math.max(0, expDelta),
+            credit: 0,
             debit: 0,
             balanceAfter: user.chips,
             remark: `Unmatched Order Expired (Exposure Released): ${b.runnerName} (${b.matchTitle})`,
@@ -20652,7 +20673,7 @@ async function startServer(): Promise<void> {
               accountId: user.id,
               username: user.username,
               type: 'BET_SETTLED',
-              credit: Math.max(0, expDelta),
+              credit: 0,
               debit: 0,
               balanceAfter: user.chips,
               remark: `Pending Exposure Cleared (VOID): ${b.runnerName} (${b.matchTitle})`,
@@ -21106,6 +21127,11 @@ async function startServer(): Promise<void> {
         const mGmid = m.id.startsWith('dm-') ? m.id.split('-').slice(2).join('-') : '';
         const hasMoMatch = Boolean(m.moMarketId && idSet.has(m.moMarketId));
         const hasBmMatch = Boolean(m.bmMarketId && idSet.has(m.bmMarketId));
+        const hasMiniBmMatch = Boolean(m.miniBmMarketId && idSet.has(m.miniBmMarketId));
+        const hasTossMatch = Boolean(m.tossMarketId && idSet.has(m.tossMarketId));
+        const hasExtraMarketMatch = Boolean(
+          m.extraMarkets && m.extraMarkets.some((em) => em.id && idSet.has(String(em.id).trim()))
+        );
         const hasFancyLineMatch = Boolean(m.fancyLines && m.fancyLines.some((fl) => idSet.has(fl.id)));
         if (hasMoMatch || hasBmMatch) matchedMoBmMatchIds.add(m.id);
         if (
@@ -21113,6 +21139,9 @@ async function startServer(): Promise<void> {
           (mGmid && idSet.has(mGmid)) ||
           hasMoMatch ||
           hasBmMatch ||
+          hasMiniBmMatch ||
+          hasTossMatch ||
+          hasExtraMarketMatch ||
           hasFancyLineMatch
         ) {
           matchedMatchIds.add(m.id);

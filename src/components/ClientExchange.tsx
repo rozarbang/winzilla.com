@@ -1086,36 +1086,151 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
     return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(2);
   };
 
+  const formatBookmakerBhav = (decimalPrice: number): string => {
+    if (!Number.isFinite(decimalPrice) || decimalPrice <= 1) return '-';
+    const bhav = Math.round((decimalPrice - 1) * 1000) / 10;
+    return Number.isInteger(bhav) ? String(bhav) : bhav.toFixed(1);
+  };
+
+  const isBmBhavMarket = (marketType?: string, cardKey?: string, marketTitle?: string): boolean => {
+    if (marketType !== 'BM') return false;
+    if (cardKey === 'toss') return false;
+    if (String(marketTitle || '').toUpperCase().includes('TOSS')) return false;
+    return true;
+  };
+
   const statementTableData = useMemo(() => {
-    const sortedAsc = [...clientLedger].sort(
-      (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
+    const settledBetsByTime = [...clientBets].filter(
+      (b) =>
+        b.marketType !== 'CASINO' &&
+        (b.status === 'SETTLED_WON' || b.status === 'SETTLED_LOST' || b.status === 'VOID')
     );
+
+    const findPlayedSummary = (entry: LedgerEntry, remarkText: string): string => {
+      if (remarkText.includes(' | ')) return '';
+      const entryMs = new Date(entry.createdAt).getTime();
+      const remarkLow = remarkText.toLowerCase();
+      const nearBets = settledBetsByTime.filter((b) => {
+        if (!b.matchTitle || !remarkLow.includes(b.matchTitle.toLowerCase())) return false;
+        const settledMs = new Date(b.settledAt || b.placedAt).getTime();
+        if (!Number.isFinite(entryMs) || !Number.isFinite(settledMs)) return true;
+        return Math.abs(settledMs - entryMs) <= 15_000;
+      });
+      const isFancyRemark = /\/ Fancy \/|Fancy Auto-Settled|Score:/i.test(remarkText);
+      const isBmRemark = /\/ Bookmaker \/|\bBookmaker\b/i.test(remarkText);
+      const scoped = nearBets.filter((b) => {
+        if (isFancyRemark) return b.marketType === 'FANCY';
+        if (isBmRemark) return b.marketType === 'BM';
+        return b.marketType === 'MO' || b.marketType === 'BM';
+      });
+      const active = (scoped.length > 0 ? scoped : nearBets).filter((b) => b.status !== 'VOID');
+      if (active.length === 0) return '';
+      if (active.length === 1) {
+        const b = active[0];
+        const isToss = String(b.marketTitle || '').toUpperCase().includes('TOSS');
+        const rateStr =
+          b.marketType === 'BM' && !isToss && b.odds > 1
+            ? formatBookmakerBhav(b.odds)
+            : String(Math.round(b.odds * 100) / 100);
+        if (b.marketType === 'FANCY') {
+          const lineMatch = b.runnerName.match(/\((YES|NO)\s+(\d+(?:\.\d+)?)\)/i);
+          const lineTag = lineMatch ? ` ${lineMatch[1].toUpperCase()} ${lineMatch[2]}` : '';
+          return ` | ${b.side} ${b.stake} @ ${rateStr}${lineTag}`;
+        }
+        return ` | ${b.side} ${b.stake} @ ${rateStr} on ${b.runnerName}`;
+      }
+      const totalStake = Math.round(active.reduce((s, b) => s + (Number(b.stake) || 0), 0) * 100) / 100;
+      return ` | ${active.length} bets, Stake: ${totalStake}`;
+    };
+
+    const normalizeEntry = (
+      entry: LedgerEntry
+    ): { entry: LedgerEntry; credit: number; debit: number; remark: string } | null => {
+      const t = String(entry.type || '').toUpperCase();
+      const cp = String(entry.counterparty || '').toUpperCase();
+      const rawRemark = String(entry.remark || entry.type || '');
+      const remarkUp = rawRemark.toUpperCase();
+
+      // Skip unrealized bet escrow holds and auto-hedge escrow releases
+      if (t === 'BET_PLACED' || cp === 'EXCHANGE_ESCROW') {
+        return null;
+      }
+      if (cp === 'EXCHANGE_CASHOUT' && t !== 'BET_SETTLED') {
+        return null;
+      }
+      if (
+        rawRemark.startsWith('Hedge Bet (') ||
+        rawRemark.startsWith('Cashout Auto-Hedge (') ||
+        rawRemark.startsWith('Unmatched Order ') ||
+        rawRemark.startsWith('Pending Exposure Cleared (VOID)')
+      ) {
+        return null;
+      }
+
+      let credit = Math.max(0, Math.round((Number(entry.credit) || 0) * 100) / 100);
+      let debit = Math.max(0, Math.round((Number(entry.debit) || 0) * 100) / 100);
+      let remark = rawRemark;
+
+      // Normalize legacy BET_SETTLED rows that logged escrow return (expDelta + netPL) instead of realized Net P/L
+      if (t === 'BET_SETTLED') {
+        const isVoidLegacy =
+          /\bVOID\b/.test(remarkUp) && !/NET P\/L:\s*[+-]?[1-9]/.test(remarkUp);
+        if (isVoidLegacy && (debit === 0 || credit > 0)) {
+          return null;
+        }
+        const netPlMatch = rawRemark.match(/Net P\/L:\s*([+-]?\d+(?:\.\d+)?)/i);
+        if (netPlMatch) {
+          const netPl = Math.round(Number(netPlMatch[1]) * 100) / 100;
+          credit = netPl > 0 ? netPl : 0;
+          debit = netPl < 0 ? Math.abs(netPl) : 0;
+        }
+        // Format legacy Fancy settlement remarks in clean Diamond slash style
+        const legacyFancyMatch = rawRemark.match(
+          /^([^(]+?)\s*\(([^)]*Score:\s*[^)]+)\):\s*(.+?)\s*\((.+)\)\s*$/i
+        );
+        if (legacyFancyMatch && !rawRemark.includes(' / ')) {
+          const [, reason, meta, sess, matchTitle] = legacyFancyMatch;
+          const played = findPlayedSummary(entry, rawRemark);
+          remark = `Cricket / ${matchTitle.trim()} / Fancy / ${sess.trim()}${played} (${reason.trim()}, ${meta.trim()})`;
+        } else {
+          const played = findPlayedSummary(entry, rawRemark);
+          if (played) {
+            const parenIdx = rawRemark.indexOf(' (');
+            remark =
+              parenIdx > 0
+                ? `${rawRemark.slice(0, parenIdx)}${played}${rawRemark.slice(parenIdx)}`
+                : `${rawRemark}${played}`;
+          }
+        }
+      }
+
+      return { entry, credit, debit, remark };
+    };
+
+    const sortedAsc = [...clientLedger]
+      .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime())
+      .map(normalizeEntry)
+      .filter((x): x is { entry: LedgerEntry; credit: number; debit: number; remark: string } => x !== null);
+
     const fromMs = statementAppliedFrom ? new Date(`${statementAppliedFrom}T00:00:00`).getTime() : 0;
     const toMs = statementAppliedTo
       ? new Date(`${statementAppliedTo}T23:59:59.999`).getTime()
       : Number.MAX_SAFE_INTEGER;
 
-    const priorEntries = sortedAsc.filter((e) => new Date(e.createdAt).getTime() < fromMs);
-    const inRangeAll = sortedAsc.filter((e) => {
-      const ms = new Date(e.createdAt).getTime();
+    const priorAll = sortedAsc.filter((x) => new Date(x.entry.createdAt).getTime() < fromMs);
+    const inRangeAll = sortedAsc.filter((x) => {
+      const ms = new Date(x.entry.createdAt).getTime();
       return ms >= fromMs && ms <= toMs;
     });
 
-    let openingPts = 0;
-    if (priorEntries.length > 0) {
-      openingPts = Math.round((Number(priorEntries[priorEntries.length - 1].balanceAfter) || 0) * 100) / 100;
-    } else if (inRangeAll.length > 0) {
-      const first = inRangeAll[0];
-      openingPts =
-        Math.round(
-          ((Number(first.balanceAfter) || 0) - (Number(first.credit) || 0) + (Number(first.debit) || 0)) * 100
-        ) / 100;
-    }
+    const isFiltered = statementAppliedCategory !== 'ALL';
+    const openingPts = isFiltered
+      ? 0
+      : Math.round(priorAll.reduce((sum, x) => sum + x.credit - x.debit, 0) * 100) / 100;
 
-    const categoryFiltered =
-      statementAppliedCategory === 'ALL'
-        ? inRangeAll
-        : inRangeAll.filter((e) => classifyStatementEntry(e) === statementAppliedCategory);
+    const categoryFiltered = isFiltered
+      ? inRangeAll.filter((x) => classifyStatementEntry(x.entry) === statementAppliedCategory)
+      : inRangeAll;
 
     const openingDateStr = statementAppliedFrom
       ? formatDiamondDateTime(`${statementAppliedFrom}T00:00:00`)
@@ -1132,7 +1247,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
       isOpening?: boolean;
     }> = [];
 
-    if (statementAppliedCategory === 'ALL' && (priorEntries.length > 0 || inRangeAll.length > 0)) {
+    if (sortedAsc.length > 0 || categoryFiltered.length > 0) {
       rows.push({
         id: 'opening-pts',
         srNo: 1,
@@ -1145,16 +1260,18 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
       });
     }
 
+    let runningPts = openingPts;
     const startSr = rows.length + 1;
-    categoryFiltered.forEach((entry, idx) => {
+    categoryFiltered.forEach((item, idx) => {
+      runningPts = Math.round((runningPts + item.credit - item.debit) * 100) / 100;
       rows.push({
-        id: entry.id,
+        id: item.entry.id,
         srNo: startSr + idx,
-        dateLabel: formatDiamondDateTime(entry.createdAt),
-        credit: (entry.credit || 0) > 0 ? Math.round((entry.credit || 0) * 100) / 100 : 0,
-        debit: (entry.debit || 0) > 0 ? Math.round((entry.debit || 0) * 100) / 100 : 0,
-        pts: Math.round((Number(entry.balanceAfter) || 0) * 100) / 100,
-        remark: entry.remark || entry.type,
+        dateLabel: formatDiamondDateTime(item.entry.createdAt),
+        credit: item.credit,
+        debit: item.debit,
+        pts: runningPts,
+        remark: item.remark,
       });
     });
 
@@ -1185,6 +1302,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
     };
   }, [
     clientLedger,
+    clientBets,
     statementAppliedFrom,
     statementAppliedTo,
     statementAppliedCategory,
@@ -1202,7 +1320,13 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
   };
 
   const renderDiamondAccountStatement = (inModal = false) => (
-    <div className="bg-white text-[#2c333a] rounded-lg border border-slate-200 shadow-sm overflow-hidden">
+    <div
+      className={
+        inModal
+          ? 'bg-white text-[#2c333a]'
+          : 'bg-white text-[#2c333a] rounded-lg border border-slate-200 shadow-sm overflow-hidden'
+      }
+    >
       {!inModal && (
         <div className="bg-[#233346] text-white px-4 py-2.5 flex items-center justify-between">
           <h3 className="text-sm sm:text-base font-medium tracking-wide">Account Statement</h3>
@@ -2424,7 +2548,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
         const m = on.match(/(\d+)$/);
         if (m) return Number(m[1]);
         const tno = Number(o?.tno);
-        if (Number.isFinite(tno)) return side === 'back' ? Math.max(1, 3 - tno) : tno + 1;
+        if (Number.isFinite(tno)) return tno + 1;
         return 99;
       };
       const byRank = new Map<number, { price: number; size: string }>();
@@ -2675,7 +2799,18 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
           };
           const isPrimaryBm = (m: any) => {
             const mn = String(m?.mname || '').toUpperCase().trim();
-            return (mn.includes('BOOKMAKER') || mn === 'BM') && !mn.includes('MINI') && !mn.includes('SET') && !mn.includes('OVER');
+            return (
+              (mn.includes('BOOKMAKER') || mn === 'BM') &&
+              !mn.includes('MINI') &&
+              !mn.includes('BOOKMAKER 2') &&
+              !mn.includes('BOOKMAKER2') &&
+              !mn.includes('SET') &&
+              !mn.includes('OVER') &&
+              !mn.includes('TIED') &&
+              !mn.includes('TOSS') &&
+              !mn.includes('HALF') &&
+              !mn.includes('HANDICAP')
+            );
           };
           const isMiniBmMkt = (m: any) => {
             const mn = String(m?.mname || '').toUpperCase().trim();
@@ -3556,6 +3691,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
 
   const getBookmakerRunners = (match: MatchMarket): OddsRunner[] => {
     if (match.bmRunners && match.bmRunners.length > 0) return match.bmRunners;
+    if (match.id.startsWith('dm-')) return [];
     return match.runners.map((r) => {
       const bmBack = Math.max(1.02, Math.round((r.backPrice - 0.02) * 100) / 100);
       const bmLay = Math.max(bmBack + 0.02, Math.round((r.layPrice - 0.01) * 100) / 100);
@@ -4041,9 +4177,12 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
       if (!res.ok) {
         setBetFeedback({ type: 'err', text: data.error || 'Unable to place bet.' });
       } else {
+        const displayOdds = isBmBhavMarket(selection.marketType, undefined, selection.marketTitle)
+          ? formatBookmakerBhav(selection.odds)
+          : String(selection.odds);
         setBetFeedback({
           type: 'ok',
-          text: `Bet Matched: ${selection.side} ${betStake.toLocaleString()} @ ${selection.odds} on ${selection.runner.name}`,
+          text: `Bet Matched: ${selection.side} ${betStake.toLocaleString()} @ ${displayOdds} on ${selection.runner.name}`,
         });
         await onRefreshClientData();
       }
@@ -6106,6 +6245,9 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                         (r.layLevels && r.layLevels.length > 1)
                     );
                     const showDepth = Boolean(opts?.forceDepth || hasDepthData);
+                    const displayAsBhav = isBmBhavMarket(marketType, cardKey, title);
+                    const fmtCellRate = (price: number): string =>
+                      price > 1 ? (displayAsBhav ? formatBookmakerBhav(price) : String(price)) : '-';
                     const padBackLevels = (runner: OddsRunner): Array<{ price: number; size: string }> => {
                       const src = runner.backLevels && runner.backLevels.length > 0 ? runner.backLevels : [];
                       if (src.length === 3) return src;
@@ -6296,7 +6438,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                         }`}
                                       >
                                         <span className="text-[11px] sm:text-[12.5px] font-extrabold leading-tight">
-                                          {lvl.price > 1 ? lvl.price : '-'}
+                                          {fmtCellRate(lvl.price)}
                                         </span>
                                         <span className="text-[8px] sm:text-[9.5px] font-semibold text-slate-700 leading-tight truncate max-w-full">
                                           {lvl.price > 1 ? lvl.size || '' : ''}
@@ -6331,7 +6473,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                         }`}
                                       >
                                         <span className="text-[11px] sm:text-[12.5px] font-extrabold leading-tight">
-                                          {lvl.price > 1 ? lvl.price : '-'}
+                                          {fmtCellRate(lvl.price)}
                                         </span>
                                         <span className="text-[8px] sm:text-[9.5px] font-semibold text-slate-700 leading-tight truncate max-w-full">
                                           {lvl.price > 1 ? lvl.size || '' : ''}
@@ -6367,7 +6509,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                     }`}
                                   >
                                     <span className="text-[13px] font-extrabold leading-tight">
-                                      {runner.backPrice > 1 ? runner.backPrice : '-'}
+                                      {fmtCellRate(runner.backPrice)}
                                     </span>
                                     <span className="text-[9.5px] font-semibold text-slate-800 leading-tight">
                                       {runner.backPrice > 1 ? runner.backSize || '' : ''}
@@ -6398,7 +6540,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                     }`}
                                   >
                                     <span className="text-[13px] font-extrabold leading-tight">
-                                      {runner.layPrice > 1 ? runner.layPrice : '-'}
+                                      {fmtCellRate(runner.layPrice)}
                                     </span>
                                     <span className="text-[9.5px] font-semibold text-slate-800 leading-tight">
                                       {runner.layPrice > 1 ? runner.laySize || '' : ''}
@@ -9819,8 +9961,17 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
           const next = Math.max(1.01, Math.round((v + dir * step) * 100) / 100);
           return next;
         };
+        const isBmBhavSlip = isBmBhavMarket(betSlip.marketType, undefined, betSlip.marketTitle);
         const stepOdds = (dir: 1 | -1) => {
           if (isFancy) return;
+          if (isBmBhavSlip) {
+            setBetSlip((prev) => {
+              if (!prev) return null;
+              const nextBhav = Math.max(1, Math.round((prev.odds - 1) * 100) + dir);
+              return { ...prev, odds: Math.round((1 + nextBhav / 100) * 1000) / 1000 };
+            });
+            return;
+          }
           setBetSlip((prev) => (prev ? { ...prev, odds: getExchangeTick(prev.odds, dir) } : null));
         };
 
@@ -9886,15 +10037,28 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                       </button>
                       <input
                         type="number"
-                        step="0.01"
-                        min="1.01"
+                        step={isBmBhavSlip ? '1' : '0.01'}
+                        min={isBmBhavSlip ? '1' : '1.01'}
                         readOnly={isFancy}
-                        value={betSlip.odds}
+                        value={
+                          isBmBhavSlip
+                            ? Math.round((betSlip.odds - 1) * 1000) / 10
+                            : betSlip.odds
+                        }
                         onChange={(e) => {
                           if (isFancy) return;
                           const val = Number(e.target.value);
                           if (Number.isFinite(val) && val > 0) {
-                            setBetSlip((prev) => (prev ? { ...prev, odds: Math.round(val * 100) / 100 } : null));
+                            setBetSlip((prev) =>
+                              prev
+                                ? {
+                                    ...prev,
+                                    odds: isBmBhavSlip
+                                      ? Math.round((1 + val / 100) * 1000) / 1000
+                                      : Math.round(val * 100) / 100,
+                                  }
+                                : null
+                            );
                           }
                         }}
                         className="w-full min-w-0 bg-white border-y border-slate-400 text-center font-mono font-extrabold text-[14px] text-[#14120a] tabular-nums focus:outline-none"
@@ -11776,7 +11940,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
             }`}
           >
             <div
-              className={`px-5 py-3 flex items-center justify-between ${
+              className={`shrink-0 px-5 py-3 flex items-center justify-between ${
                 clientToolModal === 'statement'
                   ? 'bg-[#233346] border-b border-slate-700'
                   : 'bg-[#2a240e] border-b border-white/10'
@@ -11803,7 +11967,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
             </div>
 
             <div
-              className={`overflow-y-auto flex-1 text-xs ${
+              className={`min-h-0 overflow-y-auto flex-1 text-xs ${
                 clientToolModal === 'statement' ? 'p-0 bg-white' : 'p-4 sm:p-5 space-y-4'
               }`}
             >
