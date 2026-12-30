@@ -19157,14 +19157,8 @@ async function startServer(): Promise<void> {
     const SETTLED_STATUS_SET = new Set([
       'SETTLE',
       'SETTLED',
-      'RESULT',
       'RESULT_DECLARED',
       'DECLARED',
-      'CLOSED',
-      'COMPLETE',
-      'COMPLETED',
-      'FINISHED',
-      'DONE',
     ]);
     const UNSETTLED_STATUS_SET = new Set([
       'OPEN',
@@ -19304,28 +19298,12 @@ async function startServer(): Promise<void> {
       if (VOID_RESULT_TERMS.has(rawResSt)) {
         return { voided: true };
       }
-      // Never treat an unsettled/live/unlabeled market row's fields as a final Fancy score
+      // Only settle Fancy when Diamond explicitly declares SETTLE / SETTLED / DECLARED / RESULT_DECLARED (never CLOSED/SUSPENDED/OPEN)
       const isExplicitSettledStatus =
         rawSt === 'SETTLE' ||
         rawSt === 'SETTLED' ||
         rawSt === 'DECLARED' ||
-        rawSt === 'RESULT' ||
-        rawSt === 'RESULT_DECLARED' ||
-        rawSt === 'FINISHED' ||
-        rawSt === 'COMPLETED' ||
-        rawSt === 'COMPLETE' ||
-        rawSt === 'DONE' ||
-        rawSt === 'CLOSED' ||
-        rawSt.includes('SETTLE') ||
-        rawSt.includes('DECLARED');
-      const hasDedicatedDeclaredField =
-        (r?.finalScore !== undefined && r?.finalScore !== null && String(r.finalScore).trim() !== '') ||
-        (r?.final_score !== undefined && r?.final_score !== null && String(r.final_score).trim() !== '') ||
-        (r?.actualScore !== undefined && r?.actualScore !== null && String(r.actualScore).trim() !== '') ||
-        (r?.actual_score !== undefined && r?.actual_score !== null && String(r.actual_score).trim() !== '') ||
-        (r?.fancyResult !== undefined && r?.fancyResult !== null && String(r.fancyResult).trim() !== '') ||
-        (r?.sessionResult !== undefined && r?.sessionResult !== null && String(r.sessionResult).trim() !== '') ||
-        (r?.declaredValue !== undefined && r?.declaredValue !== null && String(r.declaredValue).trim() !== '');
+        rawSt === 'RESULT_DECLARED';
       const isExplicitUnsettled =
         rawSt === 'OPEN' ||
         rawSt === 'ACTIVE' ||
@@ -19336,8 +19314,9 @@ async function startServer(): Promise<void> {
         rawSt === 'IN_PLAY' ||
         rawSt === 'INACTIVE' ||
         rawSt === 'LOCKED' ||
+        rawSt === 'CLOSED' ||
         rawSt.includes('BALL');
-      if (isExplicitUnsettled || (!isExplicitSettledStatus && !hasDedicatedDeclaredField)) {
+      if (isExplicitUnsettled || !isExplicitSettledStatus) {
         return { voided: false };
       }
       // Diamond /api/v/get_result stores Fancy numeric run scores in `winnerId` (with `winnerName: null` and `status: "SETTLE"`)
@@ -19547,8 +19526,14 @@ async function startServer(): Promise<void> {
     for (const mr of rows) {
       const rowMid = String(mr?.stdtro_id ?? mr?.mid ?? mr?.marketId ?? mr?.market_id ?? '').trim();
       const rowMname = normTitle(String(mr?.mname ?? ''));
-      const idMatched = Boolean(cleanMid && rowMid && rowMid === cleanMid);
-      const nameMatched = Boolean(rowMname && titleSet.has(rowMname));
+      const hasRealCleanMid = Boolean(cleanMid && !cleanMid.startsWith('ex-'));
+      const idMatched = Boolean(hasRealCleanMid && rowMid && rowMid === cleanMid);
+      // When both targetMid and rowMid are real IDs and differ, NEVER fall back to title match (prevents cross-market settlement)
+      const nameMatched = Boolean(
+        rowMname &&
+          titleSet.has(rowMname) &&
+          (!hasRealCleanMid || !rowMid || rowMid === cleanMid)
+      );
       if (!idMatched && !nameMatched) continue;
       const mSt = String(mr?.status ?? mr?.gstatus ?? mr?.marketStatus ?? '').toUpperCase().trim();
       if (VOID_RESULT_TERMS.has(mSt)) {
@@ -19559,14 +19544,8 @@ async function startServer(): Promise<void> {
         ![
           'SETTLE',
           'SETTLED',
-          'RESULT',
           'RESULT_DECLARED',
           'DECLARED',
-          'CLOSED',
-          'COMPLETE',
-          'COMPLETED',
-          'FINISHED',
-          'DONE',
         ].includes(mSt)
       ) {
         continue;
@@ -20284,17 +20263,25 @@ async function startServer(): Promise<void> {
         if (!isValidDiamondGmid(gmid, 48)) continue;
 
         const match = db.matches.find((m) => m.id === matchId);
+        const nowCheckMs = Date.now();
+        const isBetMatureForResultCheck = (b: BetRecord) => {
+          const placedMs = Date.parse(b.placedAt || '');
+          if (!Number.isFinite(placedMs)) return true;
+          return nowCheckMs - placedMs >= 15_000;
+        };
         const openMoBmBets = db.bets.filter(
           (b) =>
             b.matchId === matchId &&
             (b.status === 'MATCHED' || b.status === 'OPEN') &&
-            b.marketType !== 'FANCY'
+            b.marketType !== 'FANCY' &&
+            isBetMatureForResultCheck(b)
         );
         const openFancyBets = db.bets.filter(
           (b) =>
             b.matchId === matchId &&
             (b.status === 'MATCHED' || b.status === 'OPEN') &&
-            b.marketType === 'FANCY'
+            b.marketType === 'FANCY' &&
+            isBetMatureForResultCheck(b)
         );
         if (openMoBmBets.length === 0 && openFancyBets.length === 0) continue;
 
@@ -20363,8 +20350,8 @@ async function startServer(): Promise<void> {
         }
 
         let effectiveDecision = decision;
-        let moSettleReason = 'Auto-Settled';
-        let moSettleActor = 'AUTO_RESULT_CALLBACK';
+        let moSettleReason = 'Diamond API Result';
+        let moSettleActor = 'DIAMOND_API_RESULT';
 
         const primaryMoId = String(match?.moMarketId || parsedGd?.moMarketId || '').trim();
         const primaryBmId = String(match?.bmMarketId || parsedGd?.bmMarketId || '').trim();
@@ -20495,8 +20482,8 @@ async function startServer(): Promise<void> {
                 remainingSub,
                 subDecision.isVoid ? '__VOID__' : String(subDecision.winnerRunner || ''),
                 subDecision.isVoid,
-                'AUTO_RESULT_CALLBACK',
-                `Sub-Market Auto-Settled (${subMid})`,
+                'DIAMOND_API_RESULT',
+                `Diamond API Sub-Market (${subMid})`,
                 true,
                 false,
                 subSettleKey
@@ -20607,7 +20594,7 @@ async function startServer(): Promise<void> {
               }
             }
 
-            let settleReason = 'Fancy Auto-Settled';
+            let settleReason = 'Diamond API Fancy Result';
 
             if (!fRes.decided) continue;
             diamondFancyMissingSince.delete(fSettleKey);
@@ -20619,7 +20606,7 @@ async function startServer(): Promise<void> {
                 sBets,
                 fRes.isVoid,
                 fRes.actualScore,
-                'AUTO_RESULT_CALLBACK',
+                'DIAMOND_API_RESULT',
                 settleReason
               );
               if (cnt > 0) {
