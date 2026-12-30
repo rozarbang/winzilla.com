@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { AdminPortal } from './components/AdminPortal';
 import { ClientExchange } from './components/ClientExchange';
 import { useCloudBackup } from './hooks/useCloudBackup';
@@ -175,12 +175,18 @@ export default function App() {
   const [branchPaymentAccounts, setBranchPaymentAccounts] = useState<PaymentAccountDetails[]>([]);
   const [branchSupportContact, setBranchSupportContact] = useState<{ phone: string; whatsappUrl: string } | null>(null);
 
+  const bootstrapSigRef = useRef<string>('');
+  const clientMeSigRef = useRef<string>('');
+
   const fetchBootstrap = useCallback(async (forceRefresh = false) => {
     try {
       const url = forceRefresh ? '/api/client/bootstrap?refresh=1' : '/api/client/bootstrap';
       const res = await fetch(url);
       if (res.ok) {
-        const data = (await res.json()) as ClientExchangeBootstrap;
+        const rawText = await res.text();
+        if (!forceRefresh && rawText === bootstrapSigRef.current) return;
+        bootstrapSigRef.current = rawText;
+        const data = JSON.parse(rawText) as ClientExchangeBootstrap;
         setBootstrap(data);
       }
     } catch {
@@ -196,6 +202,7 @@ export default function App() {
         headers: { Authorization: `Bearer ${tok}` },
       });
       if (res.status === 401) {
+        clientMeSigRef.current = '';
         clearStoredSession(routeForClear);
         setAuthToken(null);
         setCurrentAccount(null);
@@ -208,7 +215,10 @@ export default function App() {
         return;
       }
       if (res.ok) {
-        const data = await res.json();
+        const rawText = await res.text();
+        if (rawText === clientMeSigRef.current) return;
+        clientMeSigRef.current = rawText;
+        const data = JSON.parse(rawText);
         setCurrentAccount(data.account);
         writeStoredSession(routeForClear, tok, data.account);
         setClientBets(data.bets || []);
@@ -264,10 +274,12 @@ export default function App() {
   useEffect(() => {
     if (portalRoute !== 'client') return;
     const bootstrapTimer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       fetchBootstrap();
-    }, 4000);
+    }, 5000);
     const meTimer = authToken
       ? setInterval(() => {
+          if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
           fetchClientMe(authToken);
         }, 6000)
       : null;

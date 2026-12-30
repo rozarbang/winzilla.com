@@ -12346,14 +12346,33 @@ async function startServer(): Promise<void> {
     );
   };
 
-  const extractBestPriceAndSize = (
+  const extractOddsLadderAndBest = (
     sec: any,
-    side: 'back' | 'lay'
-  ): { price: number; size: string } => {
-    const status = String(sec?.gstatus || sec?.status || '').trim().toUpperCase();
-    if (status === 'SUSPENDED' || status === 'BALL RUNNING' || status === 'BALL_RUNNING' || status === 'CLOSED') {
-      return { price: 0, size: '' };
+    side: 'back' | 'lay',
+    opts?: { isBookmakerBhav?: boolean; skipSecStatusBlock?: boolean }
+  ): { price: number; size: string; levels: Array<{ price: number; size: string }> } => {
+    if (!opts?.skipSecStatusBlock) {
+      const status = String(sec?.gstatus || sec?.GameStatus || sec?.status || '').trim().toUpperCase();
+      if (
+        status.includes('SUSP') ||
+        status.includes('BALL') ||
+        status.includes('CLOSED') ||
+        status.includes('LOCK') ||
+        status.includes('STARTING')
+      ) {
+        return { price: 0, size: '', levels: [] };
+      }
     }
+
+    const toValidPrice = (rawP: unknown): number => {
+      const p = Number(rawP ?? 0);
+      if (!Number.isFinite(p) || p <= 0) return 0;
+      if (opts?.isBookmakerBhav) {
+        // Diamond Bookmaker (gtype: 'match1') quotes paise/bhav above 1.00 (e.g., 76 -> 1.76, 4 -> 1.04)
+        return Math.round((1 + p / 100) * 1000) / 1000;
+      }
+      return p > 1 ? Math.round(p * 100) / 100 : 0;
+    };
 
     // 1. Diamond section.odds array (otype: 'back' | 'lay', oname: 'back1' | 'lay1', odds, size)
     if (Array.isArray(sec?.odds) && sec.odds.length > 0) {
@@ -12361,53 +12380,68 @@ async function startServer(): Promise<void> {
         const t = String(o?.otype || o?.oname || o?.type || '').toLowerCase();
         return t.includes(side);
       });
-      const ranked = sideEntries
-        .filter((o: any) => {
-          const on = String(o?.oname || '').toLowerCase();
-          return on.endsWith('1') || Number(o?.tno) === 0 || Number(o?.tno) === 1;
-        })
-        .concat(sideEntries);
-      const chosen = ranked.find((o: any) => Number(o?.odds ?? o?.price ?? 0) > 1);
-      if (chosen) {
-        const p = Number(chosen.odds ?? chosen.price ?? 0);
-        if (Number.isFinite(p) && p > 1) {
-          return {
-            price: Math.round(p * 100) / 100,
-            size: formatDiamondSize(chosen.size ?? chosen.sz ?? 0),
-          };
+      const getRank = (o: any): number => {
+        const on = String(o?.oname || '').toLowerCase();
+        const m = on.match(/(\d+)$/);
+        if (m) return Number(m[1]);
+        const tno = Number(o?.tno);
+        if (Number.isFinite(tno)) return tno + 1;
+        return 99;
+      };
+      const byRank = new Map<number, { price: number; size: string }>();
+      for (const o of sideEntries) {
+        const rk = getRank(o);
+        const price = toValidPrice(o?.odds ?? o?.price ?? 0);
+        const size = price > 1 ? formatDiamondSize(o?.size ?? o?.sz ?? 0) : '';
+        if (rk >= 1 && rk <= 3) {
+          if (!byRank.has(rk) || (byRank.get(rk)!.price <= 1 && price > 1)) {
+            byRank.set(rk, { price, size });
+          }
         }
       }
-      if (sideEntries.length > 0) {
-        return { price: 0, size: '' };
+      let levels: Array<{ price: number; size: string }> = [];
+      if (byRank.size >= 2 || sideEntries.length >= 2) {
+        const r1 = byRank.get(1) || { price: 0, size: '' };
+        const r2 = byRank.get(2) || { price: 0, size: '' };
+        const r3 = byRank.get(3) || { price: 0, size: '' };
+        levels = side === 'back' ? [r3, r2, r1] : [r1, r2, r3];
+      } else if (byRank.has(1)) {
+        levels = [byRank.get(1)!];
+      } else if (sideEntries[0]) {
+        const price = toValidPrice(sideEntries[0]?.odds ?? sideEntries[0]?.price ?? 0);
+        levels = [{ price, size: price > 1 ? formatDiamondSize(sideEntries[0]?.size ?? sideEntries[0]?.sz ?? 0) : '' }];
+      }
+      const best =
+        byRank.get(1)?.price && byRank.get(1)!.price > 1
+          ? byRank.get(1)!
+          : levels.find((l) => l.price > 1) || { price: 0, size: '' };
+      if (best.price > 1 || sideEntries.length > 0) {
+        return { price: best.price, size: best.size, levels };
       }
     }
 
     // 2. Betfair-style ex.availableToBack / availableToLay
     const exArr = side === 'back' ? sec?.ex?.availableToBack : sec?.ex?.availableToLay;
     if (Array.isArray(exArr) && exArr.length > 0) {
-      const first = exArr.find((o: any) => Number(o?.price ?? o?.odds ?? 0) > 1);
+      const first = exArr.find((o: any) => toValidPrice(o?.price ?? o?.odds ?? 0) > 1);
       if (first) {
-        const p = Number(first.price ?? first.odds ?? 0);
-        return {
-          price: Math.round(p * 100) / 100,
-          size: formatDiamondSize(first.size ?? 0),
-        };
+        const price = toValidPrice(first.price ?? first.odds ?? 0);
+        const size = formatDiamondSize(first.size ?? 0);
+        return { price, size, levels: [{ price, size }] };
       }
-      return { price: 0, size: '' };
+      return { price: 0, size: '', levels: [] };
     }
 
     // 3. Direct back / lay arrays
     const dirArr = side === 'back' ? sec?.back : sec?.lay;
     if (Array.isArray(dirArr) && dirArr.length > 0) {
-      const first = dirArr.find((o: any) => Number(o?.price ?? o?.odds ?? 0) > 1);
+      const first = dirArr.find((o: any) => toValidPrice(o?.price ?? o?.odds ?? 0) > 1);
       if (first) {
-        const p = Number(first.price ?? first.odds ?? 0);
-        return {
-          price: Math.round(p * 100) / 100,
-          size: formatDiamondSize(first.size ?? 0),
-        };
+        const price = toValidPrice(first.price ?? first.odds ?? 0);
+        const size = formatDiamondSize(first.size ?? 0);
+        return { price, size, levels: [{ price, size }] };
       }
-      return { price: 0, size: '' };
+      return { price: 0, size: '', levels: [] };
     }
 
     // 4. Flat fields (b1/l1, backPrice/layPrice, back1/lay1)
@@ -12420,14 +12454,21 @@ async function startServer(): Promise<void> {
         ? sec?.bs1 ?? sec?.backSize1 ?? sec?.backSize ?? sec?.back_size ?? ''
         : sec?.ls1 ?? sec?.laySize1 ?? sec?.laySize ?? sec?.lay_size ?? '';
 
-    const numPrice = Number(rawPrice);
-    if (Number.isFinite(numPrice) && numPrice > 1) {
-      return {
-        price: Math.round(numPrice * 100) / 100,
-        size: formatDiamondSize(rawSize),
-      };
+    const price = toValidPrice(rawPrice);
+    if (price > 1) {
+      const size = formatDiamondSize(rawSize);
+      return { price, size, levels: [{ price, size }] };
     }
-    return { price: 0, size: '' };
+    return { price: 0, size: '', levels: [] };
+  };
+
+  const extractBestPriceAndSize = (
+    sec: any,
+    side: 'back' | 'lay',
+    isBookmakerBhav = false
+  ): { price: number; size: string } => {
+    const res = extractOddsLadderAndBest(sec, side, { isBookmakerBhav });
+    return { price: res.price, size: res.size };
   };
 
   const splitDiamondMatchTitleTeams = (title: string): [string, string] | null => {
@@ -12565,6 +12606,7 @@ async function startServer(): Promise<void> {
     tossRunners?: OddsRunner[];
     extraMarkets?: ExtraExchangeMarket[];
     fancyLines?: FancyLine[];
+    hasMarketData?: boolean;
     hasMO?: boolean;
     hasBM?: boolean;
     hasFancy?: boolean;
@@ -12671,10 +12713,9 @@ async function startServer(): Promise<void> {
       );
     };
 
-    const isSuspendedStatus = (raw: unknown): { locked: boolean; label?: string } => {
+    const isActiveStatus = (raw: unknown): boolean => {
       const st = String(raw ?? '').trim().toUpperCase();
-      if (
-        !st ||
+      return (
         st === 'ACTIVE' ||
         st === 'OPEN' ||
         st === 'LIVE' ||
@@ -12682,21 +12723,30 @@ async function startServer(): Promise<void> {
         st === '1' ||
         st === 'TRUE' ||
         st === 'MATCH_OPEN'
-      ) {
+      );
+    };
+
+    const isSuspendedStatus = (raw: unknown): { locked: boolean; label?: string; hardLock?: boolean } => {
+      const st = String(raw ?? '').trim().toUpperCase();
+      if (!st || isActiveStatus(st)) {
         return { locked: false };
       }
-      if (st.includes('BALL')) return { locked: true, label: isCricketSport ? 'BALL RUNNING' : 'SUSPENDED' };
+      if (st.includes('BALL')) return { locked: true, hardLock: true, label: isCricketSport ? 'BALL RUNNING' : 'SUSPENDED' };
+      if (st.includes('STARTING')) return { locked: true, label: 'STARTING SOON' };
       if (st.includes('SUSP')) return { locked: true, label: 'SUSPENDED' };
       if (
         st === '0' ||
         st === 'FALSE' ||
         st.includes('CLOSED') ||
+        st.includes('SETTLED') ||
+        st.includes('VOID') ||
         st.includes('INACTIVE') ||
         st.includes('LOCK') ||
         st.includes('PAUSE') ||
         st.includes('STOP')
       ) {
-        return { locked: true, label: st === '0' || st === 'FALSE' ? 'SUSPENDED' : st };
+        const hard = st.includes('CLOSED') || st.includes('SETTLED') || st.includes('VOID');
+        return { locked: true, ...(hard ? { hardLock: true } : {}), label: st === '0' || st === 'FALSE' ? 'SUSPENDED' : st };
       }
       return { locked: false };
     };
@@ -12842,7 +12892,16 @@ async function startServer(): Promise<void> {
         .replace(/_/g, ' ')
         .trim()
         .toUpperCase();
-      const locked = statusInfo.locked || (lay.run <= 0 && back.run <= 0);
+      const isDecimalFancyCat =
+        cat === 'FANCY1' ||
+        cat === 'FANCY2' ||
+        cat === 'ODD EVEN' ||
+        cat === 'ODDEVEN' ||
+        cat === 'ODD/EVEN';
+      const looksDecimalFancy =
+        isDecimalFancyCat &&
+        ((back.run > 1 && back.run < 25) || (lay.run > 1 && lay.run < 25) || back.rate >= 500 || lay.rate >= 500);
+      const locked = statusInfo.locked || (lay.run <= 0 && back.run <= 0) || Number(s?.gscode) === 0;
       const itemLimits = extractDiamondMarketLimits(s);
       return {
         id: String(
@@ -12861,6 +12920,7 @@ async function startServer(): Promise<void> {
         noPrice: lay.rate,
         yesRun: back.run,
         yesPrice: back.rate,
+        ...(looksDecimalFancy ? { oddsMode: 'DECIMAL' as const } : { oddsMode: 'SESSION' as const }),
         ...(itemLimits.min ? { min: itemLimits.min } : {}),
         ...(itemLimits.max ? { max: itemLimits.max } : {}),
         locked,
@@ -12930,16 +12990,27 @@ async function startServer(): Promise<void> {
       return false;
     };
 
-    const mo =
-      rawMarkets.find((m) => {
-        const mn = String(m?.mname || m?.gtype || '').toUpperCase().trim();
-        return (
-          (mn.includes('MATCH_ODDS') || mn === 'MATCH ODDS' || mn === 'ODDS' || mn === 'MATCH RESULT') &&
-          !looksLikeFancyMarketContainer(m)
-        );
-      }) ||
-      rawMarkets.find((m) => !looksLikeFancyMarketContainer(m) && getSections(m).length > 0) ||
-      null;
+    const isPrimaryMoContainer = (m: any): boolean => {
+      if (!m || typeof m !== 'object') return false;
+      const mn = String(m?.mname || '').toUpperCase().trim();
+      const gt = String(m?.gtype || '').toLowerCase().trim();
+      if (gt === 'match1' || gt === 'fancy' || gt === 'fancy1' || gt === 'fancy2' || gt === 'meter' || gt === 'khado' || gt === 'oddeven') {
+        return false;
+      }
+      if (mn.includes('TIED') || mn.includes('BOOKMAKER') || mn === 'BM' || mn === 'BM2' || mn.includes('TOSS')) {
+        return false;
+      }
+      return (
+        mn === 'MATCH_ODDS' ||
+        mn === 'MATCH ODDS' ||
+        mn === 'ODDS' ||
+        mn === 'MATCH RESULT' ||
+        mn === '1X2' ||
+        mn === 'MATCH WINNER'
+      ) && !looksLikeFancyMarketContainer(m) && getSections(m).length > 0;
+    };
+
+    const mo = rawMarkets.find(isPrimaryMoContainer) || null;
 
     const allBookmakerMarkets = [
       ...rawMarkets,
@@ -12990,25 +13061,53 @@ async function startServer(): Promise<void> {
       toArray(root?.mini_bookmaker)[0] ||
       null;
 
-    const parseRunnerList = (m: any, maxCount: number, useMatchTitleFallback = false): OddsRunner[] | undefined => {
+    const parseRunnerList = (
+      m: any,
+      maxCount: number,
+      useMatchTitleFallback = false,
+      forceBhav?: boolean
+    ): OddsRunner[] | undefined => {
       const secs = getSections(m);
       if (secs.length === 0) return undefined;
       const sliced = secs.slice(0, maxCount);
+      const gt = String(m?.gtype || '').toLowerCase().trim();
+      const mnUp = String(m?.mname || m?.name || '').toUpperCase().trim();
+      const isBookmakerBhav =
+        forceBhav !== undefined
+          ? forceBhav
+          : gt === 'match1' ||
+            mnUp === 'BOOKMAKER' ||
+            mnUp === 'BM' ||
+            mnUp === 'BM2' ||
+            mnUp.includes('MINI BM') ||
+            mnUp.includes('MINIBM');
       const marketStatus = isSuspendedStatus(
         m?.gstatus ?? m?.status ?? m?.marketStatus ?? m?.GameStatus
       );
+      // Diamond Bookmaker (gtype: 'match1') frequently sets m.status = 'SUSPENDED' even when m.gscode = 1
+      // and active favorite runner(s) have sec.gstatus = 'ACTIVE'. Respect per-section status whenever any runner is active!
+      const hasAnyActiveSection = sliced.some((sec: any) => {
+        const secRaw = sec?.gstatus ?? sec?.GameStatus ?? sec?.status ?? sec?.bstatus;
+        return isActiveStatus(secRaw) || (secRaw === undefined && Number(sec?.gscode) === 1);
+      });
+      const enforceMarketLock = Boolean(marketStatus.locked && (marketStatus.hardLock || !hasAnyActiveSection));
+
       return sliced.map((sec: any, idx: number) => {
         const secStatus = isSuspendedStatus(
           sec?.gstatus ?? sec?.GameStatus ?? sec?.status ?? sec?.bstatus
         );
-        const locked = marketStatus.locked || secStatus.locked;
-        const label = marketStatus.locked
+        const locked = enforceMarketLock || secStatus.locked;
+        const label = enforceMarketLock
           ? marketStatus.label || 'SUSPENDED'
           : secStatus.locked
           ? secStatus.label || 'SUSPENDED'
           : undefined;
-        const back = locked ? { price: 0, size: '' } : extractBestPriceAndSize(sec, 'back');
-        const lay = locked ? { price: 0, size: '' } : extractBestPriceAndSize(sec, 'lay');
+        const back = locked
+          ? { price: 0, size: '', levels: [] }
+          : extractOddsLadderAndBest(sec, 'back', { isBookmakerBhav, skipSecStatusBlock: true });
+        const lay = locked
+          ? { price: 0, size: '', levels: [] }
+          : extractOddsLadderAndBest(sec, 'lay', { isBookmakerBhav, skipSecStatusBlock: true });
         const selId = String(sec?.sid ?? sec?.selectionId ?? sec?.SelectionId ?? sec?.id ?? '').trim();
         return {
           name: pickDiamondSectionName(
@@ -13022,6 +13121,8 @@ async function startServer(): Promise<void> {
           backSize: back.size,
           layPrice: lay.price,
           laySize: lay.size,
+          ...(back.levels.length > 0 ? { backLevels: back.levels } : {}),
+          ...(lay.levels.length > 0 ? { layLevels: lay.levels } : {}),
           ...(locked ? { suspended: true, statusLabel: label || 'SUSPENDED' } : {}),
         };
       });
@@ -13297,6 +13398,8 @@ async function startServer(): Promise<void> {
       return (
         gt === 'match' ||
         gt === 'match1' ||
+        mn.includes('TIED') ||
+        mn.includes('SUPER OVER') ||
         mn.includes('OVER_UNDER') ||
         mn.includes('BM_') ||
         mn.includes('NEXT GOAL') ||
@@ -13317,19 +13420,26 @@ async function startServer(): Promise<void> {
       if (!isExchangeExtraContainer(em)) continue;
       const emTitle = String(em?.mname || em?.name || '').trim();
       if (!emTitle) continue;
-      const emRunners = parseRunnerList(em, 6);
-      if (!emRunners || emRunners.length === 0) continue;
       const gt = String(em?.gtype || '').toLowerCase().trim();
       const up = emTitle.toUpperCase();
       const isBm = gt === 'match1' || up.startsWith('BM ') || up.startsWith('BM_') || up.includes('BOOKMAKER');
+      const emRunners = parseRunnerList(em, 6, false, isBm);
+      if (!emRunners || emRunners.length === 0) continue;
       const emLimits = extractDiamondMarketLimits(em);
       const emId = String(em?.mid ?? em?.marketId ?? `ex-${i}-${emTitle}`).trim();
+      const hasDepth = emRunners.some(
+        (r) => (r.backLevels && r.backLevels.length > 1) || (r.layLevels && r.layLevels.length > 1)
+      );
+      const snoNum = Number(em?.sno);
+      const sortOrder = Number.isFinite(snoNum) && snoNum > 0 ? snoNum : 900 + i;
       extraMarkets.push({
         id: emId,
-        title: emTitle,
+        title: emTitle.replace(/_/g, ' '),
         marketType: isBm ? 'BM' : 'MO',
         ...(emLimits.min ? { min: emLimits.min } : {}),
         ...(emLimits.max ? { max: emLimits.max } : {}),
+        ...(hasDepth ? { hasDepth: true } : {}),
+        sortOrder,
         runners: emRunners,
       });
       const emTitleLow = emTitle.toLowerCase();
@@ -13342,6 +13452,7 @@ async function startServer(): Promise<void> {
         if (!isCricketSport) extraTitles.add(r.name.toLowerCase());
       }
     }
+    extraMarkets.sort((a, b) => (a.sortOrder ?? 999) - (b.sortOrder ?? 999));
     const filteredFancyLines =
       extraTitles.size > 0
         ? fancyLines.filter((fl) => {
@@ -13386,6 +13497,14 @@ async function startServer(): Promise<void> {
     const miniBmLimits = extractDiamondMarketLimits(miniBmMarket);
     const tossLimits = extractDiamondMarketLimits(tossMarket);
 
+    const hasMarketData = Boolean(
+      rawMarkets.length > 0 ||
+        bmMarket ||
+        miniBmMarket ||
+        tossMarket ||
+        filteredFancyLines.length > 0
+    );
+
     return {
       runners,
       bmRunners,
@@ -13395,7 +13514,8 @@ async function startServer(): Promise<void> {
       ...(tossRunners && tossRunners.length > 0 ? { tossRunners } : {}),
       ...(extraMarkets.length > 0 ? { extraMarkets } : {}),
       fancyLines: filteredFancyLines.length > 0 ? filteredFancyLines : undefined,
-      hasMO: Boolean(runners && runners.length > 0),
+      hasMarketData,
+      hasMO: Boolean(mo && runners && runners.length > 0),
       hasBM: Boolean(bmRunners && bmRunners.length > 0),
       hasFancy: filteredFancyLines.length > 0,
       ...(moMarketId ? { moMarketId } : {}),
@@ -13501,8 +13621,8 @@ async function startServer(): Promise<void> {
       tennis: '2',
     };
     const prioritized = sortDiamondMatchesPriority(matches);
-    const targets = prioritized.slice(0, 16);
-    const batchSize = 4;
+    const targets = prioritized.slice(0, 24);
+    const batchSize = 6;
 
     for (let i = 0; i < targets.length; i += batchSize) {
       const batch = targets.slice(i, i + batchSize);
@@ -13512,10 +13632,9 @@ async function startServer(): Promise<void> {
           const prefix = `dm-${m.sport}-`;
           if (!etId || !m.id.startsWith(prefix)) return;
           const gmid = m.id.slice(prefix.length);
-          const hasValidOdds = m.runners.some((r) => r.backPrice > 1 || r.layPrice > 1);
           const cached = diamondGameDataCache.get(`${etId}:${gmid}`);
           let gdPayload: any =
-            cached && Date.now() - cached.fetchedAt < 2000 ? cached.data : null;
+            cached && Date.now() - cached.fetchedAt < 2500 ? cached.data : null;
           if (!gdPayload) {
             const gdRes = await diamondFetchJson('/api/v/gamedataPrivate', { etId, gmid });
             if (gdRes.ok && gdRes.data) {
@@ -13525,25 +13644,25 @@ async function startServer(): Promise<void> {
           }
           if (!gdPayload) return;
           const parsed = parseDiamondGameDataMarkets(gdPayload, { etId, matchTitle: m.title });
-          const hasPollutedMo = m.runners.some(
-            (r) =>
-              /^runner\s*\d+$/i.test(r.name) ||
-              /\b(\d+\s*over\s*run|only\s*\d+\s*over|fall\s+of|session)\b/i.test(r.name)
-          );
-          if (parsed.runners && (parsed.runners.some((r) => r.backPrice > 1 || r.layPrice > 1) || !hasValidOdds || hasPollutedMo)) {
-            m.runners = parsed.runners;
-          } else if (hasPollutedMo) {
-            const teams = splitDiamondMatchTitleTeams(m.title);
-            if (teams) {
-              m.runners = [
-                { name: teams[0], backPrice: 0, backSize: '', layPrice: 0, laySize: '' },
-                { name: teams[1], backPrice: 0, backSize: '', layPrice: 0, laySize: '' },
-              ];
+          if (parsed.hasMarketData) {
+            if (parsed.hasMO && parsed.runners && parsed.runners.length > 0) {
+              m.runners = parsed.runners;
+              m.hasMO = true;
+            } else {
+              m.hasMO = false;
+              m.runners = [];
+              m.moMarketId = undefined;
+              m.moMin = undefined;
+              m.moMax = undefined;
             }
-          }
-          if (parsed.bmRunners) {
-            m.bmRunners = parsed.bmRunners;
-            m.hasBM = true;
+            if (parsed.bmRunners && parsed.bmRunners.length > 0) {
+              m.bmRunners = parsed.bmRunners;
+              m.hasBM = true;
+            } else {
+              m.bmRunners = undefined;
+              m.hasBM = false;
+            }
+            m.extraMarkets = parsed.extraMarkets && parsed.extraMarkets.length > 0 ? parsed.extraMarkets : undefined;
           }
           if (parsed.miniBmRunners) {
             m.miniBmRunners = parsed.miniBmRunners;
@@ -13573,6 +13692,8 @@ async function startServer(): Promise<void> {
               .map((oldFl) => ({ ...oldFl, locked: true, statusLabel: oldFl.statusLabel || 'CLOSED' }));
             m.fancyLines = [...parsed.fancyLines, ...keptOldFancy];
             m.hasFancy = true;
+          } else if (parsed.hasMarketData) {
+            m.hasFancy = Boolean(m.fancyLines && m.fancyLines.length > 0);
           }
           if (parsed.moMarketId) m.moMarketId = parsed.moMarketId;
           if (parsed.bmMarketId) m.bmMarketId = parsed.bmMarketId;
@@ -13586,8 +13707,6 @@ async function startServer(): Promise<void> {
           if (parsed.miniBmMax) m.miniBmMax = parsed.miniBmMax;
           if (parsed.tossMin) m.tossMin = parsed.tossMin;
           if (parsed.tossMax) m.tossMax = parsed.tossMax;
-          if (parsed.extraMarkets && parsed.extraMarkets.length > 0) m.extraMarkets = parsed.extraMarkets;
-          if (parsed.hasMO) m.hasMO = true;
         })
       );
     }
@@ -13915,7 +14034,7 @@ async function startServer(): Promise<void> {
         : { data: raw, _parsed: parsedObj };
 
     const cached = diamondGameDataCache.get(cacheKey);
-    if (cached && Date.now() - cached.fetchedAt < 250) {
+    if (cached && Date.now() - cached.fetchedAt < 750) {
       const cPayload = cached.data;
       if (cPayload && typeof cPayload === 'object' && !Array.isArray(cPayload) && (cPayload as any)._parsed) {
         res.json(cPayload);
@@ -13938,55 +14057,60 @@ async function startServer(): Promise<void> {
     }
     const syncMatchObj = db.matches.find((m) => m.id.startsWith('dm-') && m.id.endsWith(`-${gmid}`));
     let parsed = parseDiamondGameDataMarkets(result.data, { etId, matchTitle: syncMatchObj?.title });
-    // If primary gamedataPrivate has no fancy lines, also check /vazirexch/gamedata once every 5s
-    if (!parsed.fancyLines || parsed.fancyLines.length === 0) {
+    // If primary Cricket gamedataPrivate has no fancy lines, check /vazirexch/gamedata with 30s negative cache
+    if (etId === '4' && (!parsed.fancyLines || parsed.fancyLines.length === 0)) {
       const vKey = `vx:${gmid}`;
       const vCached = diamondGameDataCache.get(vKey);
-      let vxData: any = vCached && Date.now() - vCached.fetchedAt < 5000 ? vCached.data : null;
-      if (!vxData) {
-        const vxRes = await diamondFetchJson('/vazirexch/gamedata', { gmid });
+      const isNegativeSkip = vCached && (vCached.data as any)?.__empty === true && Date.now() - vCached.fetchedAt < 30000;
+      let vxData: any = !isNegativeSkip && vCached && Date.now() - vCached.fetchedAt < 5000 ? vCached.data : null;
+      if (!vxData && !isNegativeSkip) {
+        const vxRes = await diamondFetchJson('/vazirexch/gamedata', { gmid }, 2500);
         if (vxRes.ok && vxRes.data) {
           vxData = vxRes.data;
           setDiamondGameDataCache(vKey, vxRes.data);
+        } else {
+          setDiamondGameDataCache(vKey, { __empty: true });
         }
       }
-      if (vxData) {
+      if (vxData && !vxData.__empty) {
         const vxParsed = parseDiamondGameDataMarkets(vxData, { etId, matchTitle: syncMatchObj?.title });
         if (vxParsed.fancyLines && vxParsed.fancyLines.length > 0) {
           parsed = {
             ...parsed,
             fancyLines: vxParsed.fancyLines,
             hasFancy: true,
+            hasMarketData: Boolean(parsed.hasMarketData || vxParsed.hasMarketData),
             ...(!parsed.bmRunners && vxParsed.bmRunners ? { bmRunners: vxParsed.bmRunners, hasBM: true } : {}),
             ...(!parsed.miniBmRunners && vxParsed.miniBmRunners
               ? { miniBmRunners: vxParsed.miniBmRunners, miniBmTitle: vxParsed.miniBmTitle }
               : {}),
             ...(!parsed.tossRunners && vxParsed.tossRunners ? { tossRunners: vxParsed.tossRunners } : {}),
           };
+        } else {
+          setDiamondGameDataCache(vKey, { __empty: true });
         }
       }
     }
     if (syncMatchObj) {
-      if (Array.isArray(parsed.runners) && parsed.runners.length > 0) {
-        syncMatchObj.runners = parsed.runners;
-      } else if (
-        syncMatchObj.runners.some(
-          (r) =>
-            /^runner\s*\d+$/i.test(r.name) ||
-            /\b(\d+\s*over\s*run|only\s*\d+\s*over|fall\s+of|session)\b/i.test(r.name)
-        )
-      ) {
-        const teams = splitDiamondMatchTitleTeams(syncMatchObj.title);
-        if (teams) {
-          syncMatchObj.runners = [
-            { name: teams[0], backPrice: 0, backSize: '', layPrice: 0, laySize: '' },
-            { name: teams[1], backPrice: 0, backSize: '', layPrice: 0, laySize: '' },
-          ];
+      if (parsed.hasMarketData) {
+        if (parsed.hasMO && Array.isArray(parsed.runners) && parsed.runners.length > 0) {
+          syncMatchObj.runners = parsed.runners;
+          syncMatchObj.hasMO = true;
+        } else {
+          syncMatchObj.hasMO = false;
+          syncMatchObj.runners = [];
+          syncMatchObj.moMarketId = undefined;
+          syncMatchObj.moMin = undefined;
+          syncMatchObj.moMax = undefined;
         }
-      }
-      if (Array.isArray(parsed.bmRunners) && parsed.bmRunners.length > 0) {
-        syncMatchObj.bmRunners = parsed.bmRunners;
-        syncMatchObj.hasBM = true;
+        if (Array.isArray(parsed.bmRunners) && parsed.bmRunners.length > 0) {
+          syncMatchObj.bmRunners = parsed.bmRunners;
+          syncMatchObj.hasBM = true;
+        } else {
+          syncMatchObj.bmRunners = undefined;
+          syncMatchObj.hasBM = false;
+        }
+        syncMatchObj.extraMarkets = parsed.extraMarkets && parsed.extraMarkets.length > 0 ? parsed.extraMarkets : undefined;
       }
       if (Array.isArray(parsed.miniBmRunners) && parsed.miniBmRunners.length > 0) {
         syncMatchObj.miniBmRunners = parsed.miniBmRunners;
@@ -14029,9 +14153,6 @@ async function startServer(): Promise<void> {
       if (parsed.miniBmMax) syncMatchObj.miniBmMax = parsed.miniBmMax;
       if (parsed.tossMin) syncMatchObj.tossMin = parsed.tossMin;
       if (parsed.tossMax) syncMatchObj.tossMax = parsed.tossMax;
-      if (parsed.extraMarkets && parsed.extraMarkets.length > 0) {
-        syncMatchObj.extraMarkets = parsed.extraMarkets;
-      }
     }
     const responseBody = attachParsed(result.data, parsed);
     setDiamondGameDataCache(cacheKey, responseBody);

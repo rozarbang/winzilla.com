@@ -1485,6 +1485,9 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
     tossMax?: number;
     extraMarkets?: ExtraExchangeMarket[];
     fancyLines?: FancyLine[];
+    hasMarketData?: boolean;
+    hasMO?: boolean;
+    hasBM?: boolean;
     marketBallRunning?: boolean;
     marketStatusLabel?: string;
     marketRemark?: string;
@@ -1705,10 +1708,19 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
 
   useEffect(() => {
     if (!selectedMatchId) return;
+    const m = bootstrap.matches.find((x) => x.id === selectedMatchId);
+    if (!m || m.isLive) return;
+    const targetMs = m.startTimeIso ? Date.parse(m.startTimeIso) : NaN;
+    if (!Number.isFinite(targetMs) || targetMs <= Date.now()) return;
     setCountdownNowMs(Date.now());
-    const id = window.setInterval(() => setCountdownNowMs(Date.now()), 1000);
+    const id = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      const now = Date.now();
+      setCountdownNowMs(now);
+      if (now >= targetMs) window.clearInterval(id);
+    }, 1000);
     return () => window.clearInterval(id);
-  }, [selectedMatchId]);
+  }, [selectedMatchId, bootstrap.matches]);
 
   useEffect(() => {
     if (activeBottomTab !== 'casino' || diamondCasinoLoaded) return;
@@ -1948,11 +1960,20 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
       side: 'back' | 'lay',
       fallbackPrice: unknown,
       fallbackSize: unknown,
-      suspended: boolean
+      suspended: boolean,
+      isBookmakerBhav = false
     ): { levels: Array<{ price: number; size: string }>; bestPrice: number; bestSize: string } => {
       if (suspended) {
         return { levels: [], bestPrice: 0, bestSize: '' };
       }
+      const toValidPrice = (rawVal: unknown): number => {
+        const rawP = Number(rawVal ?? 0);
+        if (!Number.isFinite(rawP) || rawP <= 0) return 0;
+        if (isBookmakerBhav) {
+          return Math.round((1 + rawP / 100) * 1000) / 1000;
+        }
+        return rawP > 1 ? Math.round(rawP * 100) / 100 : 0;
+      };
       const sideItems = oddsList.filter((o: any) => {
         const t = String(o?.otype || o?.oname || o?.type || '').toLowerCase();
         return t.includes(side);
@@ -1968,8 +1989,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
       const byRank = new Map<number, { price: number; size: string }>();
       for (const o of sideItems) {
         const rk = getRank(o);
-        const rawP = Number(o?.odds ?? o?.price ?? 0);
-        const price = Number.isFinite(rawP) && rawP > 1 ? Math.round(rawP * 100) / 100 : 0;
+        const price = toValidPrice(o?.odds ?? o?.price ?? 0);
         const size = price > 1 ? formatOddsSize(o?.size ?? o?.amount) : '';
         if (rk >= 1 && rk <= 3) {
           if (!byRank.has(rk) || (byRank.get(rk)!.price <= 1 && price > 1)) {
@@ -1986,12 +2006,10 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
       } else if (byRank.has(1)) {
         levels = [byRank.get(1)!];
       } else if (sideItems[0]) {
-        const rawP = Number(sideItems[0]?.odds ?? sideItems[0]?.price ?? 0);
-        const price = Number.isFinite(rawP) && rawP > 1 ? Math.round(rawP * 100) / 100 : 0;
+        const price = toValidPrice(sideItems[0]?.odds ?? sideItems[0]?.price ?? 0);
         levels = [{ price, size: price > 1 ? formatOddsSize(sideItems[0]?.size ?? sideItems[0]?.amount) : '' }];
       } else {
-        const rawP = Number(fallbackPrice ?? 0);
-        const price = Number.isFinite(rawP) && rawP > 1 ? Math.round(rawP * 100) / 100 : 0;
+        const price = toValidPrice(fallbackPrice);
         levels = [{ price, size: price > 1 ? formatOddsSize(fallbackSize) : '' }];
       }
       const bestObj =
@@ -2001,30 +2019,72 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
       return { levels, bestPrice: bestObj.price, bestSize: bestObj.size };
     };
 
-    const parseSections = (marketObj: any, maxRunners = 4): OddsRunner[] | undefined => {
+    const parseSections = (marketObj: any, maxRunners = 4, isBookmakerBhav = false): OddsRunner[] | undefined => {
       const secs = Array.isArray(marketObj?.section)
         ? marketObj.section
         : Array.isArray(marketObj?.runners)
           ? marketObj.runners
           : [];
       if (secs.length === 0) return undefined;
-      return secs.slice(0, maxRunners).map((sec: any, idx: number) => {
-        const mSt = String(marketObj?.gstatus || marketObj?.status || marketObj?.marketStatus || '').trim().toUpperCase();
+      const detectBmBhav =
+        isBookmakerBhav ||
+        String(marketObj?.gtype || '').toLowerCase().trim() === 'match1' ||
+        String(marketObj?.mname || '').toUpperCase().includes('BOOKMAKER');
+      const mSt = String(marketObj?.gstatus || marketObj?.status || marketObj?.marketStatus || '').trim().toUpperCase();
+      const mHardLock =
+        mSt.includes('BALL') ||
+        mSt.includes('CLOSED') ||
+        mSt.includes('SETTLED') ||
+        mSt.includes('VOID') ||
+        mSt.includes('STARTING');
+      const mSoftLock =
+        mHardLock ||
+        mSt.includes('SUSP') ||
+        mSt.includes('INACTIVE') ||
+        mSt.includes('LOCK') ||
+        mSt === '0' ||
+        mSt === 'FALSE';
+      const hasAnyActiveSec = secs.slice(0, maxRunners).some((sec: any) => {
         const sSt = String(sec?.gstatus || sec?.GameStatus || sec?.status || sec?.bstatus || '').trim().toUpperCase();
-        const rawSt = (mSt && mSt !== 'OPEN' && mSt !== 'ACTIVE' && mSt !== 'LIVE') ? mSt : sSt;
-        const isBall = isCricketMatch && rawSt.includes('BALL');
-        const suspended =
-          rawSt.includes('BALL') ||
-          rawSt.includes('SUSP') ||
-          rawSt.includes('CLOSED') ||
-          rawSt.includes('INACTIVE') ||
-          rawSt.includes('LOCK') ||
-          rawSt === '0' ||
-          rawSt === 'FALSE';
-        const statusLabel = isBall ? 'BALL RUNNING' : suspended ? (rawSt === '0' || rawSt === 'FALSE' || rawSt.includes('BALL') ? 'SUSPENDED' : rawSt) : undefined;
+        return (
+          sSt === 'ACTIVE' ||
+          sSt === 'OPEN' ||
+          sSt === 'LIVE' ||
+          sSt === 'MATCH_OPEN' ||
+          Number(sec?.gscode) === 1
+        );
+      });
+      const enforceMarketLock = mSoftLock && (mHardLock || !hasAnyActiveSec);
+
+      return secs.slice(0, maxRunners).map((sec: any, idx: number) => {
+        const sSt = String(sec?.gstatus || sec?.GameStatus || sec?.status || sec?.bstatus || '').trim().toUpperCase();
+        const sSusp =
+          sSt.includes('BALL') ||
+          sSt.includes('SUSP') ||
+          sSt.includes('CLOSED') ||
+          sSt.includes('INACTIVE') ||
+          sSt.includes('LOCK') ||
+          sSt.includes('STARTING') ||
+          sSt.includes('SETTLED') ||
+          sSt.includes('VOID') ||
+          sSt === '0' ||
+          sSt === 'FALSE';
+        const sActive =
+          sSt === 'ACTIVE' ||
+          sSt === 'OPEN' ||
+          sSt === 'LIVE' ||
+          sSt === 'MATCH_OPEN';
+        const suspended = enforceMarketLock || sSusp || (mSoftLock && !sActive);
+        const effSt = enforceMarketLock ? mSt : (sSusp ? sSt : mSt);
+        const isBall = isCricketMatch && effSt.includes('BALL');
+        const statusLabel = isBall
+          ? 'BALL RUNNING'
+          : suspended
+          ? (effSt === '0' || effSt === 'FALSE' || effSt.includes('BALL') ? 'SUSPENDED' : effSt || 'SUSPENDED')
+          : undefined;
         const oddsList = Array.isArray(sec?.odds) ? sec.odds : [];
-        const backInfo = parseOddsLadder(oddsList, 'back', sec?.backPrice ?? sec?.b1, sec?.backSize ?? sec?.bs1, suspended);
-        const layInfo = parseOddsLadder(oddsList, 'lay', sec?.layPrice ?? sec?.l1, sec?.laySize ?? sec?.ls1, suspended);
+        const backInfo = parseOddsLadder(oddsList, 'back', sec?.backPrice ?? sec?.b1, sec?.backSize ?? sec?.bs1, suspended, detectBmBhav);
+        const layInfo = parseOddsLadder(oddsList, 'lay', sec?.layPrice ?? sec?.l1, sec?.laySize ?? sec?.ls1, suspended, detectBmBhav);
         const selId = String(sec?.sid ?? sec?.selectionId ?? sec?.SelectionId ?? sec?.id ?? '').trim();
         return {
           name: String(sec?.nat || sec?.name || sec?.rname || `Runner ${idx + 1}`),
@@ -2067,151 +2127,228 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
       return { root, markets };
     };
 
+    const buildRunnersSig = (list?: OddsRunner[]): string =>
+      list
+        ? list
+            .map(
+              (r) =>
+                `${r.name}:${r.backPrice}:${r.backSize}:${r.layPrice}:${r.laySize}:${r.suspended ? 1 : 0}:${r.statusLabel || ''}:${(r.backLevels || []).map((l) => `${l.price}/${l.size}`).join(',')}:${(r.layLevels || []).map((l) => `${l.price}/${l.size}`).join(',')}`
+            )
+            .join('|')
+        : '';
+
+    let lastOddsSig = '';
+    let lastScoreSig = '';
     let oddsInFlight = false;
     const fetchLiveOdds = async () => {
       if (oddsInFlight) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       oddsInFlight = true;
+      const abortCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const abortTimer = abortCtrl ? window.setTimeout(() => abortCtrl.abort(), 4500) : null;
       try {
         const res = await fetch(
-          `/api/diamond/sports/gamedata/${encodeURIComponent(etId)}/${encodeURIComponent(gmid)}`
+          `/api/diamond/sports/gamedata/${encodeURIComponent(etId)}/${encodeURIComponent(gmid)}`,
+          abortCtrl ? { signal: abortCtrl.signal } : undefined
         );
         if (!res.ok || cancelled) return;
         const json = await res.json();
-
-        const { root: rawRoot, markets: rawMarkets } = unwrapDiamondMarkets(json);
-        const toArr = (v: unknown): any[] => (Array.isArray(v) ? v : []);
-        const isPrimaryMo = (m: any) => {
-          const mn = String(m?.mname || '').toUpperCase().trim();
-          const gt = String(m?.gtype || '').toLowerCase().trim();
-          return (mn === 'MATCH_ODDS' || mn === 'MATCH ODDS' || mn === 'ODDS' || mn === 'MATCH RESULT') && (gt === 'match' || gt === '' || !gt.includes('fancy'));
-        };
-        const isPrimaryBm = (m: any) => {
-          const mn = String(m?.mname || '').toUpperCase().trim();
-          return (mn.includes('BOOKMAKER') || mn === 'BM') && !mn.includes('MINI') && !mn.includes('SET') && !mn.includes('OVER');
-        };
-        const isMiniBmMkt = (m: any) => {
-          const mn = String(m?.mname || '').toUpperCase().trim();
-          return mn.includes('MINIBM') || mn.includes('MINI BM') || mn.includes('MINI BOOKMAKER') || mn === 'BM2' || mn.includes('BOOKMAKER 2');
-        };
-        const isTossMkt = (m: any) => {
-          const mn = String(m?.mname || '').toUpperCase().trim();
-          return mn.includes('TOSS');
-        };
-        const isExchangeExtraMkt = (m: any) => {
-          if (!m || typeof m !== 'object') return false;
-          if (isPrimaryMo(m) || isPrimaryBm(m) || isMiniBmMkt(m) || isTossMkt(m)) return false;
-          const gt = String(m?.gtype || '').toLowerCase().trim();
-          const mn = String(m?.mname || '').toUpperCase().trim();
-          if (gt === 'fancy' || gt === 'fancy1' || gt === 'fancy2' || gt === 'meter' || gt === 'khado' || gt === 'oddeven') {
-            return false;
-          }
-          if (mn === 'NORMAL' || mn === 'OVER BY OVER' || mn === 'W/P MARKET' || mn === 'METER' || mn === 'KHADO' || mn === 'ODD/EVEN' || mn === 'ODD EVEN' || mn === 'BALL BY BALL') {
-            return false;
-          }
-          const secs = toArr(m?.section).length > 0 ? toArr(m?.section) : toArr(m?.runners);
-          if (secs.length === 0) return false;
-          return (
-            gt === 'match' ||
-            gt === 'match1' ||
-            mn.includes('OVER_UNDER') ||
-            mn.includes('BM_') ||
-            mn.includes('NEXT GOAL') ||
-            mn.includes('BOTH TEAMS TO SCORE') ||
-            mn.includes('SET WINNER') ||
-            mn.includes('GAME WINNER') ||
-            mn.includes('GAME TO DEUCE') ||
-            mn.includes('POINT WINNER') ||
-            mn.includes('HALF') ||
-            mn.includes('HANDICAP') ||
-            mn.includes('DRAW NO BET') ||
-            mn.includes('DOUBLE CHANCE') ||
-            mn.includes('CORRECT SCORE')
-          );
-        };
-
-        const rawMo = rawMarkets.find(isPrimaryMo);
-        const rawBm = rawMarkets.find(isPrimaryBm) || toArr(rawRoot?.t2)[0];
-        const rawMiniBm = rawMarkets.find(isMiniBmMkt);
-        const rawToss = rawMarkets.find(isTossMkt);
+        if (cancelled) return;
 
         const serverParsed = json?._parsed && typeof json._parsed === 'object' ? json._parsed : null;
 
-        const moLimits = extractDiamondMinMax(rawMo);
-        const bmLimits = extractDiamondMinMax(rawBm);
-        const miniBmLimits = extractDiamondMinMax(rawMiniBm);
-        const tossLimits = extractDiamondMinMax(rawToss);
+        let runners: OddsRunner[] | undefined;
+        let bmRunners: OddsRunner[] | undefined;
+        let miniBmRunners: OddsRunner[] | undefined;
+        let miniBmTitle: string | undefined;
+        let tossRunners: OddsRunner[] | undefined;
+        let extraMarkets: ExtraExchangeMarket[] = [];
+        let fancyLines: FancyLine[] = [];
+        let moMarketId: string | undefined;
+        let bmMarketId: string | undefined;
+        let miniBmMarketId: string | undefined;
+        let tossMarketId: string | undefined;
+        let moMin: number | undefined;
+        let moMax: number | undefined;
+        let bmMin: number | undefined;
+        let bmMax: number | undefined;
+        let miniBmMin: number | undefined;
+        let miniBmMax: number | undefined;
+        let tossMin: number | undefined;
+        let tossMax: number | undefined;
+        let hasMarketData = false;
+        let marketBallRunning = false;
+        let marketStatusLabel: string | undefined;
+        let marketRemark: string | undefined;
 
-        const moMin = moLimits.min ?? extractNum(serverParsed?.moMin);
-        const moMax = moLimits.max ?? extractNum(serverParsed?.moMax);
-        const bmMin = bmLimits.min ?? extractNum(serverParsed?.bmMin);
-        const bmMax = bmLimits.max ?? extractNum(serverParsed?.bmMax);
-        const miniBmMin = miniBmLimits.min ?? extractNum(serverParsed?.miniBmMin);
-        const miniBmMax = miniBmLimits.max ?? extractNum(serverParsed?.miniBmMax);
-        const tossMin = tossLimits.min ?? extractNum(serverParsed?.tossMin);
-        const tossMax = tossLimits.max ?? extractNum(serverParsed?.tossMax);
-
-        const rawMoRunners = rawMo ? parseSections(rawMo, 4) : undefined;
-        const rawBmRunners = rawBm ? parseSections(rawBm, 4) : undefined;
-        const rawMiniBmRunners = rawMiniBm ? parseSections(rawMiniBm, 4) : undefined;
-        const rawTossRunners = rawToss ? parseSections(rawToss, 4) : undefined;
-
-        let runners: OddsRunner[] | undefined =
-          rawMoRunners && rawMoRunners.length > 0
-            ? rawMoRunners
-            : Array.isArray(serverParsed?.runners) && serverParsed.runners.length > 0
-            ? serverParsed.runners
-            : undefined;
-        let bmRunners: OddsRunner[] | undefined =
-          rawBmRunners && rawBmRunners.length > 0
-            ? rawBmRunners
-            : Array.isArray(serverParsed?.bmRunners) && serverParsed.bmRunners.length > 0
-            ? serverParsed.bmRunners
-            : undefined;
-
-        const extraMarkets: ExtraExchangeMarket[] = [];
-        const extraRunnerTitles = new Set<string>();
-        for (let i = 0; i < rawMarkets.length && extraMarkets.length < 24; i++) {
-          const mk = rawMarkets[i];
-          if (!isExchangeExtraMkt(mk)) continue;
-          const mkTitle = String(mk?.mname || '').trim();
-          if (!mkTitle) continue;
-          const parsedRunners = parseSections(mk, 6);
-          if (!parsedRunners || parsedRunners.length === 0) continue;
-          const gt = String(mk?.gtype || '').toLowerCase();
-          const up = mkTitle.toUpperCase();
-          const isBm = gt === 'match1' || up.startsWith('BM ') || up.startsWith('BM_') || up.includes('BOOKMAKER');
-          const hasDepth = parsedRunners.some(
-            (r) => (r.backLevels && r.backLevels.length > 1) || (r.layLevels && r.layLevels.length > 1)
+        if (serverParsed) {
+          hasMarketData = Boolean(serverParsed.hasMarketData);
+          runners = Array.isArray(serverParsed.runners) ? serverParsed.runners : undefined;
+          bmRunners = Array.isArray(serverParsed.bmRunners) ? serverParsed.bmRunners : undefined;
+          miniBmRunners = Array.isArray(serverParsed.miniBmRunners) ? serverParsed.miniBmRunners : undefined;
+          miniBmTitle = typeof serverParsed.miniBmTitle === 'string' && serverParsed.miniBmTitle.trim() ? serverParsed.miniBmTitle.trim() : undefined;
+          tossRunners = Array.isArray(serverParsed.tossRunners) ? serverParsed.tossRunners : undefined;
+          extraMarkets = Array.isArray(serverParsed.extraMarkets) ? serverParsed.extraMarkets : [];
+          fancyLines = Array.isArray(serverParsed.fancyLines) ? serverParsed.fancyLines : [];
+          moMarketId = typeof serverParsed.moMarketId === 'string' ? serverParsed.moMarketId : undefined;
+          bmMarketId = typeof serverParsed.bmMarketId === 'string' ? serverParsed.bmMarketId : undefined;
+          miniBmMarketId = typeof serverParsed.miniBmMarketId === 'string' ? serverParsed.miniBmMarketId : undefined;
+          tossMarketId = typeof serverParsed.tossMarketId === 'string' ? serverParsed.tossMarketId : undefined;
+          moMin = extractNum(serverParsed.moMin);
+          moMax = extractNum(serverParsed.moMax);
+          bmMin = extractNum(serverParsed.bmMin);
+          bmMax = extractNum(serverParsed.bmMax);
+          miniBmMin = extractNum(serverParsed.miniBmMin);
+          miniBmMax = extractNum(serverParsed.miniBmMax);
+          tossMin = extractNum(serverParsed.tossMin);
+          tossMax = extractNum(serverParsed.tossMax);
+          const anyRunnerBall = isCricketMatch && (
+            (runners || []).some((r) => String(r.statusLabel || '').toUpperCase().includes('BALL')) ||
+            (bmRunners || []).some((r) => String(r.statusLabel || '').toUpperCase().includes('BALL'))
           );
-          const mkLimits = extractDiamondMinMax(mk);
-          extraMarkets.push({
-            id: String(mk?.mid || `ex-${i}-${mkTitle}`),
-            title: mkTitle,
-            marketType: isBm ? 'BM' : 'MO',
-            ...(mkLimits.min ? { min: mkLimits.min } : {}),
-            ...(mkLimits.max ? { max: mkLimits.max } : {}),
-            hasDepth,
-            runners: parsedRunners,
-          });
-          const mkLow = mkTitle.toLowerCase();
-          const mkNorm = mkLow.replace(/_/g, ' ');
-          extraRunnerTitles.add(mkLow);
-          extraRunnerTitles.add(mkNorm);
-          for (const pr of parsedRunners) {
-            extraRunnerTitles.add(`${mkLow}:${pr.name}`.toLowerCase());
-            extraRunnerTitles.add(`${mkNorm}:${pr.name}`.toLowerCase());
-            if (!isCricketMatch) extraRunnerTitles.add(pr.name.toLowerCase());
+          marketBallRunning = isCricketMatch && Boolean(serverParsed.marketBallRunning || anyRunnerBall);
+          const rawMktStatus =
+            typeof serverParsed.marketStatusLabel === 'string' && serverParsed.marketStatusLabel.trim()
+              ? serverParsed.marketStatusLabel.trim()
+              : marketBallRunning
+                ? 'BALL RUNNING'
+                : undefined;
+          marketStatusLabel =
+            !isCricketMatch && rawMktStatus && rawMktStatus.toUpperCase().includes('BALL')
+              ? 'SUSPENDED'
+              : rawMktStatus;
+          marketRemark =
+            typeof serverParsed.marketRemark === 'string' && serverParsed.marketRemark.trim()
+              ? serverParsed.marketRemark.trim()
+              : undefined;
+        } else {
+          const { root: rawRoot, markets: rawMarkets } = unwrapDiamondMarkets(json);
+          const toArr = (v: unknown): any[] => (Array.isArray(v) ? v : []);
+          const isPrimaryMo = (m: any) => {
+            const mn = String(m?.mname || '').toUpperCase().trim();
+            const gt = String(m?.gtype || '').toLowerCase().trim();
+            return (
+              (mn === 'MATCH_ODDS' || mn === 'MATCH ODDS' || mn === 'ODDS' || mn === 'MATCH RESULT' || mn === '1X2') &&
+              (gt === 'match' || gt === '' || !gt.includes('fancy'))
+            );
+          };
+          const isPrimaryBm = (m: any) => {
+            const mn = String(m?.mname || '').toUpperCase().trim();
+            return (mn.includes('BOOKMAKER') || mn === 'BM') && !mn.includes('MINI') && !mn.includes('SET') && !mn.includes('OVER');
+          };
+          const isMiniBmMkt = (m: any) => {
+            const mn = String(m?.mname || '').toUpperCase().trim();
+            return mn.includes('MINIBM') || mn.includes('MINI BM') || mn.includes('MINI BOOKMAKER') || mn === 'BM2' || mn.includes('BOOKMAKER 2');
+          };
+          const isTossMkt = (m: any) => {
+            const mn = String(m?.mname || '').toUpperCase().trim();
+            return mn.includes('TOSS');
+          };
+          const isExchangeExtraMkt = (m: any) => {
+            if (!m || typeof m !== 'object') return false;
+            if (isPrimaryMo(m) || isPrimaryBm(m) || isMiniBmMkt(m) || isTossMkt(m)) return false;
+            const gt = String(m?.gtype || '').toLowerCase().trim();
+            const mn = String(m?.mname || '').toUpperCase().trim();
+            if (gt === 'fancy' || gt === 'fancy1' || gt === 'fancy2' || gt === 'meter' || gt === 'khado' || gt === 'oddeven') {
+              return false;
+            }
+            if (mn === 'NORMAL' || mn === 'OVER BY OVER' || mn === 'W/P MARKET' || mn === 'METER' || mn === 'KHADO' || mn === 'ODD/EVEN' || mn === 'ODD EVEN' || mn === 'BALL BY BALL') {
+              return false;
+            }
+            const secs = toArr(m?.section).length > 0 ? toArr(m?.section) : toArr(m?.runners);
+            if (secs.length === 0) return false;
+            return (
+              gt === 'match' ||
+              gt === 'match1' ||
+              mn.includes('TIED') ||
+              mn.includes('SUPER OVER') ||
+              mn.includes('OVER_UNDER') ||
+              mn.includes('BM_') ||
+              mn.includes('NEXT GOAL') ||
+              mn.includes('BOTH TEAMS TO SCORE') ||
+              mn.includes('SET WINNER') ||
+              mn.includes('GAME WINNER') ||
+              mn.includes('GAME TO DEUCE') ||
+              mn.includes('POINT WINNER') ||
+              mn.includes('HALF') ||
+              mn.includes('HANDICAP') ||
+              mn.includes('DRAW NO BET') ||
+              mn.includes('DOUBLE CHANCE') ||
+              mn.includes('CORRECT SCORE')
+            );
+          };
+
+          const rawMo = rawMarkets.find(isPrimaryMo);
+          const rawBm = rawMarkets.find(isPrimaryBm) || toArr(rawRoot?.t2)[0];
+          const rawMiniBm = rawMarkets.find(isMiniBmMkt);
+          const rawToss = rawMarkets.find(isTossMkt);
+
+          const moLimits = extractDiamondMinMax(rawMo);
+          const bmLimits = extractDiamondMinMax(rawBm);
+          const miniBmLimits = extractDiamondMinMax(rawMiniBm);
+          const tossLimits = extractDiamondMinMax(rawToss);
+          moMin = moLimits.min;
+          moMax = moLimits.max;
+          bmMin = bmLimits.min;
+          bmMax = bmLimits.max;
+          miniBmMin = miniBmLimits.min;
+          miniBmMax = miniBmLimits.max;
+          tossMin = tossLimits.min;
+          tossMax = tossLimits.max;
+
+          runners = rawMo ? parseSections(rawMo, 4, false) : undefined;
+          bmRunners = rawBm ? parseSections(rawBm, 4, true) : undefined;
+          miniBmRunners = rawMiniBm ? parseSections(rawMiniBm, 4, true) : undefined;
+          miniBmTitle = typeof rawMiniBm?.mname === 'string' && rawMiniBm.mname.trim() ? rawMiniBm.mname.trim() : undefined;
+          tossRunners = rawToss ? parseSections(rawToss, 4, false) : undefined;
+
+          const pickMid = (rawObj: any): string | undefined => {
+            const val = String(rawObj?.mid ?? rawObj?.marketId ?? rawObj?.market_id ?? '').trim();
+            return val || undefined;
+          };
+          moMarketId = pickMid(rawMo);
+          bmMarketId = pickMid(rawBm);
+          miniBmMarketId = pickMid(rawMiniBm);
+          tossMarketId = pickMid(rawToss);
+
+          const extraRunnerTitles = new Set<string>();
+          for (let i = 0; i < rawMarkets.length && extraMarkets.length < 24; i++) {
+            const mk = rawMarkets[i];
+            if (!isExchangeExtraMkt(mk)) continue;
+            const mkTitle = String(mk?.mname || '').trim();
+            if (!mkTitle) continue;
+            const gt = String(mk?.gtype || '').toLowerCase();
+            const up = mkTitle.toUpperCase();
+            const isBm = gt === 'match1' || up.startsWith('BM ') || up.startsWith('BM_') || up.includes('BOOKMAKER');
+            const parsedRunners = parseSections(mk, 6, isBm);
+            if (!parsedRunners || parsedRunners.length === 0) continue;
+            const hasDepth = parsedRunners.some(
+              (r) => (r.backLevels && r.backLevels.length > 1) || (r.layLevels && r.layLevels.length > 1)
+            );
+            const mkLimits = extractDiamondMinMax(mk);
+            const snoNum = Number(mk?.sno);
+            extraMarkets.push({
+              id: String(mk?.mid || `ex-${i}-${mkTitle}`),
+              title: mkTitle.replace(/_/g, ' '),
+              marketType: isBm ? 'BM' : 'MO',
+              ...(mkLimits.min ? { min: mkLimits.min } : {}),
+              ...(mkLimits.max ? { max: mkLimits.max } : {}),
+              hasDepth,
+              sortOrder: Number.isFinite(snoNum) && snoNum > 0 ? snoNum : 900 + i,
+              runners: parsedRunners,
+            });
+            const mkLow = mkTitle.toLowerCase();
+            const mkNorm = mkLow.replace(/_/g, ' ');
+            extraRunnerTitles.add(mkLow);
+            extraRunnerTitles.add(mkNorm);
+            for (const pr of parsedRunners) {
+              extraRunnerTitles.add(`${mkLow}:${pr.name}`.toLowerCase());
+              extraRunnerTitles.add(`${mkNorm}:${pr.name}`.toLowerCase());
+              if (!isCricketMatch) extraRunnerTitles.add(pr.name.toLowerCase());
+            }
           }
-        }
+          extraMarkets.sort((a, b) => (a.sortOrder ?? 999) - (b.sortOrder ?? 999));
 
-        let fancyLines: FancyLine[] =
-          Array.isArray(serverParsed?.fancyLines) && serverParsed.fancyLines.length > 0
-            ? serverParsed.fancyLines
-            : [];
-
-        // Client fallback parser for cached/raw responses without _parsed
-        if (!runners || !bmRunners || fancyLines.length === 0) {
-          const root = rawRoot;
           const isFancyLabel = (raw: string): boolean => {
             const mn = raw.toUpperCase();
             return (
@@ -2229,209 +2366,165 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
               mn.includes('LINE') ||
               mn.includes('WICKET') ||
               mn.includes('RUN') ||
-              mn.includes('TOSS') ||
               mn.includes('BOUNDARY') ||
               mn.includes('INNINGS') ||
               mn.includes('PARTNERSHIP') ||
               mn.includes('PLAYER')
             );
           };
-          const markets: any[] = rawMarkets;
-          if (!runners) {
-            const mo =
-              markets.find(isPrimaryMo) ||
-              markets.find((m) => !isExchangeExtraMkt(m) && !isPrimaryBm(m) && !isMiniBmMkt(m) && !isFancyLabel(String(m?.mname || m?.gtype || '')));
-            runners = mo ? parseSections(mo, 4) : undefined;
-          }
-          if (!bmRunners) {
-            const bm =
-              markets.find(isPrimaryBm) ||
-              toArr(root?.t2)[0];
-            bmRunners = bm ? parseSections(bm, 4) : undefined;
-          }
-          if (fancyLines.length === 0) {
-            const collected: FancyLine[] = [];
-            const seen = new Set<string>();
-            const pushFancyRow = (s: any, fallbackCat: string) => {
-              if (!s || typeof s !== 'object' || collected.length >= 400) return;
-              const title = String(
-                s?.nat ||
-                  s?.nation ||
-                  s?.name ||
-                  s?.RunnerName ||
-                  s?.runnerName ||
-                  s?.rname ||
-                  s?.fancyName ||
-                  s?.fancy_name ||
-                  s?.question ||
-                  s?.title ||
-                  s?.mname ||
-                  ''
-              ).trim();
-              if (!title) return;
-              const id = String(s?.sid || s?.mid || s?.SelectionId || `dm-f-${collected.length}`);
-              const key = `${id}:${title.toLowerCase()}`;
-              if (seen.has(key)) return;
-              seen.add(key);
-              const oddsList = Array.isArray(s?.odds) ? s.odds : Array.isArray(s?.oddDatas) ? s.oddDatas : [];
-              const pick = (side: 'back' | 'lay') => {
-                const alt = side === 'back' ? 'yes' : 'no';
-                const match = oddsList.filter((o: any) => {
-                  const t = String(o?.otype || o?.oname || o?.type || '').toLowerCase();
-                  return t.includes(side) || t.includes(alt);
-                });
-                const best =
-                  match.find((o: any) => {
-                    const on = String(o?.oname || '').toLowerCase();
-                    return (on.endsWith('1') || Number(o?.tno) === 0 || Number(o?.tno) === 1) && Number(o?.odds ?? o?.price ?? 0) > 0;
-                  }) ||
-                  match.find((o: any) => Number(o?.odds ?? o?.price ?? 0) > 0) ||
-                  match[0];
-                if (best) {
-                  const run = Number(best?.odds ?? best?.price ?? 0);
-                  const rate = Number(best?.size ?? 100);
-                  return {
-                    run: Number.isFinite(run) && run > 0 ? run : 0,
-                    rate: Number.isFinite(rate) && rate > 0 ? rate : 100,
-                  };
-                }
-                const rawRun =
-                  side === 'back'
-                    ? s?.yesRun ?? s?.BackPrice1 ?? s?.b1 ?? s?.back1 ?? s?.b
-                    : s?.noRun ?? s?.LayPrice1 ?? s?.l1 ?? s?.lay1 ?? s?.l;
-                const rawRate =
-                  side === 'back'
-                    ? s?.yesPrice ?? s?.BackSize1 ?? s?.bs1 ?? s?.backSize ?? 100
-                    : s?.noPrice ?? s?.LaySize1 ?? s?.ls1 ?? s?.laySize ?? 100;
-                const run = Number(rawRun ?? 0);
-                const rate = Number(rawRate ?? 100);
+          const collected: FancyLine[] = [];
+          const seen = new Set<string>();
+          const pushFancyRow = (s: any, fallbackCat: string, parentStatus?: unknown, parentGtype?: string) => {
+            if (!s || typeof s !== 'object' || collected.length >= 400) return;
+            const title = String(
+              s?.nat ||
+                s?.nation ||
+                s?.name ||
+                s?.RunnerName ||
+                s?.runnerName ||
+                s?.rname ||
+                s?.fancyName ||
+                s?.fancy_name ||
+                s?.question ||
+                s?.title ||
+                s?.mname ||
+                ''
+            ).trim();
+            if (!title) return;
+            const id = String(s?.sid || s?.mid || s?.SelectionId || `dm-f-${collected.length}`);
+            const key = `${id}:${title.toLowerCase()}`;
+            if (seen.has(key)) return;
+            seen.add(key);
+            const oddsList = Array.isArray(s?.odds) ? s.odds : Array.isArray(s?.oddDatas) ? s.oddDatas : [];
+            const pick = (side: 'back' | 'lay') => {
+              const alt = side === 'back' ? 'yes' : 'no';
+              const match = oddsList.filter((o: any) => {
+                const t = String(o?.otype || o?.oname || o?.type || '').toLowerCase();
+                return t.includes(side) || t.includes(alt);
+              });
+              const best =
+                match.find((o: any) => {
+                  const on = String(o?.oname || '').toLowerCase();
+                  return (on.endsWith('1') || Number(o?.tno) === 0 || Number(o?.tno) === 1) && Number(o?.odds ?? o?.price ?? 0) > 0;
+                }) ||
+                match.find((o: any) => Number(o?.odds ?? o?.price ?? 0) > 0) ||
+                match[0];
+              if (best) {
+                const run = Number(best?.odds ?? best?.price ?? 0);
+                const rate = Number(best?.size ?? 100);
                 return {
                   run: Number.isFinite(run) && run > 0 ? run : 0,
                   rate: Number.isFinite(rate) && rate > 0 ? rate : 100,
                 };
-              };
-              const lay = pick('lay');
-              const back = pick('back');
-              const st = String(s?.gstatus ?? s?.GameStatus ?? s?.status ?? '').trim().toUpperCase();
-              const isSusp = st.includes('SUSPEND') || st.includes('BALL') || st.includes('CLOSED') || st.includes('LOCK');
-              const cat = String(fallbackCat || s?.mname || s?.gtype || 'FANCY')
-                .replace(/_/g, ' ')
-                .trim()
-                .toUpperCase();
-              const fLimits = extractDiamondMinMax(s);
-              collected.push({
-                id,
-                title,
-                noRun: lay.run,
-                noPrice: lay.rate,
-                yesRun: back.run,
-                yesPrice: back.rate,
-                ...(fLimits.min ? { min: fLimits.min } : {}),
-                ...(fLimits.max ? { max: fLimits.max } : {}),
-                locked: isSusp || (lay.run <= 0 && back.run <= 0),
-                ...(cat && cat !== 'FANCY' ? { category: cat } : {}),
-                ...(isSusp ? { statusLabel: isCricketMatch && st.includes('BALL') ? 'BALL RUNNING' : 'SUSPENDED' } : {}),
-              });
-            };
-            const fancyContainers = [
-              ...markets.filter((m) => {
-                if (isExchangeExtraMkt(m)) return false;
-                const mn = String(m?.mname || m?.gtype || '').toUpperCase();
-                return !mn.includes('BOOKMAKER') && !mn.includes('MATCH_ODDS') && isFancyLabel(mn);
-              }),
-              ...toArr(root?.t3),
-              ...toArr(root?.t4),
-              ...toArr(root?.fancy),
-              ...toArr(root?.fancy1),
-              ...toArr(root?.normal),
-              ...toArr(root?.sessions),
-              ...toArr(root?.session),
-              ...toArr(root?.meter),
-              ...toArr(root?.khado),
-              ...toArr(root?.oddeven),
-              ...toArr(json?.t3),
-              ...toArr(json?.fancy),
-            ];
-            for (const fc of fancyContainers) {
-              if (!fc || typeof fc !== 'object') continue;
-              const cat = String(fc?.mname || fc?.gtype || 'FANCY');
-              const secs = Array.isArray(fc?.section) ? fc.section : Array.isArray(fc?.runners) ? fc.runners : [];
-              if (secs.length > 0) {
-                for (const s of secs) pushFancyRow(s, cat);
-              } else {
-                pushFancyRow(fc, cat);
               }
+              const rawRun =
+                side === 'back'
+                  ? s?.yesRun ?? s?.BackPrice1 ?? s?.b1 ?? s?.back1 ?? s?.b
+                  : s?.noRun ?? s?.LayPrice1 ?? s?.l1 ?? s?.lay1 ?? s?.l;
+              const rawRate =
+                side === 'back'
+                  ? s?.yesPrice ?? s?.BackSize1 ?? s?.bs1 ?? s?.backSize ?? 100
+                  : s?.noPrice ?? s?.LaySize1 ?? s?.ls1 ?? s?.laySize ?? 100;
+              const run = Number(rawRun ?? 0);
+              const rate = Number(rawRate ?? 100);
+              return {
+                run: Number.isFinite(run) && run > 0 ? run : 0,
+                rate: Number.isFinite(rate) && rate > 0 ? rate : 100,
+              };
+            };
+            const lay = pick('lay');
+            const back = pick('back');
+            const stRaw = String(s?.gstatus ?? s?.GameStatus ?? s?.status ?? parentStatus ?? '').trim().toUpperCase();
+            const isZeroCode = s?.gscode !== undefined && Number(s.gscode) === 0;
+            const isSusp = isZeroCode || stRaw.includes('SUSP') || stRaw.includes('BALL') || stRaw.includes('CLOSED') || stRaw.includes('LOCK') || stRaw.includes('STARTING');
+            const cat = String(fallbackCat || s?.mname || s?.gtype || 'FANCY')
+              .replace(/_/g, ' ')
+              .trim()
+              .toUpperCase();
+            const gtLow = String(s?.gtype || parentGtype || '').toLowerCase().trim();
+            const oddsMode: 'DECIMAL' | 'SESSION' =
+              gtLow === 'fancy1' ||
+              gtLow === 'fancy2' ||
+              gtLow === 'oddeven' ||
+              cat.includes('FANCY1') ||
+              cat.includes('FANCY2') ||
+              cat.includes('ODD')
+                ? 'DECIMAL'
+                : 'SESSION';
+            const fLimits = extractDiamondMinMax(s);
+            collected.push({
+              id,
+              title,
+              noRun: lay.run,
+              noPrice: lay.rate,
+              yesRun: back.run,
+              yesPrice: back.rate,
+              oddsMode,
+              ...(fLimits.min ? { min: fLimits.min } : {}),
+              ...(fLimits.max ? { max: fLimits.max } : {}),
+              locked: isSusp || (lay.run <= 0 && back.run <= 0),
+              ...(cat && cat !== 'FANCY' ? { category: cat } : {}),
+              ...(isSusp ? { statusLabel: stRaw.includes('STARTING') ? 'STARTING SOON' : isCricketMatch && stRaw.includes('BALL') ? 'BALL RUNNING' : 'SUSPENDED' } : {}),
+            });
+          };
+          const fancyContainers = [
+            ...rawMarkets.filter((m) => {
+              if (isExchangeExtraMkt(m)) return false;
+              const mn = String(m?.mname || m?.gtype || '').toUpperCase();
+              return !mn.includes('BOOKMAKER') && !mn.includes('MATCH_ODDS') && !mn.includes('TOSS') && isFancyLabel(mn);
+            }),
+            ...toArr(rawRoot?.t3),
+            ...toArr(rawRoot?.t4),
+            ...toArr(rawRoot?.fancy),
+            ...toArr(rawRoot?.fancy1),
+            ...toArr(rawRoot?.normal),
+            ...toArr(rawRoot?.sessions),
+            ...toArr(rawRoot?.session),
+            ...toArr(rawRoot?.meter),
+            ...toArr(rawRoot?.khado),
+            ...toArr(rawRoot?.oddeven),
+            ...toArr(json?.t3),
+            ...toArr(json?.fancy),
+          ];
+          for (const fc of fancyContainers) {
+            if (!fc || typeof fc !== 'object') continue;
+            const cat = String(fc?.mname || fc?.gtype || 'FANCY');
+            const fcStatus = fc?.gstatus ?? fc?.status ?? fc?.marketStatus;
+            const fcGtype = String(fc?.gtype || '').toLowerCase();
+            const secs = Array.isArray(fc?.section) ? fc.section : Array.isArray(fc?.runners) ? fc.runners : [];
+            if (secs.length > 0) {
+              for (const s of secs) pushFancyRow(s, cat, fcStatus, fcGtype);
+            } else {
+              pushFancyRow(fc, cat, fcStatus, fcGtype);
             }
-            fancyLines = collected;
           }
+          fancyLines =
+            extraRunnerTitles.size > 0
+              ? collected.filter((fl) => {
+                  const catLow = String(fl.category || '').trim().toLowerCase().replace(/_/g, ' ');
+                  const titleLow = String(fl.title || '').trim().toLowerCase();
+                  if (extraRunnerTitles.has(catLow)) return false;
+                  if (extraRunnerTitles.has(`${catLow}:${titleLow}`)) return false;
+                  if (!isCricketMatch && extraRunnerTitles.has(titleLow)) return false;
+                  return true;
+                })
+              : collected;
+
+          hasMarketData = Boolean(rawMarkets.length > 0 || rawBm || rawMiniBm || rawToss || fancyLines.length > 0);
+          const anyRunnerBallRunning = isCricketMatch && (
+            (runners || []).some((r) => String(r.statusLabel || '').toUpperCase().includes('BALL')) ||
+            (bmRunners || []).some((r) => String(r.statusLabel || '').toUpperCase().includes('BALL'))
+          );
+          marketBallRunning = isCricketMatch && anyRunnerBallRunning;
+          marketStatusLabel = marketBallRunning ? 'BALL RUNNING' : undefined;
         }
 
-        // Remove Football/Tennis/extra exchange markets from fancyLines so they render cleanly as dedicated cards only
-        if (extraMarkets.length > 0 && fancyLines.length > 0) {
-          fancyLines = fancyLines.filter((fl) => {
-            const catLow = String(fl.category || '').trim().toLowerCase().replace(/_/g, ' ');
-            const titleLow = String(fl.title || '').trim().toLowerCase();
-            if (extraRunnerTitles.has(catLow)) return false;
-            if (extraRunnerTitles.has(`${catLow}:${titleLow}`)) return false;
-            if (!isCricketMatch && extraRunnerTitles.has(titleLow)) return false;
-            return true;
-          });
-        }
-
-        const miniBmRunners: OddsRunner[] | undefined =
-          rawMiniBmRunners && rawMiniBmRunners.length > 0
-            ? rawMiniBmRunners
-            : Array.isArray(serverParsed?.miniBmRunners) && serverParsed.miniBmRunners.length > 0
-            ? serverParsed.miniBmRunners
-            : undefined;
-        const miniBmTitle: string | undefined =
-          typeof rawMiniBm?.mname === 'string' && rawMiniBm.mname.trim()
-            ? rawMiniBm.mname.trim()
-            : typeof serverParsed?.miniBmTitle === 'string' && serverParsed.miniBmTitle.trim()
-            ? serverParsed.miniBmTitle.trim()
-            : undefined;
-        const tossRunners: OddsRunner[] | undefined =
-          rawTossRunners && rawTossRunners.length > 0
-            ? rawTossRunners
-            : Array.isArray(serverParsed?.tossRunners) && serverParsed.tossRunners.length > 0
-            ? serverParsed.tossRunners
-            : undefined;
-        const pickMid = (rawObj: any, fallback: unknown): string | undefined => {
-          const val = String(rawObj?.mid ?? rawObj?.marketId ?? rawObj?.market_id ?? fallback ?? '').trim();
-          return val || undefined;
-        };
-        const moMarketId = pickMid(rawMo, serverParsed?.moMarketId);
-        const bmMarketId = pickMid(rawBm, serverParsed?.bmMarketId);
-        const miniBmMarketId = pickMid(rawMiniBm, serverParsed?.miniBmMarketId);
-        const tossMarketId = pickMid(rawToss, serverParsed?.tossMarketId);
-
-        const anyRunnerBallRunning = isCricketMatch && (
-          (runners || []).some((r) => String(r.statusLabel || '').toUpperCase().includes('BALL')) ||
-          (bmRunners || []).some((r) => String(r.statusLabel || '').toUpperCase().includes('BALL'))
-        );
-        const marketBallRunning = isCricketMatch && (
-          serverParsed?.marketBallRunning !== undefined
-            ? Boolean(serverParsed.marketBallRunning || anyRunnerBallRunning)
-            : anyRunnerBallRunning
-        );
-        const rawMktStatus =
-          typeof serverParsed?.marketStatusLabel === 'string' && serverParsed.marketStatusLabel.trim()
-            ? serverParsed.marketStatusLabel.trim()
-            : marketBallRunning
-              ? 'BALL RUNNING'
-              : undefined;
-        const marketStatusLabel: string | undefined =
-          !isCricketMatch && rawMktStatus && rawMktStatus.toUpperCase().includes('BALL')
-            ? 'SUSPENDED'
-            : rawMktStatus;
-        const marketRemark: string | undefined =
-          typeof serverParsed?.marketRemark === 'string' && serverParsed.marketRemark.trim()
-            ? serverParsed.marketRemark.trim()
-            : undefined;
+        const hasMO = Boolean(runners && runners.length > 0);
+        const hasBM = Boolean(bmRunners && bmRunners.length > 0);
 
         if (
           !cancelled &&
-          (runners || bmRunners || miniBmRunners || tossRunners || extraMarkets.length > 0 || fancyLines.length > 0 || marketBallRunning || marketStatusLabel)
+          (hasMarketData || hasMO || hasBM || miniBmRunners || tossRunners || extraMarkets.length > 0 || fancyLines.length > 0 || marketBallRunning || marketStatusLabel)
         ) {
           const prevBallRun = prevMarketBallRunningRef;
           const ballJustEnded = prevBallRun && !marketBallRunning;
@@ -2465,43 +2558,84 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
               if (!cancelled) setFlashedOddsKeys(new Set());
             }, 450);
           }
-          setDiamondMatchOverlay((prev) => ({
-            matchId,
-            scoreText: prev?.matchId === matchId ? prev.scoreText : undefined,
-            scorecard: prev?.matchId === matchId ? prev.scorecard : undefined,
-            runners: runners || (prev?.matchId === matchId ? prev.runners : undefined),
-            bmRunners: bmRunners || (prev?.matchId === matchId ? prev.bmRunners : undefined),
-            miniBmRunners:
-              miniBmRunners || (prev?.matchId === matchId ? prev.miniBmRunners : undefined),
-            miniBmTitle: miniBmTitle || (prev?.matchId === matchId ? prev.miniBmTitle : undefined),
-            tossRunners: tossRunners || (prev?.matchId === matchId ? prev.tossRunners : undefined),
-            moMarketId: moMarketId || (prev?.matchId === matchId ? prev.moMarketId : undefined),
-            bmMarketId: bmMarketId || (prev?.matchId === matchId ? prev.bmMarketId : undefined),
-            miniBmMarketId: miniBmMarketId || (prev?.matchId === matchId ? prev.miniBmMarketId : undefined),
-            tossMarketId: tossMarketId || (prev?.matchId === matchId ? prev.tossMarketId : undefined),
-            moMin: moMin ?? (prev?.matchId === matchId ? prev.moMin : undefined),
-            moMax: moMax ?? (prev?.matchId === matchId ? prev.moMax : undefined),
-            bmMin: bmMin ?? (prev?.matchId === matchId ? prev.bmMin : undefined),
-            bmMax: bmMax ?? (prev?.matchId === matchId ? prev.bmMax : undefined),
-            miniBmMin: miniBmMin ?? (prev?.matchId === matchId ? prev.miniBmMin : undefined),
-            miniBmMax: miniBmMax ?? (prev?.matchId === matchId ? prev.miniBmMax : undefined),
-            tossMin: tossMin ?? (prev?.matchId === matchId ? prev.tossMin : undefined),
-            tossMax: tossMax ?? (prev?.matchId === matchId ? prev.tossMax : undefined),
-            extraMarkets:
-              extraMarkets.length > 0
+
+          const extraSig = extraMarkets
+            .map((em) => `${em.id}:${em.title}:${em.min || 0}-${em.max || 0}:${buildRunnersSig(em.runners)}`)
+            .join('||');
+          const fancySig = fancyLines
+            .map((fl) => `${fl.id}:${fl.noRun}:${fl.noPrice}:${fl.yesRun}:${fl.yesPrice}:${fl.locked ? 1 : 0}:${fl.statusLabel || ''}`)
+            .join('|');
+          const oddsSig = [
+            hasMarketData ? 1 : 0,
+            hasMO ? 1 : 0,
+            hasBM ? 1 : 0,
+            buildRunnersSig(runners),
+            buildRunnersSig(bmRunners),
+            buildRunnersSig(miniBmRunners),
+            buildRunnersSig(tossRunners),
+            extraSig,
+            fancySig,
+            `${moMin || 0}-${moMax || 0}/${bmMin || 0}-${bmMax || 0}/${miniBmMin || 0}-${miniBmMax || 0}/${tossMin || 0}-${tossMax || 0}`,
+            marketBallRunning ? 1 : 0,
+            marketStatusLabel || '',
+            marketRemark || '',
+          ].join('###');
+
+          if (oddsSig === lastOddsSig) {
+            return;
+          }
+          lastOddsSig = oddsSig;
+
+          setDiamondMatchOverlay((prev) => {
+            const sameMatch = prev?.matchId === matchId;
+            return {
+              matchId,
+              scoreText: sameMatch ? prev.scoreText : undefined,
+              scorecard: sameMatch ? prev.scorecard : undefined,
+              hasMarketData,
+              hasMO,
+              hasBM,
+              runners: hasMarketData ? (runners || []) : (runners || (sameMatch ? prev.runners : undefined)),
+              bmRunners: hasMarketData ? (bmRunners || []) : (bmRunners || (sameMatch ? prev.bmRunners : undefined)),
+              miniBmRunners: miniBmRunners || (sameMatch ? prev.miniBmRunners : undefined),
+              miniBmTitle: miniBmTitle || (sameMatch ? prev.miniBmTitle : undefined),
+              tossRunners: tossRunners || (sameMatch ? prev.tossRunners : undefined),
+              moMarketId: moMarketId || (sameMatch ? prev.moMarketId : undefined),
+              bmMarketId: bmMarketId || (sameMatch ? prev.bmMarketId : undefined),
+              miniBmMarketId: miniBmMarketId || (sameMatch ? prev.miniBmMarketId : undefined),
+              tossMarketId: tossMarketId || (sameMatch ? prev.tossMarketId : undefined),
+              moMin: moMin ?? (sameMatch ? prev.moMin : undefined),
+              moMax: moMax ?? (sameMatch ? prev.moMax : undefined),
+              bmMin: bmMin ?? (sameMatch ? prev.bmMin : undefined),
+              bmMax: bmMax ?? (sameMatch ? prev.bmMax : undefined),
+              miniBmMin: miniBmMin ?? (sameMatch ? prev.miniBmMin : undefined),
+              miniBmMax: miniBmMax ?? (sameMatch ? prev.miniBmMax : undefined),
+              tossMin: tossMin ?? (sameMatch ? prev.tossMin : undefined),
+              tossMax: tossMax ?? (sameMatch ? prev.tossMax : undefined),
+              extraMarkets: hasMarketData
                 ? extraMarkets
-                : prev?.matchId === matchId
+                : extraMarkets.length > 0
+                ? extraMarkets
+                : sameMatch
                 ? prev.extraMarkets
                 : undefined,
-            fancyLines: fancyLines.length > 0 ? fancyLines : prev?.matchId === matchId ? prev.fancyLines : undefined,
-            marketBallRunning,
-            marketStatusLabel,
-            marketRemark,
-          }));
+              fancyLines: hasMarketData
+                ? fancyLines
+                : fancyLines.length > 0
+                ? fancyLines
+                : sameMatch
+                ? prev.fancyLines
+                : undefined,
+              marketBallRunning,
+              marketStatusLabel,
+              marketRemark,
+            };
+          });
         }
       } catch {
         // Ignore transient live feed polling failures
       } finally {
+        if (abortTimer !== null) window.clearTimeout(abortTimer);
         oddsInFlight = false;
       }
     };
@@ -2511,6 +2645,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
     let scoreReqSeq = 0;
     const fetchLiveScore = async (force = false) => {
       if (scoreInFlight && !force) return;
+      if (!force && typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       scoreInFlight = true;
       const mySeq = ++scoreReqSeq;
       const abortCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
@@ -2633,20 +2768,36 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
           if (hasCreaseFeed && !scorecardUserToggledRef.current) {
             setScorecardExpanded(true);
           }
-          setDiamondMatchOverlay((prev) => ({
-            matchId,
-            scoreText: score || (prev?.matchId === matchId ? prev.scoreText : undefined),
-            scorecard: sc || (prev?.matchId === matchId ? prev.scorecard : undefined),
-            runners: prev?.matchId === matchId ? prev.runners : undefined,
-            bmRunners: prev?.matchId === matchId ? prev.bmRunners : undefined,
-            miniBmRunners: prev?.matchId === matchId ? prev.miniBmRunners : undefined,
-            miniBmTitle: prev?.matchId === matchId ? prev.miniBmTitle : undefined,
-            tossRunners: prev?.matchId === matchId ? prev.tossRunners : undefined,
-            fancyLines: prev?.matchId === matchId ? prev.fancyLines : undefined,
-            marketBallRunning: prev?.matchId === matchId ? prev.marketBallRunning : undefined,
-            marketStatusLabel: prev?.matchId === matchId ? prev.marketStatusLabel : undefined,
-            marketRemark: prev?.matchId === matchId ? prev.marketRemark : undefined,
-          }));
+
+          const scoreSig = [
+            score || '',
+            sc?.score1 || '',
+            sc?.score2 || '',
+            sc?.statusText || '',
+            sc?.ballEventLabel || '',
+            sc?.ballRunning ? 1 : 0,
+            sc?.battingSide || 0,
+            (sc?.batsmen || []).map((b: any) => `${b.name}:${b.runs}/${b.balls}`).join(','),
+            (sc?.bowlers || []).map((b: any) => `${b.name}:${b.overs}/${b.runs}/${b.wickets}`).join(','),
+            (sc?.overGroups || []).slice(0, 2).map((o: any) => `${o.over}:${(o.balls || []).join(',')}`).join('|'),
+            sc?.commentary?.length || 0,
+            sc?.iframeUrl || '',
+          ].join('::');
+
+          if (scoreSig === lastScoreSig) {
+            return;
+          }
+          lastScoreSig = scoreSig;
+
+          setDiamondMatchOverlay((prev) => {
+            const base = prev?.matchId === matchId ? prev : { matchId };
+            return {
+              ...base,
+              matchId,
+              scoreText: score || base.scoreText,
+              scorecard: sc || base.scorecard,
+            };
+          });
         }
       } catch {
         // Ignore transient scoreboard polling failures
@@ -2658,8 +2809,8 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
 
     void fetchLiveOdds();
     void fetchLiveScore();
-    const oddsTimer = setInterval(() => void fetchLiveOdds(), 300);
-    const scoreTimer = setInterval(() => void fetchLiveScore(), 300);
+    const oddsTimer = setInterval(() => void fetchLiveOdds(), 1000);
+    const scoreTimer = setInterval(() => void fetchLiveScore(), 2500);
     return () => {
       cancelled = true;
       clearInterval(oddsTimer);
@@ -2672,11 +2823,26 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
     if (!diamondMatchOverlay || diamondMatchOverlay.matchId !== baseSelectedMatch.id) {
       return baseSelectedMatch;
     }
+    const liveDataLoaded = Boolean(diamondMatchOverlay.hasMarketData);
     return {
       ...baseSelectedMatch,
       ...(diamondMatchOverlay.scoreText ? { scoreText: diamondMatchOverlay.scoreText } : {}),
-      ...(diamondMatchOverlay.runners ? { runners: diamondMatchOverlay.runners } : {}),
-      ...(diamondMatchOverlay.bmRunners ? { bmRunners: diamondMatchOverlay.bmRunners } : {}),
+      ...(liveDataLoaded
+        ? {
+            hasMO: Boolean(diamondMatchOverlay.hasMO),
+            runners: diamondMatchOverlay.runners ?? [],
+            hasBM: Boolean(diamondMatchOverlay.bmRunners && diamondMatchOverlay.bmRunners.length > 0),
+            bmRunners: diamondMatchOverlay.bmRunners ?? [],
+            extraMarkets: diamondMatchOverlay.extraMarkets ?? [],
+            fancyLines: diamondMatchOverlay.fancyLines ?? [],
+            hasFancy: Boolean(diamondMatchOverlay.fancyLines && diamondMatchOverlay.fancyLines.length > 0),
+          }
+        : {
+            ...(diamondMatchOverlay.runners ? { runners: diamondMatchOverlay.runners } : {}),
+            ...(diamondMatchOverlay.bmRunners ? { bmRunners: diamondMatchOverlay.bmRunners } : {}),
+            ...(diamondMatchOverlay.extraMarkets ? { extraMarkets: diamondMatchOverlay.extraMarkets } : {}),
+            ...(diamondMatchOverlay.fancyLines ? { fancyLines: diamondMatchOverlay.fancyLines, hasFancy: true } : {}),
+          }),
       ...(diamondMatchOverlay.miniBmRunners
         ? {
             miniBmRunners: diamondMatchOverlay.miniBmRunners,
@@ -2696,8 +2862,6 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
       ...(diamondMatchOverlay.miniBmMax ? { miniBmMax: diamondMatchOverlay.miniBmMax } : {}),
       ...(diamondMatchOverlay.tossMin ? { tossMin: diamondMatchOverlay.tossMin } : {}),
       ...(diamondMatchOverlay.tossMax ? { tossMax: diamondMatchOverlay.tossMax } : {}),
-      ...(diamondMatchOverlay.extraMarkets ? { extraMarkets: diamondMatchOverlay.extraMarkets } : {}),
-      ...(diamondMatchOverlay.fancyLines ? { fancyLines: diamondMatchOverlay.fancyLines, hasFancy: true } : {}),
     };
   }, [baseSelectedMatch, diamondMatchOverlay]);
 
@@ -7682,7 +7846,9 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                         </div>
                       ) : (
                         (() => {
-                          const allExtraMarkets = selectedMatch.extraMarkets || [];
+                          const allExtraMarkets = [...(selectedMatch.extraMarkets || [])].sort(
+                            (a, b) => (a.sortOrder ?? 999) - (b.sortOrder ?? 999)
+                          );
                           const isPostFancyMarket = (title: string): boolean => {
                             const up = title.toUpperCase();
                             return (
@@ -7707,7 +7873,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                           const classifyFancyGroup = (fl: FancyLine): FancyGroupName => {
                             const cat = (fl.category || '').toUpperCase();
                             const title = (fl.title || '').toUpperCase();
-                            if (cat.includes('OVER BY OVER') || cat.includes('OVER_BY_OVER') || title.startsWith('ONLY ') && title.includes('OVER')) {
+                            if (cat.includes('OVER BY OVER') || cat.includes('OVER_BY_OVER') || (title.startsWith('ONLY ') && title.includes('OVER'))) {
                               return 'Over By Over';
                             }
                             if (cat.includes('W/P') || cat === 'WP' || cat.includes('WICKET')) return 'W/P Market';
@@ -7737,9 +7903,12 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                             const grpMin = sec.items.find((f) => f.min && f.min > 0)?.min ?? 100;
                             const grpMax = sec.items.find((f) => f.max && f.max > 0)?.max;
                             const grpLimitText = formatMarketLimit(grpMin, grpMax, 'Min: 100 Max: 50K');
+                            const isDecimalGroup =
+                              sec.name === 'Odd/Even' ||
+                              sec.items.some((it) => it.oddsMode === 'DECIMAL');
                             return (
                             <div key={`fg-${sec.name}`} className="bg-white border-b border-slate-300 overflow-hidden">
-                              {/* SDM Section Header with aligned No (pink) / Yes (blue) columns */}
+                              {/* SDM Section Header with aligned No/Yes OR Back/Lay columns */}
                               <div className="flex items-stretch bg-[#252110] border-b border-[#f5cc2e]/25 text-white">
                                 <div className="flex-1 min-w-0 px-2.5 py-1.5 flex items-center justify-between gap-2">
                                   <div className="flex items-center gap-1.5 min-w-0">
@@ -7754,15 +7923,27 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                     {grpLimitText}
                                   </span>
                                 </div>
-                                <div className="w-[152px] sm:w-[196px] md:w-[228px] shrink-0 grid grid-cols-2 text-[11.5px] font-extrabold text-slate-950">
-                                  <div className="bg-[#faa9ba] flex items-center justify-center border-l border-white/60">No</div>
-                                  <div className="bg-[#72bbef] flex items-center justify-center border-l border-white/60">Yes</div>
-                                </div>
+                                {isDecimalGroup ? (
+                                  <div className="w-[152px] sm:w-[196px] md:w-[228px] shrink-0 grid grid-cols-2 text-[11.5px] font-extrabold text-slate-950">
+                                    <div className="bg-[#72bbef] flex items-center justify-center border-l border-white/60">Back</div>
+                                    <div className="bg-[#faa9ba] flex items-center justify-center border-l border-white/60">Lay</div>
+                                  </div>
+                                ) : (
+                                  <div className="w-[152px] sm:w-[196px] md:w-[228px] shrink-0 grid grid-cols-2 text-[11.5px] font-extrabold text-slate-950">
+                                    <div className="bg-[#faa9ba] flex items-center justify-center border-l border-white/60">No</div>
+                                    <div className="bg-[#72bbef] flex items-center justify-center border-l border-white/60">Yes</div>
+                                  </div>
+                                )}
                               </div>
                               <div className="divide-y divide-slate-200">
                                 {sec.items.map((fl) => {
-                                  const noOdds = Math.max(1.05, Math.round((1 + fl.noPrice / 100) * 100) / 100);
-                                  const yesOdds = Math.max(1.05, Math.round((1 + fl.yesPrice / 100) * 100) / 100);
+                                  const isDecRow = isDecimalGroup || fl.oddsMode === 'DECIMAL';
+                                  const noOdds = isDecRow
+                                    ? (fl.noRun > 1 ? Math.round(fl.noRun * 100) / 100 : 0)
+                                    : Math.max(1.05, Math.round((1 + fl.noPrice / 100) * 100) / 100);
+                                  const yesOdds = isDecRow
+                                    ? (fl.yesRun > 1 ? Math.round(fl.yesRun * 100) / 100 : 0)
+                                    : Math.max(1.05, Math.round((1 + fl.yesPrice / 100) * 100) / 100);
                                   const isSusp = Boolean(fl.locked) || (fl.noRun <= 0 && fl.yesRun <= 0);
                                   const lockTxt =
                                     selectedMatch.sport !== 'cricket' && String(fl.statusLabel || '').toUpperCase().includes('BALL')
@@ -7789,13 +7970,84 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                       </div>
                                       {isSusp ? (
                                         <div className="relative w-[152px] sm:w-[196px] md:w-[228px] shrink-0 grid grid-cols-2">
-                                          <div className="bg-[#faa9ba]/35 border-l border-white/60 flex items-center justify-center text-slate-500 text-[11px]">-</div>
-                                          <div className="bg-[#72bbef]/35 border-l border-white/60 flex items-center justify-center text-slate-500 text-[11px]">-</div>
+                                          <div className={`${isDecRow ? 'bg-[#72bbef]/35' : 'bg-[#faa9ba]/35'} border-l border-white/60 flex items-center justify-center text-slate-500 text-[11px]`}>-</div>
+                                          <div className={`${isDecRow ? 'bg-[#faa9ba]/35' : 'bg-[#72bbef]/35'} border-l border-white/60 flex items-center justify-center text-slate-500 text-[11px]`}>-</div>
                                           <div className="absolute inset-0 bg-[#2b2d30]/75 flex items-center justify-center pointer-events-none">
                                             <span className="text-[10.5px] sm:text-[11.5px] font-black tracking-wider text-[#ff2b2b] uppercase">
                                               {lockTxt}
                                             </span>
                                           </div>
+                                        </div>
+                                      ) : isDecRow ? (
+                                        <div className="w-[152px] sm:w-[196px] md:w-[228px] shrink-0 grid grid-cols-2">
+                                          <button
+                                            type="button"
+                                            disabled={yesOdds <= 1}
+                                            onClick={() =>
+                                              handleSelectOdds(
+                                                selectedMatch,
+                                                {
+                                                  name: fl.title,
+                                                  selectionId: fl.id,
+                                                  backPrice: yesOdds,
+                                                  backSize: fl.yesPrice > 0 ? formatLimitNum(fl.yesPrice) : '',
+                                                  layPrice: noOdds,
+                                                  laySize: fl.noPrice > 0 ? formatLimitNum(fl.noPrice) : '',
+                                                },
+                                                'BACK',
+                                                'FANCY',
+                                                yesOdds,
+                                                {
+                                                  marketId: fl.id,
+                                                  selectionId: fl.id,
+                                                  minStake: rowMin,
+                                                  ...(rowMax ? { maxStake: rowMax } : {}),
+                                                }
+                                              )
+                                            }
+                                            className="bg-[#72bbef] hover:bg-[#52acee] active:bg-[#3a9ee8] border-l border-white text-slate-950 flex flex-col items-center justify-center py-1 font-mono tabular-nums disabled:opacity-60 transition-colors"
+                                          >
+                                            <span className="text-[13px] font-extrabold leading-tight">
+                                              {yesOdds > 1 ? yesOdds : '-'}
+                                            </span>
+                                            <span className="text-[9.5px] font-semibold text-slate-800 leading-tight">
+                                              {yesOdds > 1 && fl.yesPrice > 0 ? formatLimitNum(fl.yesPrice) : ''}
+                                            </span>
+                                          </button>
+                                          <button
+                                            type="button"
+                                            disabled={noOdds <= 1}
+                                            onClick={() =>
+                                              handleSelectOdds(
+                                                selectedMatch,
+                                                {
+                                                  name: fl.title,
+                                                  selectionId: fl.id,
+                                                  backPrice: yesOdds,
+                                                  backSize: fl.yesPrice > 0 ? formatLimitNum(fl.yesPrice) : '',
+                                                  layPrice: noOdds,
+                                                  laySize: fl.noPrice > 0 ? formatLimitNum(fl.noPrice) : '',
+                                                },
+                                                'LAY',
+                                                'FANCY',
+                                                noOdds,
+                                                {
+                                                  marketId: fl.id,
+                                                  selectionId: fl.id,
+                                                  minStake: rowMin,
+                                                  ...(rowMax ? { maxStake: rowMax } : {}),
+                                                }
+                                              )
+                                            }
+                                            className="bg-[#faa9ba] hover:bg-[#f78da4] active:bg-[#f3728d] border-l border-white text-slate-950 flex flex-col items-center justify-center py-1 font-mono tabular-nums disabled:opacity-60 transition-colors"
+                                          >
+                                            <span className="text-[13px] font-extrabold leading-tight">
+                                              {noOdds > 1 ? noOdds : '-'}
+                                            </span>
+                                            <span className="text-[9.5px] font-semibold text-slate-800 leading-tight">
+                                              {noOdds > 1 && fl.noPrice > 0 ? formatLimitNum(fl.noPrice) : ''}
+                                            </span>
+                                          </button>
                                         </div>
                                       ) : (
                                         <div className="w-[152px] sm:w-[196px] md:w-[228px] shrink-0 grid grid-cols-2">
@@ -7879,7 +8131,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
 
                           const isVirt = isVirtualMatch(selectedMatch);
                           const sportQuickTabs: Array<{ id: string; label: string }> = [];
-                          if (selectedMatch.runners.length > 0) {
+                          if (selectedMatch.hasMO !== false && selectedMatch.runners.length > 0) {
                             sportQuickTabs.push({
                               id: 'mkt-mo',
                               label: isFootballSport ? 'Match Odds (1X2)' : 'Match Odds',
@@ -7951,7 +8203,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                               )}
 
                               {/* 1. MATCH_ODDS (3-level Back/Lay ladder) */}
-                              {selectedMatch.runners.length > 0 && (
+                              {selectedMatch.hasMO !== false && selectedMatch.runners.length > 0 && (
                                 <div id="mkt-mo">
                                   {renderClassicMarketCard(
                                     'mo',
@@ -8079,8 +8331,10 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                 </div>
                               )}
 
-                              {selectedMatch.runners.length === 0 &&
+                              {(selectedMatch.hasMO === false || selectedMatch.runners.length === 0) &&
                                 bmList.length === 0 &&
+                                miniBmList.length === 0 &&
+                                tossList.length === 0 &&
                                 allExtraMarkets.length === 0 &&
                                 allFancyLines.length === 0 && (
                                   <div className="bg-white px-4 py-8 text-center text-xs font-semibold text-slate-500">
@@ -8213,6 +8467,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                             const isPinned = favoriteMatchIds.includes(match.id);
                             const isVirt = isVirtualMatch(match);
                             const isActiveInlineMatch = selectedMatchId === match.id;
+                            const showMoOddsRow = match.hasMO !== false && match.runners.length > 0;
                             const slotRunners: (OddsRunner | null)[] = [
                               match.runners[0] || null,
                               match.runners.length >= 3 ? match.runners[1] : null,
@@ -8285,48 +8540,71 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                                   </div>
                                 </div>
 
-                                <div className="grid grid-cols-3 text-center text-[11px] font-extrabold text-gray-800">
-                                  <span>1</span>
-                                  <span>X</span>
-                                  <span>2</span>
-                                </div>
+                                {showMoOddsRow ? (
+                                  <>
+                                    <div className="grid grid-cols-3 text-center text-[11px] font-extrabold text-gray-800">
+                                      <span>1</span>
+                                      <span>X</span>
+                                      <span>2</span>
+                                    </div>
 
-                                <div className="grid grid-cols-6 gap-[2px]">
-                                  {slotRunners.map((runner, idx) => {
-                                    const backOk = Boolean(!match.betLocked && runner && runner.backPrice > 1);
-                                    const layOk = Boolean(!match.betLocked && runner && runner.layPrice > 1);
-                                    return (
-                                      <React.Fragment key={`${match.id}-cb-${idx}`}>
-                                        {backOk && runner ? (
-                                          <button
-                                            type="button"
-                                            onClick={() => handleSelectOdds(match, runner, 'BACK', 'MO')}
-                                            className="h-8 bg-[#8ac4eb] hover:bg-[#6db3e3] text-gray-900 text-xs font-extrabold font-mono tabular-nums flex items-center justify-center transition-colors"
-                                          >
-                                            {runner.backPrice}
-                                          </button>
-                                        ) : (
-                                          <div className="h-8 bg-[#8ac4eb]/75 text-gray-700 text-xs font-bold flex items-center justify-center">
-                                            -
-                                          </div>
-                                        )}
-                                        {layOk && runner ? (
-                                          <button
-                                            type="button"
-                                            onClick={() => handleSelectOdds(match, runner, 'LAY', 'MO')}
-                                            className="h-8 bg-[#f6b1c0] hover:bg-[#f093a8] text-gray-900 text-xs font-extrabold font-mono tabular-nums flex items-center justify-center transition-colors"
-                                          >
-                                            {runner.layPrice}
-                                          </button>
-                                        ) : (
-                                          <div className="h-8 bg-[#f6b1c0]/75 text-gray-700 text-xs font-bold flex items-center justify-center">
-                                            -
-                                          </div>
-                                        )}
-                                      </React.Fragment>
-                                    );
-                                  })}
-                                </div>
+                                    <div className="grid grid-cols-6 gap-[2px]">
+                                      {slotRunners.map((runner, idx) => {
+                                        const backOk = Boolean(!match.betLocked && runner && runner.backPrice > 1);
+                                        const layOk = Boolean(!match.betLocked && runner && runner.layPrice > 1);
+                                        return (
+                                          <React.Fragment key={`${match.id}-cb-${idx}`}>
+                                            {backOk && runner ? (
+                                              <button
+                                                type="button"
+                                                onClick={() => handleSelectOdds(match, runner, 'BACK', 'MO')}
+                                                className="h-8 bg-[#8ac4eb] hover:bg-[#6db3e3] text-gray-900 text-xs font-extrabold font-mono tabular-nums flex items-center justify-center transition-colors"
+                                              >
+                                                {runner.backPrice}
+                                              </button>
+                                            ) : (
+                                              <div className="h-8 bg-[#8ac4eb]/75 text-gray-700 text-xs font-bold flex items-center justify-center">
+                                                -
+                                              </div>
+                                            )}
+                                            {layOk && runner ? (
+                                              <button
+                                                type="button"
+                                                onClick={() => handleSelectOdds(match, runner, 'LAY', 'MO')}
+                                                className="h-8 bg-[#f6b1c0] hover:bg-[#f093a8] text-gray-900 text-xs font-extrabold font-mono tabular-nums flex items-center justify-center transition-colors"
+                                              >
+                                                {runner.layPrice}
+                                              </button>
+                                            ) : (
+                                              <div className="h-8 bg-[#f6b1c0]/75 text-gray-700 text-xs font-bold flex items-center justify-center">
+                                                -
+                                              </div>
+                                            )}
+                                          </React.Fragment>
+                                        );
+                                      })}
+                                    </div>
+                                  </>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => openMatchInline(match.id)}
+                                    className="w-full h-7 rounded bg-slate-100 hover:bg-amber-50 border border-slate-200 px-2.5 flex items-center justify-between text-[11px] font-bold text-slate-700 transition-colors"
+                                  >
+                                    <span>
+                                      {match.hasBM && match.hasFancy
+                                        ? 'Bookmaker & Fancy Open'
+                                        : match.hasBM
+                                        ? 'Bookmaker Open (No Match Odds)'
+                                        : match.hasFancy
+                                        ? 'Fancy / Session Open (No Match Odds)'
+                                        : 'Live Markets Open'}
+                                    </span>
+                                    <span className="text-[#9a5e00] font-extrabold uppercase text-[10px]">
+                                      View Markets →
+                                    </span>
+                                  </button>
+                                )}
                               </div>
                             );
                           })}

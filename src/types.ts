@@ -149,6 +149,7 @@ export interface ExtraExchangeMarket {
   min?: number;
   max?: number;
   hasDepth?: boolean;
+  sortOrder?: number;
   runners: OddsRunner[];
 }
 
@@ -164,6 +165,7 @@ export interface FancyLine {
   locked?: boolean;
   category?: string;
   statusLabel?: string;
+  oddsMode?: 'SESSION' | 'DECIMAL';
 }
 
 export interface MatchMarket {
