@@ -20977,7 +20977,29 @@ async function startServer(): Promise<void> {
         }
       }
 
-      const pendingBets = db.bets.filter((b) => {
+      if (matchedMatchIds.size === 0 && rawMarketNames.length > 0) {
+        for (const m of db.matches) {
+          const mTitleUp = m.title.toUpperCase().trim();
+          const matchTeams = splitDiamondMatchTitleTeams(m.title);
+          for (const nm of rawMarketNames) {
+            const nmUp = nm.toUpperCase().trim();
+            if (
+              mTitleUp.includes(nmUp) ||
+              nmUp.includes(mTitleUp) ||
+              (matchTeams &&
+                matchTeams.some(
+                  (t) => nmUp.includes(t.toUpperCase().trim()) || t.toUpperCase().trim().includes(nmUp)
+                ))
+            ) {
+              matchedMatchIds.add(m.id);
+              matchedMatches.push(m);
+              break;
+            }
+          }
+        }
+      }
+
+      let pendingBets = db.bets.filter((b) => {
         if (b.status !== 'MATCHED' && b.status !== 'OPEN') return false;
         if (b.marketType === 'CASINO') return false;
         const sameMatchByGmid = Boolean(explicitGmid && (b.matchId === explicitGmid || (b.matchId.startsWith('dm-') && b.matchId.endsWith(`-${explicitGmid}`))));
@@ -21005,6 +21027,10 @@ async function startServer(): Promise<void> {
         }
         return false;
       });
+
+      if (pendingBets.length === 0 && matchedMatchIds.size > 0 && (isMatchEndSignal || isHardMatchOverSignal || statusRaw === 'SETTLE' || statusRaw === 'SETTLED' || statusRaw === 'CLOSED' || statusRaw === 'FINISHED' || rawMarketNames.length > 0)) {
+        pendingBets = db.bets.filter((b) => (b.status === 'MATCHED' || b.status === 'OPEN') && b.marketType !== 'CASINO' && matchedMatchIds.has(b.matchId));
+      }
 
       const isExplicitFancyHint =
         (marketTypeHint.includes('FANCY') ||
