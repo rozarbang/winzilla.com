@@ -12569,18 +12569,7 @@ async function startServer(): Promise<void> {
     side: 'back' | 'lay',
     opts?: { isBookmakerBhav?: boolean; skipSecStatusBlock?: boolean }
   ): { price: number; size: string; levels: Array<{ price: number; size: string }> } => {
-    if (!opts?.skipSecStatusBlock) {
-      const status = String(sec?.gstatus || sec?.GameStatus || sec?.status || '').trim().toUpperCase();
-      if (
-        status.includes('SUSP') ||
-        status.includes('BALL') ||
-        status.includes('CLOSED') ||
-        status.includes('LOCK') ||
-        status.includes('STARTING')
-      ) {
-        return { price: 0, size: '', levels: [] };
-      }
-    }
+
 
     const toValidPrice = (rawP: unknown): number => {
       const p = Number(rawP ?? 0);
