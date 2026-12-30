@@ -913,6 +913,8 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
   const [clientToolModal, setClientToolModal] = useState<
     'statement' | 'betHistory' | 'unsettled' | 'buttonValues' | 'rule' | null
   >(null);
+  const [myMarketModalOpen, setMyMarketModalOpen] = useState(false);
+  const pendingScrollMarketRef = useRef<string | null>(null);
   const [statementFilter, setStatementFilter] = useState<'ALL' | 'DEPOSIT' | 'WITHDRAW' | 'BET'>('ALL');
   const [betHistoryFilter, setBetHistoryFilter] = useState<'ALL' | 'MATCHED' | 'SETTLED_WON' | 'SETTLED_LOST' | 'VOID'>('ALL');
 
@@ -1839,10 +1841,30 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
     }
   };
 
-  const baseSelectedMatch = useMemo(
-    () => bootstrap.matches.find((m) => m.id === selectedMatchId) || null,
-    [bootstrap.matches, selectedMatchId]
-  );
+  const baseSelectedMatch = useMemo(() => {
+    if (!selectedMatchId) return null;
+    const found = bootstrap.matches.find((m) => m.id === selectedMatchId);
+    if (found) return found;
+    const fallbackBet =
+      clientBets.find(
+        (b) => b.matchId === selectedMatchId && (b.status === 'MATCHED' || b.status === 'OPEN')
+      ) || clientBets.find((b) => b.matchId === selectedMatchId);
+    if (!fallbackBet) return null;
+    return {
+      id: fallbackBet.matchId,
+      sport: fallbackBet.sport,
+      league: 'Diamond Live Exchange',
+      title: fallbackBet.matchTitle,
+      startTime: 'Live',
+      isLive: true,
+      hasMO: fallbackBet.marketType === 'MO',
+      hasBM: fallbackBet.marketType === 'BM',
+      hasFancy: fallbackBet.marketType === 'FANCY',
+      betLocked: false,
+      source: 'api' as const,
+      runners: [],
+    };
+  }, [bootstrap.matches, selectedMatchId, clientBets]);
 
   useEffect(() => {
     if (!baseSelectedMatch || !baseSelectedMatch.id.startsWith('dm-')) {
@@ -2869,6 +2891,164 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
     () => clientBets.filter((b) => b.status === 'MATCHED' || b.status === 'OPEN'),
     [clientBets]
   );
+
+  const myMarketRows = useMemo(() => {
+    const matchLookup = new Map(bootstrap.matches.map((m) => [m.id, m]));
+    const rows = new Map<
+      string,
+      {
+        key: string;
+        matchId: string;
+        sport: SportKey;
+        marketType: BetRecord['marketType'];
+        eventType: string;
+        eventName: string;
+        marketName: string;
+        scrollTargetId: string;
+        tradeCount: number;
+      }
+    >();
+
+    for (const b of openMatchedBets) {
+      const mObj = matchLookup.get(b.matchId);
+      const eventType =
+        SPORT_LABELS[b.sport] ||
+        (b.sport ? b.sport.charAt(0).toUpperCase() + b.sport.slice(1) : 'Sports');
+      const eventName = mObj?.title || b.matchTitle || b.matchId;
+
+      let marketName = '';
+      let scrollTargetId = 'mkt-mo';
+      const rawTitle = String(b.marketTitle || '').trim();
+      const rawTitleUp = rawTitle.toUpperCase();
+
+      if (b.marketType === 'FANCY') {
+        marketName = 'Fancy';
+        scrollTargetId = 'mkt-fancy';
+      } else if (b.marketType === 'CASINO') {
+        marketName = 'Casino';
+        scrollTargetId = '';
+      } else if (b.marketId && mObj?.tossMarketId && b.marketId === mObj.tossMarketId) {
+        marketName = 'Toss';
+        scrollTargetId = 'mkt-toss';
+      } else if (b.marketId && mObj?.miniBmMarketId && b.marketId === mObj.miniBmMarketId) {
+        marketName = mObj.miniBmTitle || 'Mini Bookmaker';
+        scrollTargetId = 'mkt-minibm';
+      } else {
+        const extraMatch =
+          b.marketId && mObj?.extraMarkets
+            ? mObj.extraMarkets.find((em) => String(em.id || '') === String(b.marketId))
+            : undefined;
+        if (extraMatch) {
+          marketName = extraMatch.title;
+          scrollTargetId = 'mkt-extra';
+        } else if (rawTitle) {
+          if (rawTitleUp === 'MATCH_ODDS' || rawTitleUp === 'MATCH ODDS' || rawTitleUp === 'MATCH_ODDS (1X2)') {
+            marketName = 'Match Odds';
+            scrollTargetId = 'mkt-mo';
+          } else if (rawTitleUp === 'BOOKMAKER') {
+            marketName = 'Bookmaker';
+            scrollTargetId = 'mkt-bm';
+          } else if (rawTitleUp.includes('MINI')) {
+            marketName = rawTitle;
+            scrollTargetId = 'mkt-minibm';
+          } else if (rawTitleUp.includes('TOSS')) {
+            marketName = 'Toss';
+            scrollTargetId = 'mkt-toss';
+          } else {
+            marketName = rawTitle;
+            scrollTargetId = b.marketType === 'BM' ? 'mkt-bm' : 'mkt-extra';
+          }
+        } else if (b.marketType === 'BM') {
+          marketName = 'Bookmaker';
+          scrollTargetId = 'mkt-bm';
+        } else {
+          marketName = 'Match Odds';
+          scrollTargetId = 'mkt-mo';
+        }
+      }
+
+      const key = `${b.matchId}::${marketName.toLowerCase()}`;
+      const existing = rows.get(key);
+      if (existing) {
+        existing.tradeCount += 1;
+      } else {
+        rows.set(key, {
+          key,
+          matchId: b.matchId,
+          sport: b.sport,
+          marketType: b.marketType,
+          eventType,
+          eventName,
+          marketName,
+          scrollTargetId,
+          tradeCount: 1,
+        });
+      }
+    }
+
+    return Array.from(rows.values());
+  }, [openMatchedBets, bootstrap.matches]);
+
+  const handleOpenMyMarketEvent = (row: {
+    matchId: string;
+    sport: SportKey;
+    marketType: BetRecord['marketType'];
+    scrollTargetId: string;
+  }) => {
+    setMyMarketModalOpen(false);
+    setClientToolModal(null);
+    if (activeBetnexSession) {
+      setActiveBetnexSession(null);
+      void onRefreshClientData();
+    }
+    if (row.marketType === 'CASINO') {
+      setActiveBottomTab('casino');
+      setSelectedMatchId(null);
+      return;
+    }
+    setActiveBottomTab('sportsbook');
+    if (
+      row.sport === 'cricket' ||
+      row.sport === 'football' ||
+      row.sport === 'tennis' ||
+      row.sport === 'horserace' ||
+      row.sport === 'greyhound' ||
+      row.sport === 'basketball' ||
+      row.sport === 'baseball'
+    ) {
+      setSelectedSport(row.sport);
+    } else {
+      setSelectedSport('all');
+    }
+    pendingScrollMarketRef.current = row.scrollTargetId || null;
+    openMatchInline(row.matchId);
+    if (typeof window !== 'undefined' && row.scrollTargetId) {
+      window.setTimeout(() => {
+        const targetId = pendingScrollMarketRef.current;
+        if (!targetId) return;
+        const el = document.getElementById(targetId);
+        if (el) {
+          el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+          pendingScrollMarketRef.current = null;
+        }
+      }, 350);
+    }
+  };
+
+  useEffect(() => {
+    const targetId = pendingScrollMarketRef.current;
+    if (!targetId || !selectedMatchId || !diamondMatchOverlay || diamondMatchOverlay.matchId !== selectedMatchId) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      const el = document.getElementById(targetId);
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        pendingScrollMarketRef.current = null;
+      }
+    }, 120);
+    return () => window.clearTimeout(timer);
+  }, [selectedMatchId, diamondMatchOverlay?.matchId, diamondMatchOverlay?.hasMarketData]);
 
   // Auto-open live video stream on Virtual Cricket matches (matching Virtual exchange layout)
   useEffect(() => {
@@ -4036,27 +4216,36 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
           <div className="flex items-center gap-1 sm:gap-2.5 shrink-0">
             {clientAccount ? (
               <div ref={profileMenuRef} className="relative flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (activeBetnexSession) {
-                      setActiveBetnexSession(null);
-                      void onRefreshClientData();
-                    }
-                    setActiveBottomTab('preferences');
-                  }}
-                  className="text-right leading-tight tabular-nums hover:opacity-90"
-                >
-                  <div className="text-[11px] sm:text-xs font-extrabold text-white flex items-center justify-end gap-1">
+                <div className="text-right leading-tight tabular-nums flex flex-col items-end">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (activeBetnexSession) {
+                        setActiveBetnexSession(null);
+                        void onRefreshClientData();
+                      }
+                      setActiveBottomTab('preferences');
+                    }}
+                    className="text-[11px] sm:text-xs font-extrabold text-white flex items-center justify-end gap-1 hover:opacity-90"
+                  >
                     <Wallet className="w-3.5 h-3.5 text-[#38bdf8]" />
                     <span>{clientAccount.chips.toFixed(2)}</span>
-                  </div>
-                  <div className="text-[10px] sm:text-[11px] text-[#e5dec2] flex items-center justify-end gap-1.5">
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setProfileMenuOpen(false);
+                      setMyMarketModalOpen(true);
+                      void onRefreshClientData();
+                    }}
+                    title="Open My Market Exposure"
+                    className="text-[10px] sm:text-[11px] text-[#e5dec2] hover:text-[#f5cc2e] flex items-center justify-end gap-1.5 cursor-pointer"
+                  >
                     <span className="underline decoration-[#f5cc2e]/70">
                       Exp: {clientAccount.exposure.toFixed(2)}
                     </span>
-                  </div>
-                </button>
+                  </button>
+                </div>
 
                 <button
                   type="button"
@@ -4506,12 +4695,22 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                         {clientAccount.chips.toLocaleString()}
                       </div>
                     </div>
-                    <div className="p-3.5 rounded-lg bg-[#1a170c] border border-white/10">
-                      <div className="text-xs text-[#b9b092]">Current Exposure</div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMyMarketModalOpen(true);
+                        void onRefreshClientData();
+                      }}
+                      className="p-3.5 rounded-lg bg-[#1a170c] border border-white/10 hover:border-[#f5cc2e]/50 text-left transition-colors"
+                    >
+                      <div className="text-xs text-[#b9b092] flex items-center justify-between gap-1">
+                        <span>Current Exposure</span>
+                        <span className="text-[10px] text-[#f5cc2e] font-bold underline">My Market</span>
+                      </div>
                       <div className="text-lg font-mono font-bold text-rose-400 tabular-nums mt-1">
                         {clientAccount.exposure.toLocaleString()}
                       </div>
-                    </div>
+                    </button>
                     <div className="p-3.5 rounded-lg bg-[#1a170c] border border-white/10">
                       <div className="text-xs text-[#b9b092]">My Net Profit / Loss</div>
                       <div
@@ -11381,12 +11580,19 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                       </button>
                     </div>
                   )}
-                  <div className="flex items-center justify-between p-3 rounded-lg bg-[#14120a] border border-white/10">
-                    <span className="text-[#d6cfb4]">Current Open Exposure</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setClientToolModal(null);
+                      setMyMarketModalOpen(true);
+                    }}
+                    className="w-full flex items-center justify-between p-3 rounded-lg bg-[#14120a] border border-white/10 hover:border-[#f5cc2e]/50 transition-colors"
+                  >
+                    <span className="text-[#d6cfb4]">Current Open Exposure <span className="text-[10px] text-[#f5cc2e] underline ml-1">(View My Market)</span></span>
                     <strong className="font-mono text-rose-400">
                       {clientAccount ? clientAccount.exposure.toLocaleString() : '0'}
                     </strong>
-                  </div>
+                  </button>
                   {openMatchedBets.length === 0 ? (
                     <p className="text-center text-[#b9b092] py-6">No unsettled open bets right now.</p>
                   ) : (
@@ -11523,6 +11729,69 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                   </div>
                 </div>
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Diamond My Market Exposure Modal (Click Exposure -> Event List -> Direct Match Page) */}
+      {myMarketModalOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/60 flex items-start justify-center p-3 sm:p-6 pt-12 sm:pt-16 overflow-y-auto"
+          onClick={() => setMyMarketModalOpen(false)}
+        >
+          <div
+            className="w-full max-w-4xl bg-white rounded-sm shadow-2xl overflow-hidden border border-slate-300"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="bg-[#0088cc] px-4 py-2.5 flex items-center justify-between text-white">
+              <h3 className="text-base sm:text-lg font-bold tracking-tight">My Market</h3>
+              <button
+                type="button"
+                onClick={() => setMyMarketModalOpen(false)}
+                aria-label="Close My Market"
+                className="p-1 rounded hover:bg-white/20 text-white transition-colors"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="bg-white p-2 sm:p-3 overflow-x-auto">
+              <table className="w-full text-left border-collapse text-[13px] text-slate-900">
+                <thead>
+                  <tr className="border-b border-slate-200 font-bold text-slate-900">
+                    <th className="py-2 px-3 whitespace-nowrap">Event Type</th>
+                    <th className="py-2 px-3 whitespace-nowrap">Event Name</th>
+                    <th className="py-2 px-3 whitespace-nowrap">Match Name</th>
+                    <th className="py-2 px-3 whitespace-nowrap text-left">Trade</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200">
+                  {myMarketRows.length === 0 ? (
+                    <tr>
+                      <td colSpan={4} className="py-6 px-3 text-center text-xs text-slate-500">
+                        No open exposure markets right now.
+                      </td>
+                    </tr>
+                  ) : (
+                    myMarketRows.map((row) => (
+                      <tr key={row.key} className="hover:bg-slate-50 transition-colors">
+                        <td className="py-2.5 px-3 whitespace-nowrap">{row.eventType}</td>
+                        <td className="py-2.5 px-3">
+                          <button
+                            type="button"
+                            onClick={() => handleOpenMyMarketEvent(row)}
+                            className="text-[#0066cc] hover:text-[#004c99] hover:underline font-medium text-left"
+                          >
+                            {row.eventName}
+                          </button>
+                        </td>
+                        <td className="py-2.5 px-3 whitespace-nowrap">{row.marketName}</td>
+                        <td className="py-2.5 px-3 tabular-nums font-medium">{row.tradeCount}</td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
             </div>
           </div>
         </div>
