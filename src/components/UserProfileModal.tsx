@@ -139,6 +139,13 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
   }, [initialTab, user.id]);
 
   useEffect(() => {
+    if (activeTab === 'account_statement') {
+      void onRefreshData();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTab, user.id]);
+
+  useEffect(() => {
     setDisplayName(user.displayName || user.username);
     setPartnershipPct(user.partnershipPct ?? 0);
     setVipLevel(user.vipLevel || '');
@@ -195,9 +202,45 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
     [ledger, user.id]
   );
 
+  const betStatusById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const b of bets) {
+      if (b.id) map.set(b.id, b.status);
+    }
+    return map;
+  }, [bets]);
+
+  const getLedgerBetId = (entryId: string): string => {
+    const m = String(entryId || '').match(/-bet-(.+)$/);
+    return m ? m[1] : '';
+  };
+
+  const isEscrowHoldRow = (l: LedgerEntry): boolean => {
+    const t = String(l.type || '').toUpperCase();
+    const cp = String(l.counterparty || '').toUpperCase();
+    return t === 'BET_PLACED' || cp === 'EXCHANGE_ESCROW';
+  };
+
   const lifetimeStats = useMemo(() => {
-    const totalCredit = userAllLedger.reduce((s, l) => s + (l.credit || 0), 0);
-    const totalDebit = userAllLedger.reduce((s, l) => s + (l.debit || 0), 0);
+    const isRealCashOrSettlement = (l: LedgerEntry): boolean => {
+      if (isEscrowHoldRow(l)) return false;
+      const cp = String(l.counterparty || '').toUpperCase();
+      const t = String(l.type || '').toUpperCase();
+      const remark = String(l.remark || '');
+      if (cp === 'EXCHANGE_CASHOUT' && t !== 'BET_SETTLED') return false;
+      if (
+        remark.startsWith('Unmatched Order ') ||
+        remark.startsWith('Pending Exposure Cleared (VOID)') ||
+        remark.startsWith('Hedge Bet (') ||
+        remark.startsWith('Cashout Auto-Hedge (')
+      ) {
+        return false;
+      }
+      return true;
+    };
+    const realized = userAllLedger.filter(isRealCashOrSettlement);
+    const totalCredit = realized.reduce((s, l) => s + (l.credit || 0), 0);
+    const totalDebit = realized.reduce((s, l) => s + (l.debit || 0), 0);
     const totalProfit = user.role === 'CLIENT' ? user.myPL : user.uplinkPL;
     return { totalCredit, totalDebit, totalProfit };
   }, [userAllLedger, user.role, user.myPL, user.uplinkPL]);
@@ -689,7 +732,7 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
           {/* TAB 5: ACCOUNT STATEMENT */}
           {activeTab === 'account_statement' && (
             <div className="space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 items-end">
                 <div>
                   <label className="block text-[11px] font-bold uppercase text-slate-700 mb-1">
                     FROM
@@ -725,11 +768,41 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
                     <option value="DEPOSIT">Deposit</option>
                     <option value="WITHDRAW">Withdraw</option>
                     <option value="SETTLEMENT">Settlement</option>
-                    <option value="BET_PLACED">Bet Placed</option>
+                    <option value="BET_PLACED">Bet Placed (Escrow)</option>
                     <option value="BET_SETTLED">Bet Settled</option>
                     <option value="COMMISSION">Commission</option>
                     <option value="MINT">Mint</option>
                   </select>
+                </div>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    setRefreshingBets(true);
+                    await onRefreshData();
+                    setRefreshingBets(false);
+                  }}
+                  className="px-4 py-2.5 rounded-md bg-[#0b0b0b] hover:bg-neutral-800 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${refreshingBets ? 'animate-spin' : ''}`} />
+                  REFRESH
+                </button>
+              </div>
+
+              {/* Live Wallet Breakdown (Available + Exposure = Total Wallet) */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 flex items-center justify-between">
+                  <span className="text-[11px] font-bold uppercase text-slate-600">Available Bal</span>
+                  <span className="text-sm font-mono font-bold text-emerald-700 tabular-nums">{fmtNum(user.chips)}</span>
+                </div>
+                <div className="rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 flex items-center justify-between">
+                  <span className="text-[11px] font-bold uppercase text-slate-600">Locked Exposure</span>
+                  <span className="text-sm font-mono font-bold text-rose-600 tabular-nums">{fmtNum(user.exposure)}</span>
+                </div>
+                <div className="rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 flex items-center justify-between">
+                  <span className="text-[11px] font-bold uppercase text-slate-600">Total Wallet (Bal + Exp)</span>
+                  <span className="text-sm font-mono font-bold text-slate-900 tabular-nums">
+                    {fmtNum((Number(user.chips) || 0) + Math.max(0, Number(user.exposure) || 0))}
+                  </span>
                 </div>
               </div>
 
@@ -778,34 +851,53 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
                         </td>
                       </tr>
                     ) : (
-                      filteredLedger.map((l) => (
-                        <tr key={l.id} className="hover:bg-slate-50">
-                          <td className="px-3 py-2.5 whitespace-nowrap font-semibold text-slate-800">
-                            {new Date(l.createdAt).toLocaleString('en-IN')}
-                          </td>
-                          <td className="px-3 py-2.5 font-bold text-slate-900 whitespace-nowrap">
-                            {l.type.replace('_', ' ')}
-                          </td>
-                          <td className="px-3 py-2.5 text-slate-700 max-w-[240px] truncate" title={l.remark}>
-                            {l.remark || '-'}
-                          </td>
-                          <td className="px-3 py-2.5 text-slate-600">{l.counterparty || '-'}</td>
-                          <td className="px-3 py-2.5 text-right font-mono font-bold text-emerald-600">
-                            {l.credit > 0 ? fmtPlain(l.credit) : '0'}
-                          </td>
-                          <td className="px-3 py-2.5 text-right font-mono font-bold text-rose-500">
-                            {l.debit > 0 ? fmtPlain(l.debit) : '0'}
-                          </td>
-                          <td className="px-3 py-2.5 text-right font-mono font-bold text-slate-900">
-                            {fmtPlain(l.balanceAfter)}
-                          </td>
-                          <td className="px-3 py-2.5 font-mono text-slate-500">-</td>
-                          <td className="px-3 py-2.5 font-mono text-slate-500">-</td>
-                          <td className="px-3 py-2.5 font-mono font-semibold text-slate-800">
-                            {l.id}
-                          </td>
-                        </tr>
-                      ))
+                      filteredLedger.map((l) => {
+                        const betId = getLedgerBetId(l.id);
+                        const escrow = isEscrowHoldRow(l);
+                        const linkedStatus = betId ? betStatusById.get(betId) : undefined;
+                        const escrowLabel = escrow
+                          ? linkedStatus && linkedStatus !== 'MATCHED' && linkedStatus !== 'OPEN'
+                            ? 'SETTLED · ESCROW'
+                            : 'PENDING ESCROW'
+                          : '';
+                        return (
+                          <tr key={l.id} className={`hover:bg-slate-50 ${escrow && linkedStatus && linkedStatus !== 'MATCHED' && linkedStatus !== 'OPEN' ? 'opacity-60' : ''}`}>
+                            <td className="px-3 py-2.5 whitespace-nowrap font-semibold text-slate-800">
+                              {new Date(l.createdAt).toLocaleString('en-IN')}
+                            </td>
+                            <td className="px-3 py-2.5 font-bold text-slate-900 whitespace-nowrap">
+                              <div>{l.type.replace('_', ' ')}</div>
+                              {escrowLabel && (
+                                <span className={`inline-block mt-0.5 px-1.5 py-0.5 rounded text-[9px] font-bold ${
+                                  escrowLabel === 'PENDING ESCROW'
+                                    ? 'bg-amber-100 text-amber-800'
+                                    : 'bg-slate-100 text-slate-500'
+                                }`}>
+                                  {escrowLabel}
+                                </span>
+                              )}
+                            </td>
+                            <td className="px-3 py-2.5 text-slate-700 max-w-[240px] truncate" title={l.remark}>
+                              {l.remark || '-'}
+                            </td>
+                            <td className="px-3 py-2.5 text-slate-600">{l.counterparty || '-'}</td>
+                            <td className="px-3 py-2.5 text-right font-mono font-bold text-emerald-600">
+                              {l.credit > 0 ? fmtPlain(l.credit) : '0'}
+                            </td>
+                            <td className="px-3 py-2.5 text-right font-mono font-bold text-rose-500">
+                              {l.debit > 0 ? fmtPlain(l.debit) : '0'}
+                            </td>
+                            <td className="px-3 py-2.5 text-right font-mono font-bold text-slate-900">
+                              {fmtPlain(l.balanceAfter)}
+                            </td>
+                            <td className="px-3 py-2.5 font-mono text-slate-500">-</td>
+                            <td className="px-3 py-2.5 font-mono text-slate-500">{betId || '-'}</td>
+                            <td className="px-3 py-2.5 font-mono font-semibold text-slate-800">
+                              {l.id}
+                            </td>
+                          </tr>
+                        );
+                      })
                     )}
                   </tbody>
                 </table>

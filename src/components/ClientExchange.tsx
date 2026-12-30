@@ -1143,6 +1143,11 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
       return ` | ${active.length} bets, Stake: ${totalStake}`;
     };
 
+    const betStatusById = new Map<string, string>();
+    for (const b of clientBets) {
+      if (b.id) betStatusById.set(b.id, b.status);
+    }
+
     const normalizeEntry = (
       entry: LedgerEntry
     ): { entry: LedgerEntry; credit: number; debit: number; remark: string } | null => {
@@ -1152,8 +1157,23 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
       const remarkUp = rawRemark.toUpperCase();
 
       if (t === 'BET_PLACED' || cp === 'EXCHANGE_ESCROW') {
-        const debit = Math.max(0, Math.round((Number(entry.debit) || Number(entry.credit) || 0) * 100) / 100);
-        return { entry, credit: 0, debit, remark: rawRemark };
+        const betIdMatch = String(entry.id || '').match(/-bet-(.+)$/);
+        const matchedBetId = betIdMatch ? betIdMatch[1] : '';
+        const betStatus = matchedBetId ? betStatusById.get(matchedBetId) : undefined;
+        // Once the bet is settled/voided, exclude the temporary escrow hold so BET_SETTLED isn't double-debited
+        if (betStatus && betStatus !== 'MATCHED' && betStatus !== 'OPEN') {
+          return null;
+        }
+        // If betId is unknown (legacy row without betId), avoid double-counting against BET_SETTLED
+        if (!betStatus && matchedBetId) {
+          return null;
+        }
+        const debit = Math.max(0, Math.round((Number(entry.debit) || 0) * 100) / 100);
+        const credit = Math.max(0, Math.round((Number(entry.credit) || 0) * 100) / 100);
+        const pendingLabel = rawRemark.includes('[Escrow]') || rawRemark.includes('Pending')
+          ? rawRemark
+          : `${rawRemark} (Pending Exposure)`;
+        return { entry, credit, debit, remark: pendingLabel };
       }
       if (cp === 'EXCHANGE_CASHOUT' && t !== 'BET_SETTLED') {
         return null;

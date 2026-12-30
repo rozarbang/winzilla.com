@@ -6794,10 +6794,21 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                             </td>
                           )}
                           <td className="px-3 py-3 text-right font-mono font-bold text-slate-900">
-                            {u.chips.toLocaleString('en-IN', {
-                              minimumFractionDigits: 2,
-                              maximumFractionDigits: 2,
-                            })}
+                            <div>
+                              {u.chips.toLocaleString('en-IN', {
+                                minimumFractionDigits: 2,
+                                maximumFractionDigits: 2,
+                              })}
+                            </div>
+                            {u.role === 'CLIENT' && (u.exposure || 0) >= 0.01 && (
+                              <div className="text-[10px] font-bold text-rose-600 whitespace-nowrap">
+                                Exp: {(u.exposure || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                {' · '}
+                                <span className="text-slate-600">
+                                  Total: {(u.chips + (u.exposure || 0)).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                </span>
+                              </div>
+                            )}
                           </td>
                           <td className="px-3 py-3 text-right font-mono font-bold text-slate-900">
                             <div>

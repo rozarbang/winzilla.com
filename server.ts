@@ -4858,8 +4858,8 @@ async function startServer(): Promise<void> {
 
     try {
       executeAtomicAccountTx(acc, () => {
-        const userTotalBalance = Math.round(((Number(acc.chips) || 0) + (Number(acc.exposure) || 0)) * 100) / 100;
         const beforeExp = computeExpectedExposure(acc.id);
+        const userTotalBalance = Math.round(((Number(acc.chips) || 0) + Math.max(0, Number(acc.exposure) || 0)) * 100) / 100;
         db.bets.unshift(bet);
         const afterExp = computeExpectedExposure(acc.id);
         const deltaExp = Math.round((afterExp - beforeExp) * 100) / 100;
@@ -4880,10 +4880,10 @@ async function startServer(): Promise<void> {
           accountId: acc.id,
           username: acc.username,
           type: 'BET_PLACED',
-          credit: 0,
-          debit: stake,
+          credit: deltaExp < 0 ? Math.abs(deltaExp) : 0,
+          debit: deltaExp > 0 ? deltaExp : 0,
           balanceAfter: acc.chips,
-          remark: `${sportLabel} / ${match.title} / ${marketLabel} / ${canonicalRunnerName} (${side} ${stake} @ ${odds})`,
+          remark: `${sportLabel} / ${match.title} / ${marketLabel} / ${canonicalRunnerName} (${side} ${stake} @ ${odds})${deltaExp !== 0 ? ' [Escrow]' : ''}`,
           counterparty: 'EXCHANGE_ESCROW',
           createdAt: bet.placedAt,
         });
