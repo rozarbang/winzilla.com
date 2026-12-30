@@ -1539,12 +1539,22 @@ function extractFancySessionInfo(runnerName: string): {
   runLine: number | null;
 } {
   const raw = String(runnerName || '').trim();
-  const match = raw.match(/^(.*?)\s*\((YES|NO)\s+(\d+(?:\.\d+)?)\)\s*$/i);
+  const match = raw.match(/^(.*?)\s*[\(\[]?\s*(YES|NO)\s*[:\-]?\s*(\d+(?:\.\d+)?)\s*[\)\]]?\s*$/i);
   if (match) {
+    const sName = match[1].trim();
     return {
-      sessionKey: match[1].trim().toUpperCase() || raw.toUpperCase(),
+      sessionKey: sName ? sName.toUpperCase() : raw.toUpperCase(),
       lineType: match[2].toUpperCase() === 'NO' ? 'NO' : 'YES',
       runLine: Number(match[3]),
+    };
+  }
+  const trailingNum = raw.match(/^(.*?)\s*[-–—:]?\s*(\d+(?:\.\d+)?)\s*runs?$/i);
+  if (trailingNum) {
+    const sName = trailingNum[1].trim();
+    return {
+      sessionKey: sName ? sName.toUpperCase() : raw.toUpperCase(),
+      lineType: null,
+      runLine: Number(trailingNum[2]),
     };
   }
   return { sessionKey: raw.toUpperCase(), lineType: null, runLine: null };
@@ -19305,55 +19315,59 @@ async function startServer(): Promise<void> {
       if (VOID_RESULT_TERMS.has(rawResSt)) {
         return { voided: true };
       }
-      // Only settle Fancy when Diamond explicitly declares SETTLE / SETTLED / DECLARED / RESULT_DECLARED (never CLOSED/SUSPENDED/OPEN)
-      const isExplicitSettledStatus =
-        rawSt === 'SETTLE' ||
-        rawSt === 'SETTLED' ||
-        rawSt === 'DECLARED' ||
-        rawSt === 'RESULT_DECLARED';
-      const isExplicitUnsettled =
-        rawSt === 'OPEN' ||
-        rawSt === 'ACTIVE' ||
-        rawSt === 'LIVE' ||
-        rawSt === 'SUSPENDED' ||
-        rawSt === 'PENDING' ||
-        rawSt === 'INPLAY' ||
-        rawSt === 'IN_PLAY' ||
-        rawSt === 'INACTIVE' ||
-        rawSt === 'LOCKED' ||
-        rawSt === 'CLOSED' ||
-        rawSt.includes('BALL');
-      if (isExplicitUnsettled || !isExplicitSettledStatus) {
+      // Only settle Fancy when Diamond declares a finished status (SETTLE, SETTLED, DECLARED, RESULT, CLOSED, FINISHED, DONE, OVER)
+      const SETTLED_FANCY_STATUSES = new Set([
+        'SETTLE',
+        'SETTLED',
+        'DECLARED',
+        'RESULT_DECLARED',
+        'RESULT',
+        'CLOSED',
+        'CLOSE',
+        'FINISHED',
+        'DONE',
+        'OVER',
+      ]);
+      const UNSETTLED_FANCY_STATUSES = new Set([
+        'OPEN',
+        'ACTIVE',
+        'LIVE',
+        'INPLAY',
+        'IN_PLAY',
+        'SUSPENDED',
+        'PENDING',
+        'INACTIVE',
+        'LOCKED',
+        'BALL RUNNING',
+      ]);
+      if (UNSETTLED_FANCY_STATUSES.has(rawSt) && !SETTLED_FANCY_STATUSES.has(rawSt)) {
         return { voided: false };
       }
-      // Diamond /api/v/get_result stores Fancy numeric run scores in `winnerId` (with `winnerName: null` and `status: "SETTLE"`)
+      if (!SETTLED_FANCY_STATUSES.has(rawSt) && rawSt !== '') {
+        return { voided: false };
+      }
+      // Diamond stores Fancy numeric run scores in `winnerId`, `actualScore`, `finalScore`, `declaredValue`, `score`, `result`
       for (const sk of [
-        'result',
-        'score',
-        'finalScore',
-        'final_score',
-        'actualScore',
-        'actual_score',
-        'finalResult',
-        'fancyResult',
-        'sessionResult',
-        'resultValue',
-        'declaredValue',
-        'run',
-        'runs',
         'winnerId',
         'winner_id',
-        'winner',
-        'win',
-        'res',
-        'val',
-        'value',
+        'actualScore',
+        'actual_score',
+        'finalScore',
+        'final_score',
+        'declaredValue',
+        'declared_result',
+        'sessionResult',
+        'fancyResult',
+        'resultValue',
+        'result',
+        'score',
         'winnerName',
+        'winner',
       ]) {
         const rawScore = r?.[sk];
         if (rawScore !== undefined && rawScore !== null && typeof rawScore !== 'object') {
           const s = String(rawScore).trim();
-          if (!s) continue;
+          if (!s || s === '0' && (sk === 'winnerId' || sk === 'winner_id')) continue;
           if (/^-?\d+(\.\d+)?$/.test(s)) {
             const num = Number(s);
             if (num === -1) return { voided: true };
@@ -19378,6 +19392,7 @@ async function startServer(): Promise<void> {
         r?.stdtro_id ??
           r?.sid ??
           r?.mid ??
+          r?.gmid ??
           r?.marketId ??
           r?.market_id ??
           r?.selectionId ??
@@ -20420,6 +20435,100 @@ async function startServer(): Promise<void> {
           }
         }
 
+        if (
+          effectiveDecision.decided &&
+          !settlementInFlight.has(autoSettleKey) &&
+          !db.settledMarkets?.[autoSettleKey]
+        ) {
+          const targetBets = effectiveDecision.isVoid
+            ? [...mainMoBmBets, ...openFancyBets]
+            : mainMoBmBets;
+          if (targetBets.length > 0 && (effectiveDecision.isVoid || effectiveDecision.winnerRunner)) {
+            settlementInFlight.add(autoSettleKey);
+            try {
+              const r = settleMatchMoBmBetsInternal(
+                matchId,
+                targetBets,
+                effectiveDecision.isVoid ? '__VOID__' : String(effectiveDecision.winnerRunner || ''),
+                effectiveDecision.isVoid,
+                moSettleActor,
+                moSettleReason,
+                true
+              );
+              if (r.settledBets > 0) {
+                settledBets += r.settledBets;
+                settledMatches += 1;
+                dbDirty = true;
+              }
+            } finally {
+              settlementInFlight.delete(autoSettleKey);
+            }
+          }
+        }
+
+        // Auto-check Fancy sessions from officialResultPayload
+        if (openFancyBets.length > 0) {
+          const bySession = new Map<string, BetRecord[]>();
+          for (const fb of openFancyBets) {
+            const sk = extractFancySessionInfo(fb.runnerName).sessionKey;
+            let list = bySession.get(sk);
+            if (!list) {
+              list = [];
+              bySession.set(sk, list);
+            }
+            list.push(fb);
+          }
+
+          for (const [sKey, sBets] of bySession.entries()) {
+            const fSettleKey = `${matchId}::FANCY::${sKey}`;
+            if (settlementInFlight.has(fSettleKey) || db.settledMarkets?.[fSettleKey]) continue;
+
+            const fancyIds = Array.from(
+              new Set(sBets.map((x) => x.selectionId || x.marketId || '').filter(Boolean))
+            );
+
+            let fRes = officialResultPayload
+              ? parseDiamondFancyResult(officialResultPayload, sKey, fancyIds, false)
+              : { decided: false, isVoid: false, actualScore: undefined };
+
+            if (!fRes.decided && gdObj?.ok && gdObj.data) {
+              fRes = parseDiamondFancyResult(gdObj.data, sKey, fancyIds, false);
+            }
+
+            if (!fRes.decided) {
+              for (const fMid of fancyIds.slice(0, 2)) {
+                if (fMid === gmid || fMid.startsWith('dm-f-')) continue;
+                const midRes = await fetchDiamondResultPayload(sid, gmid, fMid);
+                if (midRes.ok && hasUsefulDiamondResultData(midRes.data)) {
+                  fRes = parseDiamondFancyResult(midRes.data, sKey, fancyIds, false);
+                  if (fRes.decided) break;
+                }
+              }
+            }
+
+            if (fRes.decided) {
+              settlementInFlight.add(fSettleKey);
+              try {
+                const cnt = settleMatchFancySessionInternal(
+                  matchId,
+                  sKey,
+                  sBets,
+                  fRes.isVoid,
+                  fRes.actualScore,
+                  'DIAMOND_API_RESULT',
+                  'Diamond API Fancy Result'
+                );
+                if (cnt > 0) {
+                  settledBets += cnt;
+                  dbDirty = true;
+                }
+              } finally {
+                settlementInFlight.delete(fSettleKey);
+              }
+            }
+          }
+        }
+
 
 
         const deadSince = diamondMatchDeadSince.get(autoSettleKey);
@@ -21002,6 +21111,16 @@ async function startServer(): Promise<void> {
       let pendingBets = db.bets.filter((b) => {
         if (b.status !== 'MATCHED' && b.status !== 'OPEN') return false;
         if (b.marketType === 'CASINO') return false;
+
+        // 1. Direct ID match on marketId or selectionId (crucial for Fancy session callbacks where gmid/mid is the session ID)
+        if (b.marketId && idSet.has(b.marketId)) return true;
+        if (b.selectionId && idSet.has(b.selectionId)) return true;
+        for (const cid of idSet) {
+          if (b.marketId && (b.marketId === cid || b.marketId.endsWith(`-${cid}`) || (b.marketId.startsWith('dm-f-') && b.marketId.slice(5) === cid))) return true;
+          if (b.selectionId && (b.selectionId === cid || b.selectionId.endsWith(`-${cid}`) || (b.selectionId.startsWith('dm-f-') && b.selectionId.slice(5) === cid))) return true;
+        }
+
+        // 2. Direct match on match ID
         const sameMatchByGmid = Boolean(explicitGmid && (b.matchId === explicitGmid || (b.matchId.startsWith('dm-') && b.matchId.endsWith(`-${explicitGmid}`))));
         if (matchedMatchIds.has(b.matchId)) return true;
         if (sameMatchByGmid) return true;
@@ -21009,20 +21128,24 @@ async function startServer(): Promise<void> {
           if (b.matchId === cid) return true;
           if (b.matchId.startsWith('dm-') && b.matchId.endsWith(`-${cid}`)) return true;
         }
-        // Only match Fancy small IDs globally when explicitGmid isn't restricting to another match
-        if (!explicitGmid || sameMatchByGmid) {
-          if (b.marketId && idSet.has(b.marketId)) return true;
-          if (b.selectionId && idSet.has(b.selectionId) && b.marketType === 'FANCY') return true;
-        }
-        if (b.marketType === 'FANCY' && fancyNameKeys.size > 0) {
+
+        // 3. Name-based match for Fancy bets
+        if (b.marketType === 'FANCY' && (fancyNameKeys.size > 0 || fancyLooseKeys.size > 0)) {
           const sKey = extractFancySessionInfo(b.runnerName).sessionKey;
           const lKey = normalizeFancyKeyLoose(b.runnerName);
           const rawUpper = b.runnerName.toUpperCase().trim();
           if (fancyNameKeys.has(sKey) || fancyNameKeys.has(rawUpper) || (lKey.length >= 3 && fancyLooseKeys.has(lKey))) {
-            if (rawMarketIds.length === 0 || sameMatchByGmid) {
+            return true;
+          }
+          for (const fn of fancyNameKeys) {
+            if (fn.length >= 4 && (sKey.includes(fn) || fn.includes(sKey) || rawUpper.includes(fn) || fn.includes(rawUpper))) {
               return true;
             }
-            if (matchedMatchIds.size === 0 && !explicitGmid) return true;
+          }
+          for (const fl of fancyLooseKeys) {
+            if (fl.length >= 4 && (lKey.includes(fl) || fl.includes(lKey))) {
+              return true;
+            }
           }
         }
         return false;
@@ -21295,11 +21418,13 @@ async function startServer(): Promise<void> {
         const directIdFancy = fancyBets.filter((b) => {
           const sk = extractFancySessionInfo(b.runnerName).sessionKey;
           const lk = normalizeFancyKeyLoose(b.runnerName);
+          const rawUpper = b.runnerName.toUpperCase().trim();
           const nameConflicts =
             fancyNameKeys.size > 0 &&
             !fancyNameKeys.has(sk) &&
-            !fancyNameKeys.has(b.runnerName.toUpperCase().trim()) &&
-            !(lk.length >= 3 && fancyLooseKeys.has(lk));
+            !fancyNameKeys.has(rawUpper) &&
+            !(lk.length >= 3 && fancyLooseKeys.has(lk)) &&
+            !Array.from(fancyNameKeys).some((fn) => fn.length >= 4 && (sk.includes(fn) || fn.includes(sk) || rawUpper.includes(fn) || fn.includes(rawUpper)));
           if (nameConflicts) return false;
           return (
             (b.marketId && idSet.has(b.marketId)) ||
@@ -21313,11 +21438,25 @@ async function startServer(): Promise<void> {
             : fancyBets.filter((b) => {
                 const sk = extractFancySessionInfo(b.runnerName).sessionKey;
                 const lk = normalizeFancyKeyLoose(b.runnerName);
-                return (
+                const rawUpper = b.runnerName.toUpperCase().trim();
+                if (
                   fancyNameKeys.has(sk) ||
-                  fancyNameKeys.has(b.runnerName.toUpperCase().trim()) ||
+                  fancyNameKeys.has(rawUpper) ||
                   (lk.length >= 3 && fancyLooseKeys.has(lk))
-                );
+                ) {
+                  return true;
+                }
+                for (const fn of fancyNameKeys) {
+                  if (fn.length >= 4 && (sk.includes(fn) || fn.includes(sk) || rawUpper.includes(fn) || fn.includes(rawUpper))) {
+                    return true;
+                  }
+                }
+                for (const fl of fancyLooseKeys) {
+                  if (fl.length >= 4 && (lk.includes(fl) || fl.includes(lk))) {
+                    return true;
+                  }
+                }
+                return false;
               });
         const targetedFancyBets =
           directIdFancy.length > 0
