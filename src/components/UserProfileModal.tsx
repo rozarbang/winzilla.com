@@ -399,6 +399,19 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
                     className="w-full px-3 py-2.5 rounded bg-slate-100 border border-slate-200 text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#4d82e3] read-only:cursor-not-allowed"
                   />
                 </div>
+                {caller.role === 'SDM' && user.role === 'CLIENT' && (
+                  <div>
+                    <label className="block text-xs font-bold text-slate-800 mb-1.5">
+                      Registered Mobile Number (Admin Only)
+                    </label>
+                    <input
+                      type="text"
+                      value={user.phone || 'Not recorded'}
+                      readOnly
+                      className="w-full px-3 py-2.5 rounded bg-sky-50 border border-sky-200 text-sky-900 font-mono font-semibold cursor-not-allowed"
+                    />
+                  </div>
+                )}
                 <div className="md:col-span-2">
                   <label className="block text-xs font-bold text-slate-800 mb-1.5">Notes</label>
                   <input

@@ -351,6 +351,10 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
     status: 'idle' | 'checking' | 'available' | 'taken' | 'invalid';
     message?: string;
   }>({ status: 'idle' });
+  const [authPhoneCheck, setAuthPhoneCheck] = useState<{
+    status: 'idle' | 'checking' | 'available' | 'taken' | 'invalid';
+    message?: string;
+  }>({ status: 'idle' });
   const [authError, setAuthError] = useState('');
   const [authLoading, setAuthLoading] = useState(false);
 
@@ -400,6 +404,53 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
       controller.abort();
     };
   }, [authModalMode, authUsername]);
+
+  useEffect(() => {
+    if (authModalMode !== 'signup') {
+      setAuthPhoneCheck({ status: 'idle' });
+      return;
+    }
+    const digits = authPhone.replace(/\D/g, '');
+    if (!digits) {
+      setAuthPhoneCheck({ status: 'idle' });
+      return;
+    }
+    const isComplete =
+      authCountryCode === '+91' ? /^[6-9]\d{9}$/.test(digits) : digits.length >= 8 && digits.length <= 15;
+    if (!isComplete) {
+      setAuthPhoneCheck({ status: 'idle' });
+      return;
+    }
+    const controller = new AbortController();
+    setAuthPhoneCheck({ status: 'checking' });
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await fetch(
+          `/api/client/auth/check-availability?countryCode=${encodeURIComponent(authCountryCode)}&phone=${encodeURIComponent(digits)}`,
+          { signal: controller.signal }
+        );
+        const data = (await res.json()) as { phoneAvailable?: boolean; phoneError?: string };
+        if (!res.ok || data.phoneAvailable === false) {
+          setAuthPhoneCheck({
+            status: 'taken',
+            message:
+              data.phoneError ||
+              'This mobile number is already registered with another ID and cannot be used again.',
+          });
+        } else {
+          setAuthPhoneCheck({ status: 'available', message: 'Mobile number available' });
+        }
+      } catch (err) {
+        if ((err as Error)?.name !== 'AbortError') {
+          setAuthPhoneCheck({ status: 'idle' });
+        }
+      }
+    }, 250);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [authModalMode, authCountryCode, authPhone]);
 
   // Deposit / Withdraw Modal & Saved Withdraw Bank Accounts (IMPS/NEFT)
   const [dwModalOpen, setDwModalOpen] = useState<'DEPOSIT' | 'WITHDRAW' | null>(null);
@@ -1079,8 +1130,10 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
       pts: number;
       remark: string;
       isOpening?: boolean;
-    }> = [
-      {
+    }> = [];
+
+    if (statementAppliedCategory === 'ALL' && (priorEntries.length > 0 || inRangeAll.length > 0)) {
+      rows.push({
         id: 'opening-pts',
         srNo: 1,
         dateLabel: openingDateStr,
@@ -1089,13 +1142,14 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
         pts: openingPts,
         remark: 'Opening Pts',
         isOpening: true,
-      },
-    ];
+      });
+    }
 
+    const startSr = rows.length + 1;
     categoryFiltered.forEach((entry, idx) => {
       rows.push({
         id: entry.id,
-        srNo: idx + 2,
+        srNo: startSr + idx,
         dateLabel: formatDiamondDateTime(entry.createdAt),
         credit: (entry.credit || 0) > 0 ? Math.round((entry.credit || 0) * 100) / 100 : 0,
         debit: (entry.debit || 0) > 0 ? Math.round((entry.debit || 0) * 100) / 100 : 0,
@@ -1256,30 +1310,38 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200 tabular-nums">
-              {statementTableData.pagedRows.map((row, idx) => (
-                <tr key={row.id} className={idx % 2 === 0 ? 'bg-[#f2f2f2]' : 'bg-white'}>
-                  <td className="px-3 py-2 border-r border-slate-200 text-slate-800 whitespace-nowrap">
-                    {row.dateLabel}
+              {statementTableData.pagedRows.length === 0 ? (
+                <tr className="bg-[#f2f2f2]">
+                  <td colSpan={6} className="px-3 py-6 text-center text-slate-500 font-medium">
+                    No data available in table
                   </td>
-                  <td className="px-3 py-2 border-r border-slate-200 text-right text-slate-800">
-                    {row.srNo}
-                  </td>
-                  <td className="px-3 py-2 border-r border-slate-200 text-right text-slate-800">
-                    {row.isOpening || row.credit > 0 ? formatStmtNum(row.credit) : ''}
-                  </td>
-                  <td className="px-3 py-2 border-r border-slate-200 text-right text-[#dc2626] font-medium">
-                    {row.debit > 0 ? `-${formatStmtNum(row.debit)}` : ''}
-                  </td>
-                  <td
-                    className={`px-3 py-2 border-r border-slate-200 text-right font-medium ${
-                      row.pts < 0 ? 'text-[#dc2626]' : 'text-slate-800'
-                    }`}
-                  >
-                    {formatStmtNum(row.pts)}
-                  </td>
-                  <td className="px-3 py-2 text-slate-800 leading-snug">{row.remark}</td>
                 </tr>
-              ))}
+              ) : (
+                statementTableData.pagedRows.map((row, idx) => (
+                  <tr key={row.id} className={idx % 2 === 0 ? 'bg-[#f2f2f2]' : 'bg-white'}>
+                    <td className="px-3 py-2 border-r border-slate-200 text-slate-800 whitespace-nowrap">
+                      {row.dateLabel}
+                    </td>
+                    <td className="px-3 py-2 border-r border-slate-200 text-right text-slate-800">
+                      {row.srNo}
+                    </td>
+                    <td className="px-3 py-2 border-r border-slate-200 text-right text-slate-800">
+                      {row.isOpening || row.credit > 0 ? formatStmtNum(row.credit) : ''}
+                    </td>
+                    <td className="px-3 py-2 border-r border-slate-200 text-right text-[#dc2626] font-medium">
+                      {row.debit > 0 ? `-${formatStmtNum(row.debit)}` : ''}
+                    </td>
+                    <td
+                      className={`px-3 py-2 border-r border-slate-200 text-right font-medium ${
+                        row.pts < 0 ? 'text-[#dc2626]' : 'text-slate-800'
+                      }`}
+                    >
+                      {formatStmtNum(row.pts)}
+                    </td>
+                    <td className="px-3 py-2 text-slate-800 leading-snug">{row.remark}</td>
+                  </tr>
+                ))
+              )}
             </tbody>
           </table>
         </div>
@@ -4188,6 +4250,13 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
       );
       return;
     }
+    if (authPhoneCheck.status === 'taken') {
+      setAuthError(
+        authPhoneCheck.message ||
+          'This mobile number is already registered with another ID and cannot be used again.'
+      );
+      return;
+    }
     const digits = authPhone.replace(/\D/g, '');
     if (authCountryCode === '+91' ? !/^[6-9]\d{9}$/.test(digits) : digits.length < 8 || digits.length > 15) {
       setAuthError(
@@ -4214,10 +4283,18 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
         setAuthOtpSent(false);
         setAuthError(data.error || 'Could not send SMS OTP.');
         if (res.status === 409) {
-          setAuthUsernameCheck({
-            status: 'taken',
-            message: data.error || 'This username is already taken.',
-          });
+          const msgStr = String(data.error || '');
+          if (/mobile|phone/i.test(msgStr)) {
+            setAuthPhoneCheck({
+              status: 'taken',
+              message: msgStr,
+            });
+          } else {
+            setAuthUsernameCheck({
+              status: 'taken',
+              message: msgStr || 'This username is already taken.',
+            });
+          }
         }
       } else {
         setAuthOtpSent(true);
@@ -4243,6 +4320,13 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
         setAuthError(
           authUsernameCheck.message ||
             'This username is already taken. Once an ID is created with a username, it cannot be used again.'
+        );
+        return;
+      }
+      if (authPhoneCheck.status === 'taken') {
+        setAuthError(
+          authPhoneCheck.message ||
+            'This mobile number is already registered with another ID and cannot be used again.'
         );
         return;
       }
@@ -10290,9 +10374,9 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                     />
                     <button
                       type="button"
-                      disabled={authOtpBusy}
+                      disabled={authOtpBusy || authPhoneCheck.status === 'taken' || authUsernameCheck.status === 'taken'}
                       onClick={handleSendSignupOtp}
-                      className={`px-3 py-1.5 rounded-md text-xs font-bold whitespace-nowrap transition-colors ${
+                      className={`px-3 py-1.5 rounded-md text-xs font-bold whitespace-nowrap transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
                         authOtpSent
                           ? 'bg-emerald-600 text-white'
                           : (authCountryCode === '+91' ? authPhone.replace(/\D/g, '').length === 10 : authPhone.replace(/\D/g, '').length >= 8)
@@ -10303,6 +10387,20 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                       {authOtpBusy ? 'Sending...' : authOtpSent ? 'Resend SMS' : 'Send OTP'}
                     </button>
                   </div>
+
+                  {authPhoneCheck.status === 'checking' && (
+                    <p className="text-[11px] text-[#f5cc2e]">Checking mobile number availability...</p>
+                  )}
+                  {authPhoneCheck.status === 'taken' && (
+                    <p className="text-[11px] font-semibold text-rose-300">
+                      {authPhoneCheck.message}
+                    </p>
+                  )}
+                  {authPhoneCheck.status === 'available' && !authOtpSent && (
+                    <p className="text-[11px] font-semibold text-emerald-300">
+                      Mobile number available — click Send OTP to verify
+                    </p>
+                  )}
 
                   {authOtpSent && (
                     <div className="space-y-1.5 pt-0.5">
@@ -10346,13 +10444,19 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
 
                 <button
                   type="submit"
-                  disabled={authLoading || authUsernameCheck.status === 'taken' || authUsernameCheck.status === 'invalid'}
+                  disabled={
+                    authLoading ||
+                    authUsernameCheck.status === 'taken' ||
+                    authUsernameCheck.status === 'invalid' ||
+                    authPhoneCheck.status === 'taken'
+                  }
                   className={`w-full py-3 rounded-lg font-extrabold text-sm tracking-wider uppercase transition-colors disabled:opacity-60 disabled:cursor-not-allowed ${
                     authOtpSent &&
                     /^\d{4,6}$/.test(authOtpCode.trim()) &&
                     authUsername.trim() &&
                     authUsernameCheck.status !== 'taken' &&
                     authUsernameCheck.status !== 'invalid' &&
+                    authPhoneCheck.status !== 'taken' &&
                     authPassword.length >= 6
                       ? 'bg-[#f5cc2e] hover:bg-[#ffd94a] text-[#14120a]'
                       : 'bg-[#7f702d] hover:bg-[#938236] text-[#14120a]'

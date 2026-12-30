@@ -6719,6 +6719,12 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                                   } · ${u.branchCode}`
                                 : `${u.branchName} · ${u.branchCode}`}
                             </div>
+                            {isAdminRoot && u.role === 'CLIENT' && u.phone && (
+                              <div className="text-[11px] font-mono font-semibold text-sky-700 flex items-center gap-1 mt-0.5">
+                                <Phone className="w-3 h-3" />
+                                <span>{u.phone}</span>
+                              </div>
+                            )}
                           </td>
                           <td className="px-3 py-3 whitespace-nowrap">
                             <div className="flex flex-wrap items-center gap-1">

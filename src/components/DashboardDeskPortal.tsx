@@ -2509,7 +2509,6 @@ export const DashboardDeskPortal: React.FC<DashboardDeskPortalProps> = ({
                         <th className="px-3 py-3">ID</th>
                         <th className="px-3 py-3">USERNAME</th>
                         <th className="px-3 py-3">MASTER</th>
-                        <th className="px-3 py-3">MOBILE</th>
                         <th className="px-3 py-3">SITE</th>
                         <th className="px-3 py-3 text-right">DEPOSIT COUNT</th>
                         <th className="px-3 py-3">SOURCE</th>
@@ -2522,7 +2521,7 @@ export const DashboardDeskPortal: React.FC<DashboardDeskPortalProps> = ({
                     <tbody className="divide-y divide-slate-200 tabular-nums">
                       {filteredClientsList.length === 0 ? (
                         <tr>
-                          <td colSpan={12} className="py-8 text-center text-slate-500">
+                          <td colSpan={11} className="py-8 text-center text-slate-500">
                             No Clients found under Master {ownerMaster.username}.
                           </td>
                         </tr>
@@ -2535,7 +2534,6 @@ export const DashboardDeskPortal: React.FC<DashboardDeskPortalProps> = ({
                             <td className="px-3 py-2.5 font-semibold text-slate-700 whitespace-nowrap">
                               {ownerMaster.username}
                             </td>
-                            <td className="px-3 py-2.5 font-mono text-slate-600">{c.phone || '-'}</td>
                             <td className="px-3 py-2.5 text-slate-700 whitespace-nowrap">Winzilla Book</td>
                             <td className="px-3 py-2.5 text-right font-mono font-bold text-slate-800">
                               {c.depositCount ?? 0}

@@ -216,6 +216,7 @@ interface WinzillDatabase {
   diamondCallbackLogs?: DiamondCallbackLogItem[];
   settledMarkets?: Record<string, { winner: string; settledAt: string; settledBy: string }>;
   usedUsernames?: string[];
+  usedPhones?: string[];
 }
 
 interface BetnexRoundRecord {
@@ -980,6 +981,7 @@ function createSeedDatabase(): WinzillDatabase {
       },
     ],
     usedUsernames: ['sdmwinzilla'],
+    usedPhones: [],
     gameApis: [
       { sport: 'cricket', label: 'Cricket', enabled: true, endpointUrl: '', authType: 'bearer', authHeaderName: 'Authorization', apiKey: '', pollIntervalSec: 5, dataPath: 'data', lastSyncAt: null, lastStatus: 'unconfigured', lastMessage: 'Ready for your Cricket API endpoint' },
       { sport: 'football', label: 'Football', enabled: true, endpointUrl: '', authType: 'bearer', authHeaderName: 'Authorization', apiKey: '', pollIntervalSec: 5, dataPath: 'data', lastSyncAt: null, lastStatus: 'unconfigured', lastMessage: 'Ready for your Football API endpoint' },
@@ -1214,6 +1216,17 @@ function normalizeLoadedDb(parsed: Partial<WinzillDatabase>): {
           ? parsed.usedUsernames.map((u) => String(u || '').trim().toLowerCase()).filter(Boolean)
           : []),
         ...accounts.map((a) => String(a.username || '').trim().toLowerCase()).filter(Boolean),
+      ])
+    ),
+    usedPhones: Array.from(
+      new Set([
+        ...(Array.isArray(parsed.usedPhones)
+          ? parsed.usedPhones.map((p) => normalizeCanonicalPhone(String(p || ''))).filter(Boolean)
+          : []),
+        ...accounts
+          .filter((a) => a.role === 'CLIENT' && a.phone)
+          .map((a) => normalizeCanonicalPhone(String(a.phone || '')))
+          .filter(Boolean),
       ])
     ),
   };
@@ -2408,9 +2421,9 @@ function toPublicAccount(acc: StoredAccount): AccountPublic {
   };
 }
 
-function sanitizeAccountForAdmin(acc: StoredAccount): AccountPublic {
+function sanitizeAccountForAdmin(acc: StoredAccount, viewerRole?: UserRole): AccountPublic {
   const pub = toPublicAccount(acc);
-  if (acc.role === 'CLIENT') {
+  if (acc.role === 'CLIENT' && viewerRole !== 'SDM') {
     const { phone: _hiddenPhone, otpChannel: _hiddenChannel, ...safe } = pub;
     return safe;
   }
@@ -2418,6 +2431,52 @@ function sanitizeAccountForAdmin(acc: StoredAccount): AccountPublic {
 }
 
 const RESERVED_SYSTEM_USERNAMES = new Set(['demouser', 'demo', 'admin', 'sdm', 'superadmin', 'root', 'system']);
+
+function normalizeCanonicalPhone(rawPhoneOrFull: string, countryCode = '+91'): string {
+  const trimmed = String(rawPhoneOrFull || '').trim();
+  if (!trimmed) return '';
+  const digits = trimmed.replace(/\D/g, '');
+  if (!digits) return '';
+  if (trimmed.startsWith('+')) {
+    return `+${digits}`;
+  }
+  const ccDigits = String(countryCode || '+91').replace(/\D/g, '') || '91';
+  if (ccDigits === '91') {
+    const ten =
+      digits.length === 12 && digits.startsWith('91')
+        ? digits.slice(2)
+        : digits.length === 11 && digits.startsWith('0')
+        ? digits.slice(1)
+        : digits;
+    return `+91${ten}`;
+  }
+  return `+${ccDigits}${digits}`;
+}
+
+function isPhoneAlreadyUsed(rawPhoneOrFull: string, countryCode = '+91'): boolean {
+  const canonical = normalizeCanonicalPhone(rawPhoneOrFull, countryCode);
+  if (!canonical) return false;
+  if (
+    db.accounts.some(
+      (a) => a.role === 'CLIENT' && a.phone && normalizeCanonicalPhone(a.phone) === canonical
+    )
+  ) {
+    return true;
+  }
+  if (Array.isArray(db.usedPhones) && db.usedPhones.includes(canonical)) {
+    return true;
+  }
+  return false;
+}
+
+function registerUsedPhone(rawPhoneOrFull: string, countryCode = '+91'): void {
+  const canonical = normalizeCanonicalPhone(rawPhoneOrFull, countryCode);
+  if (!canonical) return;
+  if (!Array.isArray(db.usedPhones)) db.usedPhones = [];
+  if (!db.usedPhones.includes(canonical)) {
+    db.usedPhones.push(canonical);
+  }
+}
 
 function isUsernameAlreadyUsed(rawUsername: string): boolean {
   const norm = String(rawUsername || '').trim().toLowerCase();
@@ -3882,7 +3941,7 @@ async function startServer(): Promise<void> {
     { code: string; channel: 'SMS'; expiresAt: number; attempts: number; lastSentAt: number }
   >();
 
-  // Instant Username Availability Check (Client Sign Up — prevents reusing any registered username)
+  // Instant Username & Mobile Availability Check (Client Sign Up — blocks reusing either one)
   app.get('/api/client/auth/check-username', (req, res) => {
     const username = String(req.query?.username || '').trim().toLowerCase();
     if (!/^[a-z0-9_]{3,24}$/.test(username)) {
@@ -3900,6 +3959,48 @@ async function startServer(): Promise<void> {
       return;
     }
     res.json({ available: true });
+  });
+
+  app.get('/api/client/auth/check-availability', (req, res) => {
+    const username = String(req.query?.username || '').trim().toLowerCase();
+    const countryCode = String(req.query?.countryCode || '+91').trim();
+    const rawPhone = String(req.query?.phone || '').replace(/\D/g, '');
+
+    let usernameAvailable = true;
+    let usernameError: string | undefined;
+    if (username) {
+      if (!/^[a-z0-9_]{3,24}$/.test(username)) {
+        usernameAvailable = false;
+        usernameError = 'Username must be 3-24 lowercase letters, numbers, or underscores.';
+      } else if (isUsernameAlreadyUsed(username)) {
+        usernameAvailable = false;
+        usernameError = 'This username is already taken. Once an ID is created with a username, it cannot be used again.';
+      }
+    }
+
+    let phoneAvailable = true;
+    let phoneError: string | undefined;
+    if (rawPhone) {
+      const validPhone =
+        countryCode === '+91' ? /^[6-9]\d{9}$/.test(rawPhone) : rawPhone.length >= 8 && rawPhone.length <= 15;
+      if (!validPhone) {
+        phoneAvailable = false;
+        phoneError =
+          countryCode === '+91'
+            ? 'Please enter a valid 10-digit Indian mobile number.'
+            : 'Please enter a valid mobile number (8-15 digits).';
+      } else if (isPhoneAlreadyUsed(rawPhone, countryCode)) {
+        phoneAvailable = false;
+        phoneError = 'This mobile number is already registered with another ID and cannot be used again.';
+      }
+    }
+
+    res.json({
+      usernameAvailable,
+      ...(usernameError ? { usernameError } : {}),
+      phoneAvailable,
+      ...(phoneError ? { phoneError } : {}),
+    });
   });
 
   // Send real 4-digit SMS OTP for Client Sign Up via Renflair SMS Gateway
@@ -3941,7 +4042,14 @@ async function startServer(): Promise<void> {
       return;
     }
 
-    const fullPhone = `${countryCode}${rawPhone}`;
+    if (isPhoneAlreadyUsed(rawPhone, countryCode)) {
+      res.status(409).json({
+        error: 'This mobile number is already registered with another ID and cannot be used again.',
+      });
+      return;
+    }
+
+    const fullPhone = normalizeCanonicalPhone(rawPhone, countryCode);
     const existingOtp = pendingSignupOtps.get(fullPhone);
     if (existingOtp && Date.now() - existingOtp.lastSentAt < 30 * 1000) {
       const waitSec = Math.ceil((30 * 1000 - (Date.now() - existingOtp.lastSentAt)) / 1000);
@@ -4075,7 +4183,7 @@ async function startServer(): Promise<void> {
       return;
     }
 
-    const fullPhone = `${countryCode}${rawPhone}`;
+    const fullPhone = normalizeCanonicalPhone(rawPhone, countryCode);
     const record = pendingSignupOtps.get(fullPhone);
     if (!record || record.expiresAt < Date.now()) {
       pendingSignupOtps.delete(fullPhone);
@@ -4102,6 +4210,12 @@ async function startServer(): Promise<void> {
     if (isUsernameAlreadyUsed(username)) {
       res.status(409).json({
         error: 'This username is already registered. Once an ID is created with a username, it cannot be used again.',
+      });
+      return;
+    }
+    if (isPhoneAlreadyUsed(rawPhone, countryCode)) {
+      res.status(409).json({
+        error: 'This mobile number is already registered with another ID and cannot be used again.',
       });
       return;
     }
@@ -4169,7 +4283,7 @@ async function startServer(): Promise<void> {
       betLocked: false,
       userLocked: false,
       enabledSports: [...targetBranch.enabledSports],
-      phone: `${countryCode}${rawPhone}`,
+      phone: fullPhone,
       otpChannel,
       createdAt: new Date().toISOString(),
       passwordHash: hashPassword(password),
@@ -4177,6 +4291,7 @@ async function startServer(): Promise<void> {
 
     db.accounts.push(newClient);
     registerUsedUsername(newClient.username);
+    registerUsedPhone(fullPhone);
     db.history.unshift({
       id: `hist-${Date.now()}`,
       accountId: newClient.id,
@@ -5554,11 +5669,13 @@ async function startServer(): Promise<void> {
     addAncestors(ownerAccount);
     if (caller.role === 'DASHBOARD') addAncestors(caller);
 
-    const visibleAccounts = db.accounts.filter((a) => visibleIds.has(a.id)).map(sanitizeAccountForAdmin);
+    const visibleAccounts = db.accounts
+      .filter((a) => visibleIds.has(a.id))
+      .map((a) => sanitizeAccountForAdmin(a, caller.role));
     const uplineNodes = db.accounts
       .filter((a) => uplineAncestorIds.has(a.id) && !visibleIds.has(a.id))
       .map((a) => {
-        const pub = sanitizeAccountForAdmin(a);
+        const pub = sanitizeAccountForAdmin(a, caller.role);
         return {
           ...pub,
           paymentDetails: undefined,
@@ -5569,9 +5686,12 @@ async function startServer(): Promise<void> {
     const isMasterCaller = caller.role === 'SM' || caller.role === 'M' || caller.role === 'BR';
     const primaryDash = caller.role === 'DASHBOARD' ? resolvePrimaryDashboard(caller) : null;
     res.json({
-      caller: sanitizeAccountForAdmin(caller),
-      ownerMaster: caller.role === 'DASHBOARD' ? sanitizeAccountForAdmin(ownerAccount) : sanitizeAccountForAdmin(caller),
-      primaryDashboard: primaryDash ? sanitizeAccountForAdmin(primaryDash) : undefined,
+      caller: sanitizeAccountForAdmin(caller, caller.role),
+      ownerMaster:
+        caller.role === 'DASHBOARD'
+          ? sanitizeAccountForAdmin(ownerAccount, caller.role)
+          : sanitizeAccountForAdmin(caller, caller.role),
+      primaryDashboard: primaryDash ? sanitizeAccountForAdmin(primaryDash, caller.role) : undefined,
       uplineNodes,
       defaultSessionExpiryMinutes: db.defaultSessionExpiryMinutes ?? 720,
       hasSdmRecoveryKey: Boolean(db.sdmRecoveryHash),
@@ -5854,9 +5974,9 @@ async function startServer(): Promise<void> {
     saveDatabase();
     res.json({
       request: dwReq,
-      callerAccount: sanitizeAccountForAdmin(caller),
-      poolAccount: sanitizeAccountForAdmin(poolAccount),
-      clientAccount: sanitizeAccountForAdmin(client),
+      callerAccount: sanitizeAccountForAdmin(caller, caller.role),
+      poolAccount: sanitizeAccountForAdmin(poolAccount, caller.role),
+      clientAccount: sanitizeAccountForAdmin(client, caller.role),
       refillBonus: refillBonusResult || undefined,
     });
   });
@@ -5992,8 +6112,8 @@ async function startServer(): Promise<void> {
     saveDatabase();
     res.json({
       request: reqItem,
-      poolAccount: sanitizeAccountForAdmin(poolAccount),
-      clientAccount: sanitizeAccountForAdmin(client),
+      poolAccount: sanitizeAccountForAdmin(poolAccount, caller.role),
+      clientAccount: sanitizeAccountForAdmin(client, caller.role),
       refillBonus: refillBonusResult,
     });
   });
@@ -6098,7 +6218,11 @@ async function startServer(): Promise<void> {
       createdAt: now,
     });
     saveDatabase();
-    res.json({ request: reqItem, poolAccount: sanitizeAccountForAdmin(poolAccount), clientAccount: sanitizeAccountForAdmin(client) });
+    res.json({
+      request: reqItem,
+      poolAccount: sanitizeAccountForAdmin(poolAccount, caller.role),
+      clientAccount: sanitizeAccountForAdmin(client, caller.role),
+    });
   });
 
   // Remove Pending Deposit UTR (moves to Removed UTR List)
@@ -6851,6 +6975,10 @@ async function startServer(): Promise<void> {
       res.status(409).json({ error: 'Username already exists or was previously used.' });
       return;
     }
+    if (role === 'CLIENT' && phone && isPhoneAlreadyUsed(phone)) {
+      res.status(409).json({ error: 'This mobile number is already registered with another ID.' });
+      return;
+    }
 
     // Validate optional linked Dashboard creation when SDM creates a Master
     const connectDashUsername =
@@ -7041,11 +7169,12 @@ async function startServer(): Promise<void> {
       createdAt: now,
     });
     registerUsedUsername(newAcc.username);
+    if (role === 'CLIENT' && phone) registerUsedPhone(phone);
     if (linkedDashboard) registerUsedUsername(linkedDashboard.username);
     saveDatabase();
     res.json({
-      account: sanitizeAccountForAdmin(newAcc),
-      ...(linkedDashboard ? { linkedDashboard: sanitizeAccountForAdmin(linkedDashboard) } : {}),
+      account: sanitizeAccountForAdmin(newAcc, caller.role),
+      ...(linkedDashboard ? { linkedDashboard: sanitizeAccountForAdmin(linkedDashboard, caller.role) } : {}),
     });
   });
 
@@ -7171,7 +7300,7 @@ async function startServer(): Promise<void> {
       createdAt: new Date().toISOString(),
     });
     saveDatabase();
-    res.json({ account: sanitizeAccountForAdmin(target) });
+    res.json({ account: sanitizeAccountForAdmin(target, caller.role) });
   });
 
   // Update Basic Detail profile — ONLY SDM (Masters & Dashboard Desks have read-only profile access)
@@ -7217,7 +7346,7 @@ async function startServer(): Promise<void> {
       createdAt: new Date().toISOString(),
     });
     saveDatabase();
-    res.json({ account: sanitizeAccountForAdmin(target) });
+    res.json({ account: sanitizeAccountForAdmin(target, caller.role) });
   });
 
   // Self Password Change for ALL authenticated roles (SDM, Master, Dashboard, Multi-Login, Client)
@@ -8282,9 +8411,9 @@ async function startServer(): Promise<void> {
     });
     saveDatabase();
     res.json({
-      account: sanitizeAccountForAdmin(target),
-      caller: sanitizeAccountForAdmin(caller),
-      poolAccount: sanitizeAccountForAdmin(poolAccount),
+      account: sanitizeAccountForAdmin(target, caller.role),
+      caller: sanitizeAccountForAdmin(caller, caller.role),
+      poolAccount: sanitizeAccountForAdmin(poolAccount, caller.role),
     });
   });
 
