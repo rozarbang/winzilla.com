@@ -19032,8 +19032,6 @@ async function startServer(): Promise<void> {
         'winnerId',
         'winner_id',
         'winnerSelectionId',
-        'selectionId',
-        'selection_id',
         'winnerName',
         'winner_name',
         'winnerTeam',
@@ -19044,7 +19042,7 @@ async function startServer(): Promise<void> {
         const val = node[wk];
         if (val !== undefined && val !== null && (typeof val === 'string' || typeof val === 'number')) {
           const s = String(val).trim();
-          if (s) {
+          if (s && s !== '0') {
             explicitWinners.push(s);
             textCandidates.push(s);
           }
@@ -19053,21 +19051,16 @@ async function startServer(): Promise<void> {
       for (const k of [
         'result',
         'win',
-        'nat',
         'desc',
         'msg',
         'message',
         'summary',
-        'status',
-        'match_status',
-        'matchStatus',
-        'marketStatus',
         'outcome',
       ]) {
         const val = node[k];
         if (val !== undefined && val !== null && (typeof val === 'string' || typeof val === 'number')) {
           const s = String(val).trim();
-          if (s) textCandidates.push(s);
+          if (s && s !== '0') textCandidates.push(s);
         }
       }
       for (const nk of ['data', 't1', 'result', 'results', 'matchResult', 'winnerInfo']) {
@@ -19161,26 +19154,39 @@ async function startServer(): Promise<void> {
       };
       return score(a) - score(b);
     });
+    const SETTLED_STATUS_SET = new Set([
+      'SETTLE',
+      'SETTLED',
+      'RESULT',
+      'RESULT_DECLARED',
+      'DECLARED',
+      'CLOSED',
+      'COMPLETE',
+      'COMPLETED',
+      'FINISHED',
+      'DONE',
+    ]);
+    const UNSETTLED_STATUS_SET = new Set([
+      'OPEN',
+      'ACTIVE',
+      'LIVE',
+      'INPLAY',
+      'IN_PLAY',
+      'SUSPENDED',
+      'PENDING',
+      'INACTIVE',
+      'LOCKED',
+      'UPCOMING',
+      'SCHEDULED',
+      'BALL RUNNING',
+    ]);
     for (const mr of moBmMarketRows) {
       const mSt = String(mr.status ?? mr.gstatus ?? mr.marketStatus ?? '').toUpperCase().trim();
       if (VOID_RESULT_TERMS.has(mSt)) {
         return { decided: true, isVoid: true, rawWinnerCandidates: [...textCandidates, mSt] };
       }
-      if (
-        mSt &&
-        ![
-          'SETTLE',
-          'SETTLED',
-          'RESULT',
-          'RESULT_DECLARED',
-          'DECLARED',
-          'CLOSED',
-          'COMPLETE',
-          'COMPLETED',
-          'FINISHED',
-          'DONE',
-        ].includes(mSt)
-      ) {
+      // Require an explicit settled status on Diamond markets[] rows — never settle empty/OPEN/LIVE/SUSPENDED rows
+      if (!mSt || !SETTLED_STATUS_SET.has(mSt)) {
         continue;
       }
       const wName = mr.winnerName ?? mr.winner_name ?? mr.winner;
@@ -19191,12 +19197,36 @@ async function startServer(): Promise<void> {
         const matched = resolveDiamondWinnerFromCandidates([s], runners, openBets, true);
         if (matched) return { decided: true, isVoid: false, winnerRunner: matched, rawWinnerCandidates: [...textCandidates, s] };
       }
-      if (wId !== undefined && wId !== null && String(wId).trim()) {
+      if (wId !== undefined && wId !== null && String(wId).trim() && String(wId).trim() !== '0') {
         const s = String(wId).trim();
         if (s === '-1') return { decided: true, isVoid: true, rawWinnerCandidates: [...textCandidates, s] };
         const matched = resolveDiamondWinnerFromCandidates([s], runners, openBets, false);
         if (matched) return { decided: true, isVoid: false, winnerRunner: matched, rawWinnerCandidates: [...textCandidates, s] };
       }
+    }
+
+    // If upstream returned a markets[] array (e.g. /api/v/get_result) and no MO/BM row was explicitly settled,
+    // NEVER fall through to generic top-level fields.
+    if (moBmMarketRows.length > 0) {
+      return { decided: false, isVoid: false, rawWinnerCandidates: textCandidates };
+    }
+
+    // Refuse fallback parsing on live/unsettled single-object payloads (e.g., gamedataPrivate or OPEN status objects)
+    const rootNode = payload.data && typeof payload.data === 'object' && !Array.isArray(payload.data) ? payload.data : payload;
+    const topStatus = String(
+      rootNode?.status ?? rootNode?.gstatus ?? rootNode?.marketStatus ?? rootNode?.matchStatus ?? rootNode?.match_status ?? ''
+    )
+      .toUpperCase()
+      .trim();
+    if (
+      UNSETTLED_STATUS_SET.has(topStatus) ||
+      topStatus.includes('BALL') ||
+      Array.isArray(rootNode?.t1) ||
+      Array.isArray(rootNode?.t2) ||
+      Array.isArray(rootNode?.t3) ||
+      Array.isArray(rootNode?.markets)
+    ) {
+      return { decided: false, isVoid: false, rawWinnerCandidates: textCandidates };
     }
 
     for (const raw of textCandidates) {
@@ -19206,14 +19236,18 @@ async function startServer(): Promise<void> {
       }
     }
 
-    const winnerFromExplicit = resolveDiamondWinnerFromCandidates(explicitWinners, runners, openBets, true);
-    if (winnerFromExplicit) {
-      return { decided: true, isVoid: false, winnerRunner: winnerFromExplicit, rawWinnerCandidates: textCandidates };
+    if (explicitWinners.length > 0 && (!topStatus || topStatus === 'TRUE' || SETTLED_STATUS_SET.has(topStatus))) {
+      const winnerFromExplicit = resolveDiamondWinnerFromCandidates(explicitWinners, runners, openBets, true);
+      if (winnerFromExplicit) {
+        return { decided: true, isVoid: false, winnerRunner: winnerFromExplicit, rawWinnerCandidates: textCandidates };
+      }
     }
 
-    const winnerFromText = resolveDiamondWinnerFromCandidates(textCandidates, runners, openBets, false);
-    if (winnerFromText) {
-      return { decided: true, isVoid: false, winnerRunner: winnerFromText, rawWinnerCandidates: textCandidates };
+    if (SETTLED_STATUS_SET.has(topStatus)) {
+      const winnerFromText = resolveDiamondWinnerFromCandidates(textCandidates, runners, openBets, false);
+      if (winnerFromText) {
+        return { decided: true, isVoid: false, winnerRunner: winnerFromText, rawWinnerCandidates: textCandidates };
+      }
     }
 
     return { decided: false, isVoid: false, rawWinnerCandidates: textCandidates };
@@ -19521,7 +19555,7 @@ async function startServer(): Promise<void> {
         return { decided: true, isVoid: true };
       }
       if (
-        mSt &&
+        !mSt ||
         ![
           'SETTLE',
           'SETTLED',
@@ -19545,7 +19579,7 @@ async function startServer(): Promise<void> {
         const matched = resolveDiamondWinnerFromCandidates([s], runners, openBets, true);
         if (matched) return { decided: true, isVoid: false, winnerRunner: matched };
       }
-      if (wId !== undefined && wId !== null && String(wId).trim()) {
+      if (wId !== undefined && wId !== null && String(wId).trim() && String(wId).trim() !== '0') {
         const s = String(wId).trim();
         if (s === '-1') return { decided: true, isVoid: true };
         const matched = resolveDiamondWinnerFromCandidates([s], runners, openBets, false);
@@ -19952,7 +19986,10 @@ async function startServer(): Promise<void> {
           ? !isDistinctSubMarketBet || moRec.winner === '__VOID__' || b.status === 'OPEN'
           : moRec.winner === '__VOID__' || b.status === 'OPEN')
       ) {
-        if (moRec.settledAt && b.placedAt && Date.parse(b.placedAt) > Date.parse(moRec.settledAt)) {
+        if (
+          (moRec.settledAt && b.placedAt && Date.parse(b.placedAt) >= Date.parse(moRec.settledAt)) ||
+          (matchObjForSweep && matchObjForSweep.isLive && !matchObjForSweep.betLocked)
+        ) {
           delete settledMap[moKey];
           dirty = true;
           continue;
@@ -19971,7 +20008,7 @@ async function startServer(): Promise<void> {
         const fKey = `${b.matchId}::FANCY::${sKey}`;
         const fRec = settledMap[fKey];
         if (fRec) {
-          if (fRec.settledAt && b.placedAt && Date.parse(b.placedAt) > Date.parse(fRec.settledAt)) {
+          if (fRec.settledAt && b.placedAt && Date.parse(b.placedAt) >= Date.parse(fRec.settledAt)) {
             delete settledMap[fKey];
             dirty = true;
             continue;
@@ -20270,7 +20307,8 @@ async function startServer(): Promise<void> {
           (openMoBmBets.length > 0 && !(match?.runners?.some((r) => r.selectionId)))
             ? await diamondFetchJson('/api/v/gamedataPrivate', { etId: sid, gmid })
             : null;
-        const candidatePayload = resHasUseful ? resObj.data : gdObj?.ok ? gdObj.data : resObj.ok ? resObj.data : null;
+        // Never feed live odds (/api/v/gamedataPrivate) into result parsers — only official /api/v/get_result payloads!
+        const officialResultPayload = resHasUseful ? resObj.data : null;
 
         // Enrich runners with selectionIds from gamedataPrivate if missing
         let runnersList: Array<{ name: string; selectionId?: string }> = match?.runners?.length
@@ -20292,8 +20330,8 @@ async function startServer(): Promise<void> {
           runnersList = Array.from(new Set(openMoBmBets.map((b) => b.runnerName))).map((name) => ({ name }));
         }
 
-        const decision = candidatePayload
-          ? parseDiamondOfficialResult(candidatePayload, runnersList, [...openMoBmBets, ...openFancyBets])
+        const decision = officialResultPayload
+          ? parseDiamondOfficialResult(officialResultPayload, runnersList, [...openMoBmBets, ...openFancyBets])
           : { decided: false, isVoid: false, rawWinnerCandidates: [] };
 
         const titleLeagueBlobPre = `${match?.title || openMoBmBets[0]?.matchTitle || openFancyBets[0]?.matchTitle || ''} ${match?.league || ''}`;
@@ -20547,19 +20585,19 @@ async function startServer(): Promise<void> {
               )
             );
 
-            let fRes = candidatePayload
-              ? parseDiamondFancyResult(candidatePayload, sKey, fancyIds, false)
+            let fRes = officialResultPayload
+              ? parseDiamondFancyResult(officialResultPayload, sKey, fancyIds, false)
               : { decided: false, isVoid: false };
 
             // Query per-session /api/v/get_result with specific fancy mid ONLY with strict name/ID matching
             // (Diamond ignores `mid` and returns the full match market list)
-            if (!fRes.decided && fancyIds.length > 0 && !candidatePayload) {
+            if (!fRes.decided && fancyIds.length > 0 && !officialResultPayload) {
               for (const fMid of fancyIds.slice(0, 2)) {
                 if (fMid === gmid || fMid.startsWith('dm-f-')) continue;
                 let midPayload = fancyMidResultCache.get(fMid);
                 if (midPayload === undefined) {
                   const midRes = await fetchDiamondResultPayload(sid, gmid, fMid);
-                  midPayload = midRes.ok ? midRes.data : null;
+                  midPayload = midRes.ok && hasUsefulDiamondResultData(midRes.data) ? midRes.data : null;
                   fancyMidResultCache.set(fMid, midPayload);
                 }
                 if (midPayload) {
@@ -21317,19 +21355,12 @@ async function startServer(): Promise<void> {
                 ? await fetchDiamondResultPayload(sid, gmid, primaryMarketId)
                 : null;
             const resMidUseful = Boolean(resMidObj?.ok && hasUsefulDiamondResultData(resMidObj.data));
-            const gdObj =
-              !resUseful && !resMidUseful
-                ? await diamondFetchJson('/api/v/gamedataPrivate', { etId: sid, gmid })
-                : null;
+            // Never verify settlement against live odds (/api/v/gamedataPrivate) — only official /api/v/get_result!
             const verifyPayload = resUseful
               ? resObj.data
               : resMidUseful
                 ? resMidObj?.data
-                : gdObj?.ok
-                  ? gdObj.data
-                  : resObj.ok
-                    ? resObj.data
-                    : null;
+                : null;
             upstreamVerifyPayload = verifyPayload;
 
             if (verifyPayload) {
