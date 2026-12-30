@@ -1151,9 +1151,9 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
       const rawRemark = String(entry.remark || entry.type || '');
       const remarkUp = rawRemark.toUpperCase();
 
-      // Skip unrealized bet escrow holds and auto-hedge escrow releases
       if (t === 'BET_PLACED' || cp === 'EXCHANGE_ESCROW') {
-        return null;
+        const debit = Math.max(0, Math.round((Number(entry.debit) || Number(entry.credit) || 0) * 100) / 100);
+        return { entry, credit: 0, debit, remark: rawRemark };
       }
       if (cp === 'EXCHANGE_CASHOUT' && t !== 'BET_SETTLED') {
         return null;

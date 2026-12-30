@@ -4862,6 +4862,21 @@ async function startServer(): Promise<void> {
         acc.chips = walletCheck.remainingAvailableBalance;
         acc.exposure = walletCheck.updatedTotalExposure;
         trackRealMoneyWagerAndUnlockBonus(acc, stake, `Sports Bet (${match.title})`);
+
+        const sportLabel = match.sport.charAt(0).toUpperCase() + match.sport.slice(1);
+        const marketLabel = resolvedMarketTitle || (marketType === 'BM' ? 'Bookmaker' : marketType === 'FANCY' ? 'Fancy' : 'Match Odds');
+        db.ledger.unshift({
+          id: `led-${Date.now()}-bet-${bet.id}`,
+          accountId: acc.id,
+          username: acc.username,
+          type: 'BET_PLACED',
+          credit: 0,
+          debit: stake,
+          balanceAfter: acc.chips,
+          remark: `${sportLabel} / ${match.title} / ${marketLabel} / ${canonicalRunnerName} (${side} ${stake} @ ${odds})`,
+          counterparty: 'EXCHANGE_ESCROW',
+          createdAt: bet.placedAt,
+        });
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Unable to place bet.';
@@ -12919,13 +12934,16 @@ async function startServer(): Promise<void> {
     const isActiveStatus = (raw: unknown): boolean => {
       const st = String(raw ?? '').trim().toUpperCase();
       return (
+        st === '' ||
         st === 'ACTIVE' ||
         st === 'OPEN' ||
         st === 'LIVE' ||
         st === 'PLAY' ||
         st === '1' ||
         st === 'TRUE' ||
-        st === 'MATCH_OPEN'
+        st === 'MATCH_OPEN' ||
+        st === 'RUNNING' ||
+        st === 'BALL RUNNING'
       );
     };
 
