@@ -9280,8 +9280,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           };
 
           const computeRunnerExposure = (targetBets: BetRecord[], runnerName: string) => {
+            const norm = runnerName.replace(/\s+/g, ' ').trim().toLowerCase();
             const matched = targetBets.filter(
-              (b) => b.status === 'MATCHED' && b.runnerName === runnerName
+              (b) => b.status === 'MATCHED' && b.runnerName.replace(/\s+/g, ' ').trim().toLowerCase() === norm
             );
             return matched.reduce((sum, b) => sum + (b.liability || 0), 0);
           };
@@ -9750,11 +9751,27 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                     const moOpen = openBets.filter((b) => b.marketType === 'MO');
                     const bmOpen = openBets.filter((b) => b.marketType === 'BM');
                     const fancyOpen = openBets.filter((b) => b.marketType === 'FANCY');
-                    const knownMoNames = new Set(m.runners.map((r) => r.name));
-                    const extraMoNames = Array.from(
-                      new Set(moOpen.map((b) => b.runnerName).filter((n) => !knownMoNames.has(n)))
-                    );
-                    const moRows = [...m.runners.map((r) => r.name), ...extraMoNames];
+                    const normRunner = (s: string) => s.replace(/\s+/g, ' ').trim().toLowerCase();
+                    const knownMoNames = new Set(m.runners.map((r) => normRunner(r.name)));
+                    const extraMoNames: string[] = [];
+                    const seenExtra = new Set<string>();
+                    for (const b of moOpen) {
+                      const clean = b.runnerName.replace(/\s+/g, ' ').trim();
+                      const key = normRunner(clean);
+                      if (!knownMoNames.has(key) && !seenExtra.has(key)) {
+                        seenExtra.add(key);
+                        extraMoNames.push(clean);
+                      }
+                    }
+                    const moRows: string[] = [];
+                    const seenMoRows = new Set<string>();
+                    for (const rawName of [...m.runners.map((r) => r.name.replace(/\s+/g, ' ').trim()), ...extraMoNames]) {
+                      const key = normRunner(rawName);
+                      if (!seenMoRows.has(key)) {
+                        seenMoRows.add(key);
+                        moRows.push(rawName);
+                      }
+                    }
                     const bmRunnerGroups = Array.from(new Set(bmOpen.map((b) => b.runnerName)));
                     const fancyRunnerGroups = Array.from(new Set(fancyOpen.map((b) => b.runnerName)));
                     return (
@@ -9829,7 +9846,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                               </thead>
                               <tbody className="divide-y divide-slate-100">
                                 {moRows.map((runnerName) => {
-                                  const rBets = moOpen.filter((b) => b.runnerName === runnerName);
+                                  const rKey = normRunner(runnerName);
+                                  const rBets = moOpen.filter((b) => normRunner(b.runnerName) === rKey);
                                   const rExp = rBets.reduce((s, b) => s + (b.liability || 0), 0);
                                   return (
                                     <tr key={runnerName}>
