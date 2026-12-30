@@ -215,6 +215,7 @@ interface WinzillDatabase {
   nexxProcessedSerials?: string[];
   diamondCallbackLogs?: DiamondCallbackLogItem[];
   settledMarkets?: Record<string, { winner: string; settledAt: string; settledBy: string }>;
+  usedUsernames?: string[];
 }
 
 interface BetnexRoundRecord {
@@ -978,6 +979,7 @@ function createSeedDatabase(): WinzillDatabase {
         passwordHash: hashPassword(DEFAULT_SDM_PASSWORD),
       },
     ],
+    usedUsernames: ['sdmwinzilla'],
     gameApis: [
       { sport: 'cricket', label: 'Cricket', enabled: true, endpointUrl: '', authType: 'bearer', authHeaderName: 'Authorization', apiKey: '', pollIntervalSec: 5, dataPath: 'data', lastSyncAt: null, lastStatus: 'unconfigured', lastMessage: 'Ready for your Cricket API endpoint' },
       { sport: 'football', label: 'Football', enabled: true, endpointUrl: '', authType: 'bearer', authHeaderName: 'Authorization', apiKey: '', pollIntervalSec: 5, dataPath: 'data', lastSyncAt: null, lastStatus: 'unconfigured', lastMessage: 'Ready for your Football API endpoint' },
@@ -1206,6 +1208,14 @@ function normalizeLoadedDb(parsed: Partial<WinzillDatabase>): {
     diamondCallbackLogs: Array.isArray(parsed.diamondCallbackLogs)
       ? parsed.diamondCallbackLogs.slice(0, 50)
       : [],
+    usedUsernames: Array.from(
+      new Set([
+        ...(Array.isArray(parsed.usedUsernames)
+          ? parsed.usedUsernames.map((u) => String(u || '').trim().toLowerCase()).filter(Boolean)
+          : []),
+        ...accounts.map((a) => String(a.username || '').trim().toLowerCase()).filter(Boolean),
+      ])
+    ),
   };
   return {
     merged,
@@ -2396,6 +2406,35 @@ function toPublicAccount(acc: StoredAccount): AccountPublic {
           : []
         : undefined,
   };
+}
+
+function sanitizeAccountForAdmin(acc: StoredAccount): AccountPublic {
+  const pub = toPublicAccount(acc);
+  if (acc.role === 'CLIENT') {
+    const { phone: _hiddenPhone, otpChannel: _hiddenChannel, ...safe } = pub;
+    return safe;
+  }
+  return pub;
+}
+
+const RESERVED_SYSTEM_USERNAMES = new Set(['demouser', 'demo', 'admin', 'sdm', 'superadmin', 'root', 'system']);
+
+function isUsernameAlreadyUsed(rawUsername: string): boolean {
+  const norm = String(rawUsername || '').trim().toLowerCase();
+  if (!norm) return false;
+  if (RESERVED_SYSTEM_USERNAMES.has(norm)) return true;
+  if (db.accounts.some((a) => String(a.username || '').trim().toLowerCase() === norm)) return true;
+  if (Array.isArray(db.usedUsernames) && db.usedUsernames.includes(norm)) return true;
+  return false;
+}
+
+function registerUsedUsername(rawUsername: string): void {
+  const norm = String(rawUsername || '').trim().toLowerCase();
+  if (!norm) return;
+  if (!Array.isArray(db.usedUsernames)) db.usedUsernames = [];
+  if (!db.usedUsernames.includes(norm)) {
+    db.usedUsernames.push(norm);
+  }
 }
 
 function maskKey(key: string): string {
@@ -3843,6 +3882,26 @@ async function startServer(): Promise<void> {
     { code: string; channel: 'SMS'; expiresAt: number; attempts: number; lastSentAt: number }
   >();
 
+  // Instant Username Availability Check (Client Sign Up — prevents reusing any registered username)
+  app.get('/api/client/auth/check-username', (req, res) => {
+    const username = String(req.query?.username || '').trim().toLowerCase();
+    if (!/^[a-z0-9_]{3,24}$/.test(username)) {
+      res.json({
+        available: false,
+        error: 'Username must be 3-24 lowercase letters, numbers, or underscores.',
+      });
+      return;
+    }
+    if (isUsernameAlreadyUsed(username)) {
+      res.json({
+        available: false,
+        error: 'This username is already taken. Once an ID is created with a username, it cannot be used again.',
+      });
+      return;
+    }
+    res.json({ available: true });
+  });
+
   // Send real 4-digit SMS OTP for Client Sign Up via Renflair SMS Gateway
   app.post('/api/client/auth/send-otp', async (req, res) => {
     const ipKey = getClientIpKey(req);
@@ -3850,6 +3909,20 @@ async function startServer(): Promise<void> {
     if (!ipRl.allowed) {
       res.status(429).json({ error: `Too many OTP requests. Please wait ${ipRl.retryAfterSec}s.` });
       return;
+    }
+
+    const requestedUsername = String(req.body?.username || '').trim().toLowerCase();
+    if (requestedUsername) {
+      if (!/^[a-z0-9_]{3,24}$/.test(requestedUsername)) {
+        res.status(400).json({ error: 'Username must be 3-24 lowercase letters, numbers, or underscores.' });
+        return;
+      }
+      if (isUsernameAlreadyUsed(requestedUsername)) {
+        res.status(409).json({
+          error: 'This username is already taken. Once an ID is created with a username, it cannot be used again.',
+        });
+        return;
+      }
     }
 
     const countryCode = String(req.body?.countryCode || '+91').trim();
@@ -4026,8 +4099,10 @@ async function startServer(): Promise<void> {
     }
     pendingSignupOtps.delete(fullPhone);
 
-    if (db.accounts.some((a) => a.username.toLowerCase() === username)) {
-      res.status(409).json({ error: 'Username already exists.' });
+    if (isUsernameAlreadyUsed(username)) {
+      res.status(409).json({
+        error: 'This username is already registered. Once an ID is created with a username, it cannot be used again.',
+      });
       return;
     }
 
@@ -4101,6 +4176,7 @@ async function startServer(): Promise<void> {
     };
 
     db.accounts.push(newClient);
+    registerUsedUsername(newClient.username);
     db.history.unshift({
       id: `hist-${Date.now()}`,
       accountId: newClient.id,
@@ -5478,11 +5554,11 @@ async function startServer(): Promise<void> {
     addAncestors(ownerAccount);
     if (caller.role === 'DASHBOARD') addAncestors(caller);
 
-    const visibleAccounts = db.accounts.filter((a) => visibleIds.has(a.id)).map(toPublicAccount);
+    const visibleAccounts = db.accounts.filter((a) => visibleIds.has(a.id)).map(sanitizeAccountForAdmin);
     const uplineNodes = db.accounts
       .filter((a) => uplineAncestorIds.has(a.id) && !visibleIds.has(a.id))
       .map((a) => {
-        const pub = toPublicAccount(a);
+        const pub = sanitizeAccountForAdmin(a);
         return {
           ...pub,
           paymentDetails: undefined,
@@ -5493,9 +5569,9 @@ async function startServer(): Promise<void> {
     const isMasterCaller = caller.role === 'SM' || caller.role === 'M' || caller.role === 'BR';
     const primaryDash = caller.role === 'DASHBOARD' ? resolvePrimaryDashboard(caller) : null;
     res.json({
-      caller: toPublicAccount(caller),
-      ownerMaster: caller.role === 'DASHBOARD' ? toPublicAccount(ownerAccount) : toPublicAccount(caller),
-      primaryDashboard: primaryDash ? toPublicAccount(primaryDash) : undefined,
+      caller: sanitizeAccountForAdmin(caller),
+      ownerMaster: caller.role === 'DASHBOARD' ? sanitizeAccountForAdmin(ownerAccount) : sanitizeAccountForAdmin(caller),
+      primaryDashboard: primaryDash ? sanitizeAccountForAdmin(primaryDash) : undefined,
       uplineNodes,
       defaultSessionExpiryMinutes: db.defaultSessionExpiryMinutes ?? 720,
       hasSdmRecoveryKey: Boolean(db.sdmRecoveryHash),
@@ -5778,9 +5854,9 @@ async function startServer(): Promise<void> {
     saveDatabase();
     res.json({
       request: dwReq,
-      callerAccount: toPublicAccount(caller),
-      poolAccount: toPublicAccount(poolAccount),
-      clientAccount: toPublicAccount(client),
+      callerAccount: sanitizeAccountForAdmin(caller),
+      poolAccount: sanitizeAccountForAdmin(poolAccount),
+      clientAccount: sanitizeAccountForAdmin(client),
       refillBonus: refillBonusResult || undefined,
     });
   });
@@ -5916,8 +5992,8 @@ async function startServer(): Promise<void> {
     saveDatabase();
     res.json({
       request: reqItem,
-      poolAccount: toPublicAccount(poolAccount),
-      clientAccount: toPublicAccount(client),
+      poolAccount: sanitizeAccountForAdmin(poolAccount),
+      clientAccount: sanitizeAccountForAdmin(client),
       refillBonus: refillBonusResult,
     });
   });
@@ -6022,7 +6098,7 @@ async function startServer(): Promise<void> {
       createdAt: now,
     });
     saveDatabase();
-    res.json({ request: reqItem, poolAccount: toPublicAccount(poolAccount), clientAccount: toPublicAccount(client) });
+    res.json({ request: reqItem, poolAccount: sanitizeAccountForAdmin(poolAccount), clientAccount: sanitizeAccountForAdmin(client) });
   });
 
   // Remove Pending Deposit UTR (moves to Removed UTR List)
@@ -6771,8 +6847,8 @@ async function startServer(): Promise<void> {
       res.status(400).json({ error: pwErr });
       return;
     }
-    if (db.accounts.some((a) => a.username.toLowerCase() === username)) {
-      res.status(409).json({ error: 'Username already exists.' });
+    if (isUsernameAlreadyUsed(username)) {
+      res.status(409).json({ error: 'Username already exists or was previously used.' });
       return;
     }
 
@@ -6795,7 +6871,7 @@ async function startServer(): Promise<void> {
         res.status(400).json({ error: 'Connected Dashboard username must be 3-24 lowercase letters, numbers, or underscores.' });
         return;
       }
-      if (connectDashUsername === username || db.accounts.some((a) => a.username.toLowerCase() === connectDashUsername)) {
+      if (connectDashUsername === username || isUsernameAlreadyUsed(connectDashUsername)) {
         res.status(409).json({ error: 'Connected Dashboard username already exists.' });
         return;
       }
@@ -6964,10 +7040,12 @@ async function startServer(): Promise<void> {
       ip: req.ip || '127.0.0.1',
       createdAt: now,
     });
+    registerUsedUsername(newAcc.username);
+    if (linkedDashboard) registerUsedUsername(linkedDashboard.username);
     saveDatabase();
     res.json({
-      account: toPublicAccount(newAcc),
-      ...(linkedDashboard ? { linkedDashboard: toPublicAccount(linkedDashboard) } : {}),
+      account: sanitizeAccountForAdmin(newAcc),
+      ...(linkedDashboard ? { linkedDashboard: sanitizeAccountForAdmin(linkedDashboard) } : {}),
     });
   });
 
@@ -7093,7 +7171,7 @@ async function startServer(): Promise<void> {
       createdAt: new Date().toISOString(),
     });
     saveDatabase();
-    res.json({ account: toPublicAccount(target) });
+    res.json({ account: sanitizeAccountForAdmin(target) });
   });
 
   // Update Basic Detail profile — ONLY SDM (Masters & Dashboard Desks have read-only profile access)
@@ -7139,7 +7217,7 @@ async function startServer(): Promise<void> {
       createdAt: new Date().toISOString(),
     });
     saveDatabase();
-    res.json({ account: toPublicAccount(target) });
+    res.json({ account: sanitizeAccountForAdmin(target) });
   });
 
   // Self Password Change for ALL authenticated roles (SDM, Master, Dashboard, Multi-Login, Client)
@@ -8204,9 +8282,9 @@ async function startServer(): Promise<void> {
     });
     saveDatabase();
     res.json({
-      account: toPublicAccount(target),
-      caller: toPublicAccount(caller),
-      poolAccount: toPublicAccount(poolAccount),
+      account: sanitizeAccountForAdmin(target),
+      caller: sanitizeAccountForAdmin(caller),
+      poolAccount: sanitizeAccountForAdmin(poolAccount),
     });
   });
 

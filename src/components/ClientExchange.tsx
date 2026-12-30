@@ -347,8 +347,59 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
   const [authOtpSent, setAuthOtpSent] = useState(false);
   const [authOtpBusy, setAuthOtpBusy] = useState(false);
   const [authOtpStatus, setAuthOtpStatus] = useState('');
+  const [authUsernameCheck, setAuthUsernameCheck] = useState<{
+    status: 'idle' | 'checking' | 'available' | 'taken' | 'invalid';
+    message?: string;
+  }>({ status: 'idle' });
   const [authError, setAuthError] = useState('');
   const [authLoading, setAuthLoading] = useState(false);
+
+  useEffect(() => {
+    if (authModalMode !== 'signup') {
+      setAuthUsernameCheck({ status: 'idle' });
+      return;
+    }
+    const clean = authUsername.trim().toLowerCase();
+    if (!clean) {
+      setAuthUsernameCheck({ status: 'idle' });
+      return;
+    }
+    if (!/^[a-z0-9_]{3,24}$/.test(clean)) {
+      setAuthUsernameCheck({
+        status: 'invalid',
+        message: 'Username must be 3-24 lowercase letters, numbers, or underscores.',
+      });
+      return;
+    }
+    const controller = new AbortController();
+    setAuthUsernameCheck({ status: 'checking' });
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await fetch(`/api/client/auth/check-username?username=${encodeURIComponent(clean)}`, {
+          signal: controller.signal,
+        });
+        const data = (await res.json()) as { available?: boolean; error?: string };
+        if (!res.ok || !data.available) {
+          setAuthUsernameCheck({
+            status: 'taken',
+            message:
+              data.error ||
+              'This username is already taken. Once an ID is created with a username, it cannot be used again.',
+          });
+        } else {
+          setAuthUsernameCheck({ status: 'available', message: 'Username available' });
+        }
+      } catch (err) {
+        if ((err as Error)?.name !== 'AbortError') {
+          setAuthUsernameCheck({ status: 'idle' });
+        }
+      }
+    }, 280);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [authModalMode, authUsername]);
 
   // Deposit / Withdraw Modal & Saved Withdraw Bank Accounts (IMPS/NEFT)
   const [dwModalOpen, setDwModalOpen] = useState<'DEPOSIT' | 'WITHDRAW' | null>(null);
@@ -915,52 +966,358 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
   >(null);
   const [myMarketModalOpen, setMyMarketModalOpen] = useState(false);
   const pendingScrollMarketRef = useRef<string | null>(null);
-  const [statementFilter, setStatementFilter] = useState<'ALL' | 'DEPOSIT' | 'WITHDRAW' | 'BET'>('ALL');
+  type StatementCategory = 'ALL' | 'SPORTS' | 'CASINO' | 'DEPOSIT' | 'WITHDRAW';
+  const toLocalDateInput = (d: Date): string => {
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  };
+  const defaultStmtDates = useMemo(() => {
+    const end = new Date();
+    const start = new Date(end.getTime() - 30 * 24 * 60 * 60 * 1000);
+    return { from: toLocalDateInput(start), to: toLocalDateInput(end) };
+  }, []);
+  const [statementDraftFrom, setStatementDraftFrom] = useState<string>(() => defaultStmtDates.from);
+  const [statementDraftTo, setStatementDraftTo] = useState<string>(() => defaultStmtDates.to);
+  const [statementDraftCategory, setStatementDraftCategory] = useState<StatementCategory>('ALL');
+  const [statementAppliedFrom, setStatementAppliedFrom] = useState<string>(() => defaultStmtDates.from);
+  const [statementAppliedTo, setStatementAppliedTo] = useState<string>(() => defaultStmtDates.to);
+  const [statementAppliedCategory, setStatementAppliedCategory] = useState<StatementCategory>('ALL');
+  const [statementPageSize, setStatementPageSize] = useState<10 | 25 | 50 | 100>(10);
+  const [statementPage, setStatementPage] = useState<number>(1);
+  const [statementSearch, setStatementSearch] = useState<string>('');
   const [betHistoryFilter, setBetHistoryFilter] = useState<'ALL' | 'MATCHED' | 'SETTLED_WON' | 'SETTLED_LOST' | 'VOID'>('ALL');
 
-  const classifyStatementEntry = (entry: LedgerEntry): 'DEPOSIT' | 'WITHDRAW' | 'BET' | 'OTHER' => {
+  const classifyStatementEntry = (entry: LedgerEntry): 'SPORTS' | 'CASINO' | 'DEPOSIT' | 'WITHDRAW' => {
     const t = String(entry.type || '').toUpperCase();
-    if (t.includes('DEPOSIT')) return 'DEPOSIT';
-    if (t.includes('WITHDRAW')) return 'WITHDRAW';
-    if (t.includes('BET') || t.includes('CASINO') || t.includes('COMMISSION') || t.includes('GAME')) return 'BET';
-    return 'OTHER';
+    const r = String(entry.remark || '');
+    const cp = String(entry.counterparty || '').toUpperCase();
+    if (
+      t.includes('DEPOSIT') ||
+      t.includes('BONUS') ||
+      t === 'MINT' ||
+      /deposit\s+approved|utr\s+form\s+deposit|cash\s+settlement\s+deposit|refill\s+bonus|welcome\s+bonus|coupon/i.test(r)
+    ) {
+      return 'DEPOSIT';
+    }
+    if (t.includes('WITHDRAW') || /\bwithdraw\b|\bwdrl\b/i.test(r)) {
+      return 'WITHDRAW';
+    }
+    if (
+      t.includes('CASINO') ||
+      cp === 'BETNEX' ||
+      cp === 'NEXX' ||
+      cp === 'APILX' ||
+      /casino|betnex|nexx|apilx|teen\s*patti|teenpatti|roulette|baccarat|andar\s*bahar|dragon\s*tiger|aviator|jetx|mines|plinko|lucky\s*7|wheel|poker|blackjack|slot/i.test(
+        r
+      )
+    ) {
+      return 'CASINO';
+    }
+    return 'SPORTS';
   };
 
-  const statementCounts = useMemo(() => {
-    let deposit = 0;
-    let withdraw = 0;
-    let bet = 0;
-    for (const entry of clientLedger) {
-      const cat = classifyStatementEntry(entry);
-      if (cat === 'DEPOSIT') deposit += 1;
-      else if (cat === 'WITHDRAW') withdraw += 1;
-      else if (cat === 'BET') bet += 1;
-    }
-    return { ALL: clientLedger.length, DEPOSIT: deposit, WITHDRAW: withdraw, BET: bet };
-  }, [clientLedger]);
+  const formatDiamondDateTime = (iso: string): string => {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return iso;
+    const dd = String(d.getDate()).padStart(2, '0');
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const yyyy = d.getFullYear();
+    const hh = String(d.getHours()).padStart(2, '0');
+    const min = String(d.getMinutes()).padStart(2, '0');
+    const ss = String(d.getSeconds()).padStart(2, '0');
+    return `${dd}/${mm}/${yyyy} ${hh}:${min}:${ss}`;
+  };
 
-  const filteredStatementEntries = useMemo(() => {
-    if (statementFilter === 'ALL') return clientLedger;
-    return clientLedger.filter((entry) => classifyStatementEntry(entry) === statementFilter);
-  }, [clientLedger, statementFilter]);
+  const formatStmtNum = (val: number): string => {
+    const rounded = Math.round(val * 100) / 100;
+    return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(2);
+  };
 
-  const statementTotals = useMemo(() => {
-    let deposit = 0;
-    let withdraw = 0;
-    let betNet = 0;
-    for (const entry of clientLedger) {
-      const cat = classifyStatementEntry(entry);
-      const net = (entry.credit || 0) - (entry.debit || 0);
-      if (cat === 'DEPOSIT') deposit += entry.credit || 0;
-      else if (cat === 'WITHDRAW') withdraw += entry.debit || 0;
-      else if (cat === 'BET') betNet += net;
+  const statementTableData = useMemo(() => {
+    const sortedAsc = [...clientLedger].sort(
+      (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
+    );
+    const fromMs = statementAppliedFrom ? new Date(`${statementAppliedFrom}T00:00:00`).getTime() : 0;
+    const toMs = statementAppliedTo
+      ? new Date(`${statementAppliedTo}T23:59:59.999`).getTime()
+      : Number.MAX_SAFE_INTEGER;
+
+    const priorEntries = sortedAsc.filter((e) => new Date(e.createdAt).getTime() < fromMs);
+    const inRangeAll = sortedAsc.filter((e) => {
+      const ms = new Date(e.createdAt).getTime();
+      return ms >= fromMs && ms <= toMs;
+    });
+
+    let openingPts = 0;
+    if (priorEntries.length > 0) {
+      openingPts = Math.round((Number(priorEntries[priorEntries.length - 1].balanceAfter) || 0) * 100) / 100;
+    } else if (inRangeAll.length > 0) {
+      const first = inRangeAll[0];
+      openingPts =
+        Math.round(
+          ((Number(first.balanceAfter) || 0) - (Number(first.credit) || 0) + (Number(first.debit) || 0)) * 100
+        ) / 100;
     }
+
+    const categoryFiltered =
+      statementAppliedCategory === 'ALL'
+        ? inRangeAll
+        : inRangeAll.filter((e) => classifyStatementEntry(e) === statementAppliedCategory);
+
+    const openingDateStr = statementAppliedFrom
+      ? formatDiamondDateTime(`${statementAppliedFrom}T00:00:00`)
+      : formatDiamondDateTime(new Date().toISOString());
+
+    const rows: Array<{
+      id: string;
+      srNo: number;
+      dateLabel: string;
+      credit: number;
+      debit: number;
+      pts: number;
+      remark: string;
+      isOpening?: boolean;
+    }> = [
+      {
+        id: 'opening-pts',
+        srNo: 1,
+        dateLabel: openingDateStr,
+        credit: openingPts >= 0 ? openingPts : 0,
+        debit: openingPts < 0 ? Math.abs(openingPts) : 0,
+        pts: openingPts,
+        remark: 'Opening Pts',
+        isOpening: true,
+      },
+    ];
+
+    categoryFiltered.forEach((entry, idx) => {
+      rows.push({
+        id: entry.id,
+        srNo: idx + 2,
+        dateLabel: formatDiamondDateTime(entry.createdAt),
+        credit: (entry.credit || 0) > 0 ? Math.round((entry.credit || 0) * 100) / 100 : 0,
+        debit: (entry.debit || 0) > 0 ? Math.round((entry.debit || 0) * 100) / 100 : 0,
+        pts: Math.round((Number(entry.balanceAfter) || 0) * 100) / 100,
+        remark: entry.remark || entry.type,
+      });
+    });
+
+    const q = statementSearch.trim().toLowerCase();
+    const searched = q
+      ? rows.filter(
+          (r) =>
+            r.remark.toLowerCase().includes(q) ||
+            r.dateLabel.toLowerCase().includes(q) ||
+            String(r.srNo).includes(q) ||
+            String(r.credit).includes(q) ||
+            String(r.debit).includes(q) ||
+            String(r.pts).includes(q)
+        )
+      : rows;
+
+    const totalPages = Math.max(1, Math.ceil(searched.length / statementPageSize));
+    const safePage = Math.min(Math.max(1, statementPage), totalPages);
+    const startIdx = (safePage - 1) * statementPageSize;
+    const pagedRows = searched.slice(startIdx, startIdx + statementPageSize);
+
     return {
-      deposit: Math.round(deposit * 100) / 100,
-      withdraw: Math.round(withdraw * 100) / 100,
-      betNet: Math.round(betNet * 100) / 100,
+      totalRecords: searched.length,
+      totalPages,
+      safePage,
+      startIdx,
+      pagedRows,
     };
-  }, [clientLedger]);
+  }, [
+    clientLedger,
+    statementAppliedFrom,
+    statementAppliedTo,
+    statementAppliedCategory,
+    statementSearch,
+    statementPageSize,
+    statementPage,
+  ]);
+
+  const handleStatementSubmit = (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    setStatementAppliedFrom(statementDraftFrom);
+    setStatementAppliedTo(statementDraftTo);
+    setStatementAppliedCategory(statementDraftCategory);
+    setStatementPage(1);
+  };
+
+  const renderDiamondAccountStatement = (inModal = false) => (
+    <div className="bg-white text-[#2c333a] rounded-lg border border-slate-200 shadow-sm overflow-hidden">
+      {!inModal && (
+        <div className="bg-[#233346] text-white px-4 py-2.5 flex items-center justify-between">
+          <h3 className="text-sm sm:text-base font-medium tracking-wide">Account Statement</h3>
+        </div>
+      )}
+      <div className="p-3 sm:p-4 space-y-3 bg-white">
+        {/* Date & Category Filter Row */}
+        <form onSubmit={handleStatementSubmit} className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-center">
+          <div className="sm:col-span-3">
+            <input
+              type="date"
+              aria-label="From Date"
+              value={statementDraftFrom}
+              max={statementDraftTo || undefined}
+              onChange={(e) => setStatementDraftFrom(e.target.value)}
+              className="w-full h-9 px-3 rounded border border-slate-300 bg-white text-slate-800 text-xs sm:text-sm focus:outline-none focus:border-[#0088cc]"
+            />
+          </div>
+          <div className="sm:col-span-3">
+            <input
+              type="date"
+              aria-label="To Date"
+              value={statementDraftTo}
+              min={statementDraftFrom || undefined}
+              onChange={(e) => setStatementDraftTo(e.target.value)}
+              className="w-full h-9 px-3 rounded border border-slate-300 bg-white text-slate-800 text-xs sm:text-sm focus:outline-none focus:border-[#0088cc]"
+            />
+          </div>
+          <div className="sm:col-span-3">
+            <select
+              aria-label="Statement Category"
+              value={statementDraftCategory}
+              onChange={(e) => {
+                const nextCat = e.target.value as StatementCategory;
+                setStatementDraftCategory(nextCat);
+                setStatementAppliedCategory(nextCat);
+                setStatementPage(1);
+              }}
+              className="w-full h-9 px-3 rounded border border-slate-300 bg-white text-slate-800 text-xs sm:text-sm focus:outline-none focus:border-[#0088cc]"
+            >
+              <option value="ALL">All</option>
+              <option value="SPORTS">Sports</option>
+              <option value="CASINO">Casino</option>
+              <option value="DEPOSIT">Deposit</option>
+              <option value="WITHDRAW">Withdraw</option>
+            </select>
+          </div>
+          <div className="sm:col-span-3">
+            <button
+              type="submit"
+              className="w-full sm:w-auto min-w-[140px] h-9 px-6 rounded bg-[#0088cc] hover:bg-[#0077b5] text-white text-xs sm:text-sm font-medium transition-colors"
+            >
+              Submit
+            </button>
+          </div>
+        </form>
+
+        {/* Show Entries + Search Bar */}
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs sm:text-sm text-slate-700">
+          <div className="flex items-center gap-1.5">
+            <span>Show</span>
+            <select
+              aria-label="Show entries"
+              value={statementPageSize}
+              onChange={(e) => {
+                setStatementPageSize(Number(e.target.value) as 10 | 25 | 50 | 100);
+                setStatementPage(1);
+              }}
+              className="h-8 px-2 rounded border border-slate-300 bg-white text-slate-800 text-xs focus:outline-none focus:border-[#0088cc]"
+            >
+              <option value={10}>10</option>
+              <option value={25}>25</option>
+              <option value={50}>50</option>
+              <option value={100}>100</option>
+            </select>
+            <span>Entries</span>
+          </div>
+          <div className="flex items-center gap-2">
+            <label htmlFor={inModal ? 'stmt-search-modal' : 'stmt-search-tab'}>Search:</label>
+            <input
+              id={inModal ? 'stmt-search-modal' : 'stmt-search-tab'}
+              type="text"
+              value={statementSearch}
+              onChange={(e) => {
+                setStatementSearch(e.target.value);
+                setStatementPage(1);
+              }}
+              placeholder={`${statementTableData.totalRecords} records...`}
+              className="h-8 w-44 sm:w-52 px-2.5 rounded border border-slate-300 bg-white text-slate-800 placeholder:text-slate-400 text-xs focus:outline-none focus:border-[#0088cc]"
+            />
+          </div>
+        </div>
+
+        {/* Statement Table */}
+        <div className="overflow-x-auto border border-slate-200">
+          <table className="w-full text-left border-collapse text-xs sm:text-[13px]">
+            <thead>
+              <tr className="bg-white border-b border-slate-200 text-slate-800 font-bold">
+                <th className="px-3 py-2 border-r border-slate-200 whitespace-nowrap">Date</th>
+                <th className="px-3 py-2 border-r border-slate-200 text-right whitespace-nowrap w-16">Sr no</th>
+                <th className="px-3 py-2 border-r border-slate-200 text-right whitespace-nowrap w-24">Credit</th>
+                <th className="px-3 py-2 border-r border-slate-200 text-right whitespace-nowrap w-24">Debit</th>
+                <th className="px-3 py-2 border-r border-slate-200 text-right whitespace-nowrap w-24">Pts</th>
+                <th className="px-3 py-2">Remark</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-200 tabular-nums">
+              {statementTableData.pagedRows.map((row, idx) => (
+                <tr key={row.id} className={idx % 2 === 0 ? 'bg-[#f2f2f2]' : 'bg-white'}>
+                  <td className="px-3 py-2 border-r border-slate-200 text-slate-800 whitespace-nowrap">
+                    {row.dateLabel}
+                  </td>
+                  <td className="px-3 py-2 border-r border-slate-200 text-right text-slate-800">
+                    {row.srNo}
+                  </td>
+                  <td className="px-3 py-2 border-r border-slate-200 text-right text-slate-800">
+                    {row.isOpening || row.credit > 0 ? formatStmtNum(row.credit) : ''}
+                  </td>
+                  <td className="px-3 py-2 border-r border-slate-200 text-right text-[#dc2626] font-medium">
+                    {row.debit > 0 ? `-${formatStmtNum(row.debit)}` : ''}
+                  </td>
+                  <td
+                    className={`px-3 py-2 border-r border-slate-200 text-right font-medium ${
+                      row.pts < 0 ? 'text-[#dc2626]' : 'text-slate-800'
+                    }`}
+                  >
+                    {formatStmtNum(row.pts)}
+                  </td>
+                  <td className="px-3 py-2 text-slate-800 leading-snug">{row.remark}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+
+        {/* Pagination Footer */}
+        {statementTableData.totalPages > 1 && (
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 pt-1">
+            <span>
+              Showing {statementTableData.startIdx + 1} to{' '}
+              {Math.min(statementTableData.startIdx + statementPageSize, statementTableData.totalRecords)} of{' '}
+              {statementTableData.totalRecords} entries
+            </span>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                disabled={statementTableData.safePage <= 1}
+                onClick={() => setStatementPage((p) => Math.max(1, p - 1))}
+                className="px-2.5 py-1 rounded border border-slate-300 bg-white text-slate-700 disabled:opacity-40 hover:bg-slate-100"
+              >
+                Previous
+              </button>
+              <span className="px-2.5 py-1 rounded bg-[#0088cc] text-white font-semibold">
+                {statementTableData.safePage} / {statementTableData.totalPages}
+              </span>
+              <button
+                type="button"
+                disabled={statementTableData.safePage >= statementTableData.totalPages}
+                onClick={() => setStatementPage((p) => Math.min(statementTableData.totalPages, p + 1))}
+                className="px-2.5 py-1 rounded border border-slate-300 bg-white text-slate-700 disabled:opacity-40 hover:bg-slate-100"
+              >
+                Next
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
   const [buttonValuesDraft, setButtonValuesDraft] = useState<number[]>(DEFAULT_BUTTON_VALUES);
   const [buttonValuesSaving, setButtonValuesSaving] = useState(false);
   const [buttonValuesMsg, setButtonValuesMsg] = useState<{ ok: boolean; text: string } | null>(null);
@@ -3819,6 +4176,18 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
   const handleSendSignupOtp = async () => {
     setAuthError('');
     setAuthOtpStatus('');
+    const cleanUsername = authUsername.trim().toLowerCase();
+    if (!/^[a-z0-9_]{3,24}$/.test(cleanUsername)) {
+      setAuthError('Enter a valid Username (3-24 lowercase letters, numbers, or underscores) first.');
+      return;
+    }
+    if (authUsernameCheck.status === 'taken') {
+      setAuthError(
+        authUsernameCheck.message ||
+          'This username is already taken. Once an ID is created with a username, it cannot be used again.'
+      );
+      return;
+    }
     const digits = authPhone.replace(/\D/g, '');
     if (authCountryCode === '+91' ? !/^[6-9]\d{9}$/.test(digits) : digits.length < 8 || digits.length > 15) {
       setAuthError(
@@ -3834,6 +4203,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          username: cleanUsername,
           countryCode: authCountryCode,
           phone: digits,
           channel: 'SMS',
@@ -3843,6 +4213,12 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
       if (!res.ok) {
         setAuthOtpSent(false);
         setAuthError(data.error || 'Could not send SMS OTP.');
+        if (res.status === 409) {
+          setAuthUsernameCheck({
+            status: 'taken',
+            message: data.error || 'This username is already taken.',
+          });
+        }
       } else {
         setAuthOtpSent(true);
         setAuthOtpStatus(data.message || 'Text OTP sent via SMS.');
@@ -3858,6 +4234,18 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
     e.preventDefault();
     setAuthError('');
     if (authModalMode === 'signup') {
+      const cleanUsername = authUsername.trim().toLowerCase();
+      if (!/^[a-z0-9_]{3,24}$/.test(cleanUsername)) {
+        setAuthError('Username must be 3-24 lowercase letters, numbers, or underscores.');
+        return;
+      }
+      if (authUsernameCheck.status === 'taken') {
+        setAuthError(
+          authUsernameCheck.message ||
+            'This username is already taken. Once an ID is created with a username, it cannot be used again.'
+        );
+        return;
+      }
       const digits = authPhone.replace(/\D/g, '');
       if (authCountryCode === '+91' ? !/^[6-9]\d{9}$/.test(digits) : digits.length < 8 || digits.length > 15) {
         setAuthError('Please enter a valid mobile number first.');
@@ -5147,91 +5535,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                   </div>
 
                   {/* Account Statement */}
-                  <div className="space-y-2.5">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <h3 className="text-sm font-bold text-[#f5cc2e] uppercase tracking-wider">
-                        Account Statement
-                      </h3>
-                      <div className="flex flex-wrap gap-1.5 text-[11px]">
-                        {(['ALL', 'DEPOSIT', 'WITHDRAW', 'BET'] as const).map((f) => (
-                          <button
-                            key={f}
-                            type="button"
-                            onClick={() => setStatementFilter(f)}
-                            className={`px-2.5 py-1 rounded font-bold ${
-                              statementFilter === f
-                                ? 'bg-[#f5cc2e] text-[#14120a]'
-                                : 'bg-white/10 text-white hover:bg-white/15'
-                            }`}
-                          >
-                            {f} ({statementCounts[f]})
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                    <div className="overflow-x-auto rounded-lg border border-white/10">
-                      <table className="w-full text-left text-xs">
-                        <thead className="bg-[#161309] text-[#d6cfb4]">
-                          <tr>
-                            <th className="px-3 py-2.5">Date</th>
-                            <th className="px-3 py-2.5">Type</th>
-                            <th className="px-3 py-2.5">Remark</th>
-                            <th className="px-3 py-2.5 text-right">Credit</th>
-                            <th className="px-3 py-2.5 text-right">Debit</th>
-                            <th className="px-3 py-2.5 text-right">Balance</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-white/10 tabular-nums">
-                          {filteredStatementEntries.map((row) => {
-                            const cat = classifyStatementEntry(row);
-                            const badgeCls =
-                              cat === 'DEPOSIT'
-                                ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30'
-                                : cat === 'WITHDRAW'
-                                ? 'bg-rose-500/20 text-rose-300 border-rose-500/30'
-                                : cat === 'BET'
-                                ? 'bg-amber-500/20 text-[#f5cc2e] border-amber-500/30'
-                                : 'bg-sky-500/20 text-sky-300 border-sky-500/30';
-                            return (
-                              <tr key={row.id} className="hover:bg-white/5">
-                                <td className="px-3 py-2 text-[#b9b092] whitespace-nowrap">
-                                  {new Date(row.createdAt).toLocaleString()}
-                                </td>
-                                <td className="px-3 py-2 whitespace-nowrap">
-                                  <span className={`px-2 py-0.5 rounded border text-[10px] font-bold ${badgeCls}`}>
-                                    {row.type}
-                                  </span>
-                                </td>
-                                <td className="px-3 py-2 text-white">{row.remark}</td>
-                                <td className="px-3 py-2 text-right font-mono text-emerald-400">
-                                  {row.credit > 0 ? `+${row.credit.toLocaleString()}` : '-'}
-                                </td>
-                                <td className="px-3 py-2 text-right font-mono text-rose-400">
-                                  {row.debit > 0 ? `-${row.debit.toLocaleString()}` : '-'}
-                                </td>
-                                <td className="px-3 py-2 text-right font-mono font-bold text-[#f5cc2e]">
-                                  {row.balanceAfter.toLocaleString()}
-                                </td>
-                              </tr>
-                            );
-                          })}
-                          {filteredStatementEntries.length === 0 && (
-                            <tr>
-                              <td colSpan={6} className="px-3 py-6 text-center text-[#b9b092]">
-                                {statementFilter === 'DEPOSIT'
-                                  ? 'No deposit (points added) entries recorded yet.'
-                                  : statementFilter === 'WITHDRAW'
-                                  ? 'No withdraw entries recorded yet.'
-                                  : statementFilter === 'BET'
-                                  ? 'No game or bet report entries recorded yet.'
-                                  : 'No statement entries recorded yet.'}
-                              </td>
-                            </tr>
-                          )}
-                        </tbody>
-                      </table>
-                    </div>
-                  </div>
+                  <div>{renderDiamondAccountStatement(false)}</div>
                 </>
               ) : (
                 <div className="py-8 text-center space-y-4">
@@ -9876,10 +10180,29 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                     type="text"
                     required
                     value={authUsername}
-                    onChange={(e) => setAuthUsername(e.target.value)}
+                    onChange={(e) => setAuthUsername(e.target.value.replace(/\s+/g, '').toLowerCase())}
                     placeholder="Enter username"
-                    className="w-full px-3.5 py-2.5 rounded-lg bg-white text-slate-900 placeholder:text-slate-400 text-sm focus:outline-none focus:ring-2 focus:ring-[#f5cc2e]"
+                    className={`w-full px-3.5 py-2.5 rounded-lg bg-white text-slate-900 placeholder:text-slate-400 text-sm focus:outline-none focus:ring-2 ${
+                      authUsernameCheck.status === 'taken' || authUsernameCheck.status === 'invalid'
+                        ? 'ring-2 ring-rose-500 focus:ring-rose-500'
+                        : authUsernameCheck.status === 'available'
+                        ? 'ring-2 ring-emerald-500 focus:ring-emerald-500'
+                        : 'focus:ring-[#f5cc2e]'
+                    }`}
                   />
+                  {authUsernameCheck.status === 'checking' && (
+                    <p className="mt-1 text-[11px] text-[#f5cc2e]">Checking username availability...</p>
+                  )}
+                  {(authUsernameCheck.status === 'taken' || authUsernameCheck.status === 'invalid') && (
+                    <p className="mt-1 text-[11px] font-semibold text-rose-300">
+                      {authUsernameCheck.message}
+                    </p>
+                  )}
+                  {authUsernameCheck.status === 'available' && (
+                    <p className="mt-1 text-[11px] font-semibold text-emerald-300">
+                      Username is available
+                    </p>
+                  )}
                 </div>
 
                 <div>
@@ -10023,9 +10346,14 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
 
                 <button
                   type="submit"
-                  disabled={authLoading}
-                  className={`w-full py-3 rounded-lg font-extrabold text-sm tracking-wider uppercase transition-colors ${
-                    authOtpSent && /^\d{4,6}$/.test(authOtpCode.trim()) && authUsername.trim() && authPassword.length >= 6
+                  disabled={authLoading || authUsernameCheck.status === 'taken' || authUsernameCheck.status === 'invalid'}
+                  className={`w-full py-3 rounded-lg font-extrabold text-sm tracking-wider uppercase transition-colors disabled:opacity-60 disabled:cursor-not-allowed ${
+                    authOtpSent &&
+                    /^\d{4,6}$/.test(authOtpCode.trim()) &&
+                    authUsername.trim() &&
+                    authUsernameCheck.status !== 'taken' &&
+                    authUsernameCheck.status !== 'invalid' &&
+                    authPassword.length >= 6
                       ? 'bg-[#f5cc2e] hover:bg-[#ffd94a] text-[#14120a]'
                       : 'bg-[#7f702d] hover:bg-[#938236] text-[#14120a]'
                   }`}
@@ -11336,9 +11664,25 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
       {/* Client Profile Menu Modals: Account Statement, Bet History, Unsettled Bet, Set Button Values, Rule */}
       {clientToolModal && (
         <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-3 sm:p-4">
-          <div className="w-full max-w-3xl max-h-[88vh] flex flex-col rounded-xl bg-[#1c190d] border border-[#f5cc2e]/40 shadow-2xl overflow-hidden">
-            <div className="px-5 py-3.5 bg-[#2a240e] border-b border-white/10 flex items-center justify-between">
-              <h3 className="font-display font-bold text-base sm:text-lg text-[#f5cc2e]">
+          <div
+            className={`w-full max-h-[88vh] flex flex-col rounded-xl shadow-2xl overflow-hidden ${
+              clientToolModal === 'statement'
+                ? 'max-w-5xl bg-white border border-slate-300'
+                : 'max-w-3xl bg-[#1c190d] border border-[#f5cc2e]/40'
+            }`}
+          >
+            <div
+              className={`px-5 py-3 flex items-center justify-between ${
+                clientToolModal === 'statement'
+                  ? 'bg-[#233346] border-b border-slate-700'
+                  : 'bg-[#2a240e] border-b border-white/10'
+              }`}
+            >
+              <h3
+                className={`font-display font-bold text-base sm:text-lg ${
+                  clientToolModal === 'statement' ? 'text-white font-medium' : 'text-[#f5cc2e]'
+                }`}
+              >
                 {clientToolModal === 'statement' && 'Account Statement'}
                 {clientToolModal === 'betHistory' && 'Bet History'}
                 {clientToolModal === 'unsettled' && `Unsettled Bets (${openMatchedBets.length})`}
@@ -11354,114 +11698,12 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
               </button>
             </div>
 
-            <div className="p-4 sm:p-5 overflow-y-auto flex-1 space-y-4 text-xs">
-              {clientToolModal === 'statement' && (
-                <>
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap gap-1.5">
-                      {(['ALL', 'DEPOSIT', 'WITHDRAW', 'BET'] as const).map((f) => (
-                        <button
-                          key={f}
-                          type="button"
-                          onClick={() => setStatementFilter(f)}
-                          className={`px-3 py-1 rounded font-bold ${
-                            statementFilter === f
-                              ? 'bg-[#f5cc2e] text-[#14120a]'
-                              : 'bg-white/10 text-white hover:bg-white/15'
-                          }`}
-                        >
-                          {f} ({statementCounts[f]})
-                        </button>
-                      ))}
-                    </div>
-                    <div className="flex flex-wrap items-center gap-3 tabular-nums">
-                      {statementFilter === 'DEPOSIT' && (
-                        <span className="text-emerald-300 font-bold">
-                          Total Deposit: +{statementTotals.deposit.toLocaleString()}
-                        </span>
-                      )}
-                      {statementFilter === 'WITHDRAW' && (
-                        <span className="text-rose-300 font-bold">
-                          Total Withdraw: -{statementTotals.withdraw.toLocaleString()}
-                        </span>
-                      )}
-                      {statementFilter === 'BET' && (
-                        <span className={`font-bold ${statementTotals.betNet >= 0 ? 'text-emerald-300' : 'text-rose-300'}`}>
-                          Game P/L: {statementTotals.betNet >= 0 ? `+${statementTotals.betNet.toLocaleString()}` : statementTotals.betNet.toLocaleString()}
-                        </span>
-                      )}
-                      <span className="text-[#c7bfa2]">
-                        Balance: <strong className="text-white">{clientAccount ? clientAccount.chips.toLocaleString() : '0'}</strong>
-                      </span>
-                    </div>
-                  </div>
-                  <div className="overflow-x-auto rounded-lg border border-white/10">
-                    <table className="w-full text-left">
-                      <thead className="bg-[#14120a] text-[#d6cfb4]">
-                        <tr>
-                          <th className="px-3 py-2">Date</th>
-                          <th className="px-3 py-2">Type</th>
-                          <th className="px-3 py-2">Description</th>
-                          <th className="px-3 py-2 text-right">Amount</th>
-                          <th className="px-3 py-2 text-right">Balance</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-white/10 tabular-nums">
-                        {filteredStatementEntries.map((entry) => {
-                          const cat = classifyStatementEntry(entry);
-                          const netAmount = (entry.credit || 0) - (entry.debit || 0);
-                          const badgeCls =
-                            cat === 'DEPOSIT'
-                              ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30'
-                              : cat === 'WITHDRAW'
-                              ? 'bg-rose-500/20 text-rose-300 border-rose-500/30'
-                              : cat === 'BET'
-                              ? 'bg-amber-500/20 text-[#f5cc2e] border-amber-500/30'
-                              : 'bg-sky-500/20 text-sky-300 border-sky-500/30';
-                          const amountCls =
-                            netAmount > 0
-                              ? 'text-emerald-400'
-                              : netAmount < 0
-                              ? 'text-rose-400'
-                              : 'text-[#d6cfb4]';
-                          return (
-                            <tr key={entry.id} className="hover:bg-white/5">
-                              <td className="px-3 py-2 text-[#b9b092] whitespace-nowrap">
-                                {new Date(entry.createdAt).toLocaleString()}
-                              </td>
-                              <td className="px-3 py-2 whitespace-nowrap">
-                                <span className={`px-2 py-0.5 rounded border text-[10px] font-bold ${badgeCls}`}>
-                                  {entry.type}
-                                </span>
-                              </td>
-                              <td className="px-3 py-2 text-white">{entry.remark}</td>
-                              <td className={`px-3 py-2 text-right font-mono font-bold ${amountCls}`}>
-                                {netAmount > 0 ? `+${netAmount.toLocaleString()}` : netAmount.toLocaleString()}
-                              </td>
-                              <td className="px-3 py-2 text-right font-mono text-white">
-                                {entry.balanceAfter.toLocaleString()}
-                              </td>
-                            </tr>
-                          );
-                        })}
-                        {filteredStatementEntries.length === 0 && (
-                          <tr>
-                            <td colSpan={5} className="px-3 py-6 text-center text-[#b9b092]">
-                              {statementFilter === 'DEPOSIT'
-                                ? 'No deposit (points added) entries recorded yet.'
-                                : statementFilter === 'WITHDRAW'
-                                ? 'No withdraw entries recorded yet.'
-                                : statementFilter === 'BET'
-                                ? 'No game or bet report entries recorded yet.'
-                                : 'No statement entries recorded yet.'}
-                            </td>
-                          </tr>
-                        )}
-                      </tbody>
-                    </table>
-                  </div>
-                </>
-              )}
+            <div
+              className={`overflow-y-auto flex-1 text-xs ${
+                clientToolModal === 'statement' ? 'p-0 bg-white' : 'p-4 sm:p-5 space-y-4'
+              }`}
+            >
+              {clientToolModal === 'statement' && renderDiamondAccountStatement(true)}
 
               {clientToolModal === 'betHistory' && (
                 <>
