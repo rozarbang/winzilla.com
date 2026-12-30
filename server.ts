@@ -13328,18 +13328,18 @@ async function startServer(): Promise<void> {
         const secStatus = isSuspendedStatus(
           sec?.gstatus ?? sec?.GameStatus ?? sec?.status ?? sec?.bstatus
         );
-        const locked = enforceMarketLock || secStatus.locked;
-        const label = enforceMarketLock
-          ? marketStatus.label || 'SUSPENDED'
-          : secStatus.locked
-          ? secStatus.label || 'SUSPENDED'
+        const rawLocked = enforceMarketLock || secStatus.locked;
+        const back = extractOddsLadderAndBest(sec, 'back', { isBookmakerBhav, skipSecStatusBlock: true });
+        const lay = extractOddsLadderAndBest(sec, 'lay', { isBookmakerBhav, skipSecStatusBlock: true });
+        const hasValidOdds = back.price > 1 || lay.price > 1 || (back.levels && back.levels.length > 0) || (lay.levels && lay.levels.length > 0);
+        const locked = !hasValidOdds && rawLocked;
+        const label = locked
+          ? enforceMarketLock
+            ? marketStatus.label || 'SUSPENDED'
+            : secStatus.label || 'SUSPENDED'
           : undefined;
-        const back = locked
-          ? { price: 0, size: '', levels: [] }
-          : extractOddsLadderAndBest(sec, 'back', { isBookmakerBhav, skipSecStatusBlock: true });
-        const lay = locked
-          ? { price: 0, size: '', levels: [] }
-          : extractOddsLadderAndBest(sec, 'lay', { isBookmakerBhav, skipSecStatusBlock: true });
+        const finalBack = locked ? { price: 0, size: '', levels: [] } : back;
+        const finalLay = locked ? { price: 0, size: '', levels: [] } : lay;
         const selId = String(sec?.sid ?? sec?.selectionId ?? sec?.SelectionId ?? sec?.id ?? '').trim();
         return {
           name: pickDiamondSectionName(
@@ -13349,12 +13349,12 @@ async function startServer(): Promise<void> {
             useMatchTitleFallback ? opts?.matchTitle : undefined
           ),
           ...(selId ? { selectionId: selId } : {}),
-          backPrice: back.price,
-          backSize: back.size,
-          layPrice: lay.price,
-          laySize: lay.size,
-          ...(back.levels.length > 0 ? { backLevels: back.levels } : {}),
-          ...(lay.levels.length > 0 ? { layLevels: lay.levels } : {}),
+          backPrice: finalBack.price,
+          backSize: finalBack.size,
+          layPrice: finalLay.price,
+          laySize: finalLay.size,
+          ...(finalBack.levels.length > 0 ? { backLevels: finalBack.levels } : {}),
+          ...(finalLay.levels.length > 0 ? { layLevels: finalLay.levels } : {}),
           ...(locked ? { suspended: true, statusLabel: label || 'SUSPENDED' } : {}),
         };
       });
