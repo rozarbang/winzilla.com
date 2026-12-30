@@ -3837,55 +3837,127 @@ async function startServer(): Promise<void> {
     res.json({ token, account: toPublicAccount(demoAcc) });
   });
 
-  // In-memory OTP store for Client WhatsApp / SMS Sign Up verification
+  // In-memory OTP store for mandatory Client SMS Sign Up verification
   const pendingSignupOtps = new Map<
     string,
-    { code: string; channel: 'WHATSAPP' | 'SMS'; expiresAt: number }
+    { code: string; channel: 'SMS'; expiresAt: number; attempts: number; lastSentAt: number }
   >();
 
-  // Send OTP for Client Sign Up (WhatsApp / SMS)
+  // Send real 4-digit SMS OTP for Client Sign Up via Renflair SMS Gateway
   app.post('/api/client/auth/send-otp', async (req, res) => {
-    const countryCode = String(req.body?.countryCode || '+91').trim();
-    const rawPhone = String(req.body?.phone || '').replace(/\D/g, '');
-    const channel: 'WHATSAPP' | 'SMS' = req.body?.channel === 'SMS' ? 'SMS' : 'WHATSAPP';
+    const ipKey = getClientIpKey(req);
+    const ipRl = consumeRateLimit(`send-otp-ip:${ipKey}`, 10, 15 * 60 * 1000);
+    if (!ipRl.allowed) {
+      res.status(429).json({ error: `Too many OTP requests. Please wait ${ipRl.retryAfterSec}s.` });
+      return;
+    }
 
-    if (rawPhone.length < 8 || rawPhone.length > 15) {
-      res.status(400).json({ error: 'Please enter a valid mobile number (8-15 digits).' });
+    const countryCode = String(req.body?.countryCode || '+91').trim();
+    if (!/^\+\d{1,4}$/.test(countryCode)) {
+      res.status(400).json({ error: 'Invalid country code.' });
+      return;
+    }
+    const rawPhone = String(req.body?.phone || '').replace(/\D/g, '');
+    if (countryCode === '+91' ? !/^[6-9]\d{9}$/.test(rawPhone) : rawPhone.length < 8 || rawPhone.length > 15) {
+      res.status(400).json({
+        error:
+          countryCode === '+91'
+            ? 'Please enter a valid 10-digit Indian mobile number.'
+            : 'Please enter a valid mobile number (8-15 digits).',
+      });
       return;
     }
 
     const fullPhone = `${countryCode}${rawPhone}`;
-    const code = String(Math.floor(100000 + Math.random() * 900000));
+    const existingOtp = pendingSignupOtps.get(fullPhone);
+    if (existingOtp && Date.now() - existingOtp.lastSentAt < 30 * 1000) {
+      const waitSec = Math.ceil((30 * 1000 - (Date.now() - existingOtp.lastSentAt)) / 1000);
+      res.status(429).json({ error: `Please wait ${waitSec}s before requesting another OTP.` });
+      return;
+    }
+    const phoneRl = consumeRateLimit(`send-otp-ph:${fullPhone}`, 6, 15 * 60 * 1000);
+    if (!phoneRl.allowed) {
+      res.status(429).json({ error: `Too many OTP requests for this number. Wait ${phoneRl.retryAfterSec}s.` });
+      return;
+    }
+
+    const renflairApiKey = String(process.env.RENFLAIR_API_KEY || '').trim();
+    if (!renflairApiKey) {
+      res.status(503).json({
+        error: 'SMS OTP gateway is not configured on the server (set RENFLAIR_API_KEY in environment secrets).',
+      });
+      return;
+    }
+
+    const rawBaseUrl = String(process.env.RENFLAIR_API_URL || 'https://sms.renflair.in/V1.php').trim();
+    let smsUrl: URL;
+    try {
+      smsUrl = new URL(rawBaseUrl);
+      if (smsUrl.protocol !== 'https:' && smsUrl.protocol !== 'http:') {
+        throw new Error('Invalid SMS gateway protocol');
+      }
+    } catch {
+      res.status(500).json({ error: 'Invalid SMS gateway URL configuration.' });
+      return;
+    }
+
+    const code = String(crypto.randomInt(1111, 10000));
+    const renflairPhone =
+      countryCode === '+91' ? rawPhone : `${countryCode.replace(/\D/g, '')}${rawPhone}`;
+    smsUrl.searchParams.set('API', renflairApiKey);
+    smsUrl.searchParams.set('PHONE', renflairPhone);
+    smsUrl.searchParams.set('OTP', code);
+
+    try {
+      const smsRes = await fetch(smsUrl.toString(), {
+        method: 'GET',
+        signal: AbortSignal.timeout(10000),
+      });
+      const respText = await smsRes.text();
+      let parsed: Record<string, unknown> | null = null;
+      try {
+        parsed = JSON.parse(respText);
+      } catch {
+        parsed = null;
+      }
+      const statusStr = String(parsed?.status ?? parsed?.Status ?? '').trim().toUpperCase();
+      const failedByBody =
+        statusStr === 'FAILED' ||
+        statusStr === 'ERROR' ||
+        statusStr === 'FALSE' ||
+        parsed?.return === false ||
+        parsed?.ok === false ||
+        /FAILED|INVALID|NO API KEY/i.test(respText);
+
+      if (!smsRes.ok || failedByBody) {
+        const providerMsg = String(parsed?.message || parsed?.msg || '').trim();
+        res.status(502).json({
+          error: providerMsg || 'Failed to send SMS OTP. Please verify the mobile number and try again.',
+        });
+        return;
+      }
+    } catch {
+      res.status(502).json({ error: 'Unable to reach SMS OTP provider. Please try again.' });
+      return;
+    }
+
     pendingSignupOtps.set(fullPhone, {
       code,
-      channel,
+      channel: 'SMS',
       expiresAt: Date.now() + 10 * 60 * 1000,
+      attempts: 0,
+      lastSentAt: Date.now(),
     });
-
-    // Optional external WhatsApp/SMS webhook forwarding when configured
-    const webhookUrl = process.env.OTP_WEBHOOK_URL;
-    if (webhookUrl) {
-      try {
-        await fetch(webhookUrl, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ phone: fullPhone, channel, code }),
-        });
-      } catch {
-        // Fallback response handled below
-      }
-    }
 
     res.json({
       ok: true,
-      channel,
+      channel: 'SMS',
       phone: fullPhone,
-      verificationCode: webhookUrl ? undefined : code,
-      message: `OTP sent via ${channel === 'WHATSAPP' ? 'WhatsApp' : 'SMS'} to ${fullPhone}.`,
+      message: `Text OTP sent to ${fullPhone}.`,
     });
   });
 
-  // Client self-signup with Open Bucket / Closed Bucket automatic branch routing
+  // Client self-signup with Open Bucket / Closed Bucket automatic branch routing (SMS OTP mandatory)
   app.post('/api/client/auth/signup', (req, res) => {
     const ipKey = getClientIpKey(req);
     const rl = consumeRateLimit(`signup:${ipKey}`, 10, 15 * 60 * 1000);
@@ -3901,7 +3973,7 @@ async function startServer(): Promise<void> {
       .toUpperCase();
     const countryCode = String(req.body?.countryCode || '+91').trim();
     const rawPhone = String(req.body?.phone || '').replace(/\D/g, '');
-    const otpChannel: 'WHATSAPP' | 'SMS' = req.body?.otpChannel === 'SMS' ? 'SMS' : 'WHATSAPP';
+    const otpChannel: 'SMS' = 'SMS';
     const otpCode = String(req.body?.otpCode || '').trim();
 
     if (!/^[a-z0-9_]{3,24}$/.test(username)) {
@@ -3912,22 +3984,48 @@ async function startServer(): Promise<void> {
       res.status(400).json({ error: 'Password must be at least 6 characters.' });
       return;
     }
-    if (rawPhone) {
-      if (rawPhone.length < 8 || rawPhone.length > 15) {
-        res.status(400).json({ error: 'Please enter a valid mobile number.' });
-        return;
-      }
-      const fullPhone = `${countryCode}${rawPhone}`;
-      const record = pendingSignupOtps.get(fullPhone);
-      if (!record || record.expiresAt < Date.now() || record.code !== otpCode) {
-        res.status(400).json({ error: 'Invalid or expired OTP. Please click Send OTP and enter the 6-digit code.' });
-        return;
-      }
-      pendingSignupOtps.delete(fullPhone);
-    } else {
-      res.status(400).json({ error: 'Please enter your mobile number and verify OTP.' });
+    if (!/^\+\d{1,4}$/.test(countryCode)) {
+      res.status(400).json({ error: 'Invalid country code.' });
       return;
     }
+    if (countryCode === '+91' ? !/^[6-9]\d{9}$/.test(rawPhone) : rawPhone.length < 8 || rawPhone.length > 15) {
+      res.status(400).json({
+        error:
+          countryCode === '+91'
+            ? 'Please enter a valid 10-digit Indian mobile number.'
+            : 'Please enter a valid mobile number.',
+      });
+      return;
+    }
+    if (!/^\d{4,6}$/.test(otpCode)) {
+      res.status(400).json({ error: 'Please enter the SMS OTP sent to your mobile number.' });
+      return;
+    }
+
+    const fullPhone = `${countryCode}${rawPhone}`;
+    const record = pendingSignupOtps.get(fullPhone);
+    if (!record || record.expiresAt < Date.now()) {
+      pendingSignupOtps.delete(fullPhone);
+      res.status(400).json({ error: 'OTP expired or not requested. Please click Send OTP first.' });
+      return;
+    }
+
+    const expectedBuf = Buffer.from(record.code, 'utf8');
+    const actualBuf = Buffer.from(otpCode, 'utf8');
+    const otpMatches =
+      expectedBuf.length === actualBuf.length && crypto.timingSafeEqual(expectedBuf, actualBuf);
+    if (!otpMatches) {
+      record.attempts += 1;
+      if (record.attempts >= 5) {
+        pendingSignupOtps.delete(fullPhone);
+        res.status(400).json({ error: 'Too many invalid OTP attempts. Please request a new SMS OTP.' });
+        return;
+      }
+      res.status(400).json({ error: 'Incorrect SMS OTP entered. Please check the message and try again.' });
+      return;
+    }
+    pendingSignupOtps.delete(fullPhone);
+
     if (db.accounts.some((a) => a.username.toLowerCase() === username)) {
       res.status(409).json({ error: 'Username already exists.' });
       return;

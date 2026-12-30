@@ -343,10 +343,8 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
   const [copiedAffiliateUrl, setCopiedAffiliateUrl] = useState(false);
   const [authCountryCode, setAuthCountryCode] = useState('+91');
   const [authPhone, setAuthPhone] = useState('');
-  const [authOtpChannel, setAuthOtpChannel] = useState<'WHATSAPP' | 'SMS'>('WHATSAPP');
   const [authOtpCode, setAuthOtpCode] = useState('');
   const [authOtpSent, setAuthOtpSent] = useState(false);
-  const [authOtpHint, setAuthOtpHint] = useState<string | null>(null);
   const [authOtpBusy, setAuthOtpBusy] = useState(false);
   const [authOtpStatus, setAuthOtpStatus] = useState('');
   const [authError, setAuthError] = useState('');
@@ -3478,8 +3476,12 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
     setAuthError('');
     setAuthOtpStatus('');
     const digits = authPhone.replace(/\D/g, '');
-    if (digits.length < 8 || digits.length > 15) {
-      setAuthError('Please enter a valid mobile number first.');
+    if (authCountryCode === '+91' ? !/^[6-9]\d{9}$/.test(digits) : digits.length < 8 || digits.length > 15) {
+      setAuthError(
+        authCountryCode === '+91'
+          ? 'Please enter a valid 10-digit Indian mobile number first.'
+          : 'Please enter a valid mobile number (8-15 digits) first.'
+      );
       return;
     }
     setAuthOtpBusy(true);
@@ -3490,19 +3492,19 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
         body: JSON.stringify({
           countryCode: authCountryCode,
           phone: digits,
-          channel: authOtpChannel,
+          channel: 'SMS',
         }),
       });
       const data = await res.json();
       if (!res.ok) {
-        setAuthError(data.error || 'Could not send OTP.');
+        setAuthOtpSent(false);
+        setAuthError(data.error || 'Could not send SMS OTP.');
       } else {
         setAuthOtpSent(true);
-        setAuthOtpHint(data.verificationCode || null);
-        setAuthOtpStatus(data.message || 'OTP sent.');
+        setAuthOtpStatus(data.message || 'Text OTP sent via SMS.');
       }
     } catch {
-      setAuthError('Unable to reach OTP service.');
+      setAuthError('Unable to reach SMS OTP service.');
     } finally {
       setAuthOtpBusy(false);
     }
@@ -3512,12 +3514,17 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
     e.preventDefault();
     setAuthError('');
     if (authModalMode === 'signup') {
-      if (!authOtpSent) {
-        setAuthError('Please click Send OTP and verify your mobile number first.');
+      const digits = authPhone.replace(/\D/g, '');
+      if (authCountryCode === '+91' ? !/^[6-9]\d{9}$/.test(digits) : digits.length < 8 || digits.length > 15) {
+        setAuthError('Please enter a valid mobile number first.');
         return;
       }
-      if (!authOtpCode.trim()) {
-        setAuthError('Please enter the 6-digit OTP.');
+      if (!authOtpSent) {
+        setAuthError('Please click Send OTP and verify your mobile number via SMS first.');
+        return;
+      }
+      if (!/^\d{4,6}$/.test(authOtpCode.trim())) {
+        setAuthError('Please enter the 4-digit SMS OTP received on your mobile number.');
         return;
       }
     }
@@ -3534,7 +3541,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
               campaignCode: authBranchCode.trim(),
               countryCode: authCountryCode,
               phone: authPhone.replace(/\D/g, ''),
-              otpChannel: authOtpChannel,
+              otpChannel: 'SMS',
               otpCode: authOtpCode.trim(),
             }
           : {
@@ -3560,7 +3567,6 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
         setAuthPhone('');
         setAuthOtpCode('');
         setAuthOtpSent(false);
-        setAuthOtpHint(null);
         setAuthOtpStatus('');
       }
     } catch {
@@ -9436,59 +9442,16 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                   />
                 </div>
 
-                {/* Get OTP Via Box */}
+                {/* Mandatory SMS / Text OTP Verification Box */}
                 <div className="rounded-xl border-2 border-[#0284c7] bg-[#161a1d]/75 p-3 space-y-2.5">
-                  <div className="text-xs font-semibold text-white">Get OTP via:</div>
-                  <div className="grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setAuthOtpChannel('WHATSAPP')}
-                      className={`px-2.5 py-2 rounded-lg border text-xs font-bold flex items-center justify-between gap-1.5 transition-colors ${
-                        authOtpChannel === 'WHATSAPP'
-                          ? 'bg-[#dcfce7] border-[#22c55e] text-[#14532d]'
-                          : 'bg-white/15 border-white/25 text-neutral-200 hover:bg-white/20'
-                      }`}
-                    >
-                      <span className="inline-flex items-center gap-1.5 truncate">
-                        <MessageCircle className="w-3.5 h-3.5 shrink-0" />
-                        <span className="truncate">WhatsApp OTP</span>
-                      </span>
-                      <span
-                        className={`w-3.5 h-3.5 rounded-full border-2 flex items-center justify-center shrink-0 ${
-                          authOtpChannel === 'WHATSAPP'
-                            ? 'border-[#16a34a]'
-                            : 'border-neutral-400'
-                        }`}
-                      >
-                        {authOtpChannel === 'WHATSAPP' && (
-                          <span className="w-1.5 h-1.5 rounded-full bg-[#16a34a]" />
-                        )}
-                      </span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => setAuthOtpChannel('SMS')}
-                      className={`px-2.5 py-2 rounded-lg border text-xs font-bold flex items-center justify-between gap-1.5 transition-colors ${
-                        authOtpChannel === 'SMS'
-                          ? 'bg-[#dcfce7] border-[#22c55e] text-[#14532d]'
-                          : 'bg-white/15 border-white/25 text-neutral-200 hover:bg-white/20'
-                      }`}
-                    >
-                      <span className="inline-flex items-center gap-1.5 truncate">
-                        <Smartphone className="w-3.5 h-3.5 shrink-0" />
-                        <span className="truncate">SMS / Text OTP</span>
-                      </span>
-                      <span
-                        className={`w-3.5 h-3.5 rounded-full border-2 flex items-center justify-center shrink-0 ${
-                          authOtpChannel === 'SMS' ? 'border-[#16a34a]' : 'border-neutral-400'
-                        }`}
-                      >
-                        {authOtpChannel === 'SMS' && (
-                          <span className="w-1.5 h-1.5 rounded-full bg-[#16a34a]" />
-                        )}
-                      </span>
-                    </button>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-white">
+                      <Smartphone className="w-3.5 h-3.5 text-[#f5cc2e]" />
+                      <span>Mobile Verification via SMS OTP *</span>
+                    </span>
+                    <span className="text-[10.5px] font-bold uppercase tracking-wide text-emerald-300">
+                      Text SMS Only
+                    </span>
                   </div>
 
                   {/* Country Code + Mobile Input + Send OTP Button */}
@@ -9496,7 +9459,12 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                     <select
                       aria-label="Country Code"
                       value={authCountryCode}
-                      onChange={(e) => setAuthCountryCode(e.target.value)}
+                      onChange={(e) => {
+                        setAuthCountryCode(e.target.value);
+                        setAuthOtpSent(false);
+                        setAuthOtpCode('');
+                        setAuthOtpStatus('');
+                      }}
                       className="bg-transparent text-slate-900 text-xs font-bold pl-1.5 pr-1 py-1.5 border-r border-slate-200 focus:outline-none"
                     >
                       <option value="+91">🇮🇳 +91</option>
@@ -9508,8 +9476,16 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                       type="tel"
                       required
                       value={authPhone}
-                      onChange={(e) => setAuthPhone(e.target.value.replace(/\D/g, '').slice(0, 15))}
-                      placeholder="Mobile number"
+                      onChange={(e) => {
+                        const clean = e.target.value.replace(/\D/g, '').slice(0, authCountryCode === '+91' ? 10 : 15);
+                        setAuthPhone(clean);
+                        if (authOtpSent) {
+                          setAuthOtpSent(false);
+                          setAuthOtpCode('');
+                          setAuthOtpStatus('');
+                        }
+                      }}
+                      placeholder={authCountryCode === '+91' ? '10-digit mobile number' : 'Mobile number'}
                       className="flex-1 min-w-0 px-2 py-1.5 text-sm text-slate-900 placeholder:text-slate-400 font-mono focus:outline-none"
                     />
                     <button
@@ -9519,36 +9495,29 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                       className={`px-3 py-1.5 rounded-md text-xs font-bold whitespace-nowrap transition-colors ${
                         authOtpSent
                           ? 'bg-emerald-600 text-white'
-                          : authPhone.replace(/\D/g, '').length >= 8
+                          : (authCountryCode === '+91' ? authPhone.replace(/\D/g, '').length === 10 : authPhone.replace(/\D/g, '').length >= 8)
                           ? 'bg-[#f5cc2e] hover:bg-[#ffd94a] text-[#14120a]'
                           : 'bg-[#c5bb8c] text-[#3a3318]'
                       }`}
                     >
-                      {authOtpBusy ? 'Sending...' : authOtpSent ? 'Resend OTP' : 'Send OTP'}
+                      {authOtpBusy ? 'Sending...' : authOtpSent ? 'Resend SMS' : 'Send OTP'}
                     </button>
                   </div>
 
                   {authOtpSent && (
                     <div className="space-y-1.5 pt-0.5">
                       <div className="flex items-center justify-between text-[11px] text-emerald-300 font-semibold">
-                        <span>{authOtpStatus || 'OTP sent'}</span>
-                        {authOtpHint && (
-                          <button
-                            type="button"
-                            onClick={() => setAuthOtpCode(authOtpHint)}
-                            className="px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/40 text-emerald-200 font-mono hover:bg-emerald-500/30"
-                          >
-                            Code: {authOtpHint}
-                          </button>
-                        )}
+                        <span>{authOtpStatus || 'SMS OTP sent to your mobile number'}</span>
                       </div>
                       <input
                         type="text"
+                        inputMode="numeric"
                         required
+                        minLength={4}
                         maxLength={6}
                         value={authOtpCode}
                         onChange={(e) => setAuthOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                        placeholder="Enter 6-digit OTP"
+                        placeholder="Enter 4-digit SMS OTP"
                         className="w-full px-3 py-2 rounded-lg bg-white text-slate-900 font-mono text-sm tracking-widest text-center focus:outline-none focus:ring-2 focus:ring-[#22c55e]"
                       />
                     </div>
@@ -9579,7 +9548,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                   type="submit"
                   disabled={authLoading}
                   className={`w-full py-3 rounded-lg font-extrabold text-sm tracking-wider uppercase transition-colors ${
-                    authOtpSent && authOtpCode.length === 6 && authUsername.trim() && authPassword.length >= 6
+                    authOtpSent && /^\d{4,6}$/.test(authOtpCode.trim()) && authUsername.trim() && authPassword.length >= 6
                       ? 'bg-[#f5cc2e] hover:bg-[#ffd94a] text-[#14120a]'
                       : 'bg-[#7f702d] hover:bg-[#938236] text-[#14120a]'
                   }`}
