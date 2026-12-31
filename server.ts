@@ -8202,6 +8202,16 @@ async function startServer(): Promise<void> {
       return;
     }
     if (
+      target.role === 'DASHBOARD' &&
+      caller.role !== 'SDM' &&
+      !(caller.role === 'DASHBOARD' && target.isMultiLogin && target.multiLoginParentId === caller.id)
+    ) {
+      res.status(403).json({
+        error: 'Dashboard password reset can only be performed from Main Admin (SDM).',
+      });
+      return;
+    }
+    if (
       caller.role === 'DASHBOARD' &&
       !(target.isMultiLogin && target.multiLoginParentId === caller.id)
     ) {

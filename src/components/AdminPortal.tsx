@@ -7125,13 +7125,12 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                                   S
                                 </button>
                               )}
-                              {((isAdminRoot &&
+                              {isAdminRoot &&
                                 (u.role === 'DASHBOARD'
                                   ? hasSdmPerm('dashboard_pw_reset')
                                   : hasSdmPerm('password_reset')) &&
-                                (u.role !== 'SDM' || (isPrimarySdm && u.isMultiLogin))) ||
-                                (isMasterRole && u.role === 'DASHBOARD')) && (
-                                <button
+                                (u.role !== 'SDM' || (isPrimarySdm && u.isMultiLogin)) && (
+                                  <button
                                   type="button"
                                   title="P - Reset User Password"
                                   onClick={() => {
@@ -7529,19 +7528,25 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                           >
                             W
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setResetPwTarget(u);
-                              setResetPwValue('');
-                              setResetPwCallerPw('');
-                              setResetPwError('');
-                            }}
-                            className="w-6 h-6 rounded bg-[#0e7490] text-white font-bold text-[11px]"
-                            title="P - Password Reset"
-                          >
-                            P
-                          </button>
+                          {(isAdminRoot
+                            ? u.role === 'DASHBOARD'
+                              ? hasSdmPerm('dashboard_pw_reset')
+                              : hasSdmPerm('password_reset')
+                            : u.role !== 'DASHBOARD' && u.role !== 'CLIENT' && u.role !== 'SDM') && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setResetPwTarget(u);
+                                setResetPwValue('');
+                                setResetPwCallerPw('');
+                                setResetPwError('');
+                              }}
+                              className="w-6 h-6 rounded bg-[#0e7490] text-white font-bold text-[11px]"
+                              title="P - Password Reset"
+                            >
+                              P
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>

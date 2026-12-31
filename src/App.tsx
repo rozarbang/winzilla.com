@@ -118,16 +118,22 @@ function detectInitialSignupFlag(): boolean {
 }
 
 const SESSION_KEY_CLIENT = 'winzilla_session_client';
-const SESSION_KEY_ADMIN = 'winzilla_session_admin';
+const LEGACY_SESSION_KEY_ADMIN = 'winzilla_session_admin';
 
 function getSessionKeyForPortal(route: PortalRoute): string {
-  return route === 'client' ? SESSION_KEY_CLIENT : SESSION_KEY_ADMIN;
+  return route === 'client' ? SESSION_KEY_CLIENT : `winzilla_tab_session_${route}`;
+}
+
+function getSessionStoreForPortal(route: PortalRoute): Storage | null {
+  if (typeof window === 'undefined') return null;
+  return route === 'client' ? window.localStorage : window.sessionStorage;
 }
 
 function readStoredSession(route: PortalRoute): { token: string; account: AccountPublic } | null {
-  if (typeof window === 'undefined') return null;
+  const store = getSessionStoreForPortal(route);
+  if (!store) return null;
   try {
-    const raw = window.localStorage.getItem(getSessionKeyForPortal(route));
+    const raw = store.getItem(getSessionKeyForPortal(route));
     if (!raw) return null;
     const parsed = JSON.parse(raw) as { token?: unknown; account?: unknown };
     if (
@@ -145,21 +151,26 @@ function readStoredSession(route: PortalRoute): { token: string; account: Accoun
 }
 
 function writeStoredSession(route: PortalRoute, token: string, account: AccountPublic): void {
-  if (typeof window === 'undefined') return;
+  const store = getSessionStoreForPortal(route);
+  if (!store) return;
   try {
-    window.localStorage.setItem(
-      getSessionKeyForPortal(route),
-      JSON.stringify({ token, account })
-    );
+    store.setItem(getSessionKeyForPortal(route), JSON.stringify({ token, account }));
+    if (route !== 'client') {
+      window.localStorage.removeItem(LEGACY_SESSION_KEY_ADMIN);
+    }
   } catch {
     // Ignore storage quota errors
   }
 }
 
 function clearStoredSession(route: PortalRoute): void {
-  if (typeof window === 'undefined') return;
+  const store = getSessionStoreForPortal(route);
+  if (!store) return;
   try {
-    window.localStorage.removeItem(getSessionKeyForPortal(route));
+    store.removeItem(getSessionKeyForPortal(route));
+    if (route !== 'client') {
+      window.localStorage.removeItem(LEGACY_SESSION_KEY_ADMIN);
+    }
   } catch {
     // Ignore storage errors
   }
@@ -321,6 +332,7 @@ export default function App() {
   }, [portalRoute]);
 
   const handleAuthSuccess = (token: string, account: AccountPublic) => {
+    clientMeSigRef.current = '';
     writeStoredSession(portalRoute, token, account);
     setAuthToken(token);
     setCurrentAccount(account);
@@ -328,6 +340,7 @@ export default function App() {
   };
 
   const handleLogout = () => {
+    clientMeSigRef.current = '';
     clearStoredSession(portalRoute);
     setAuthToken(null);
     setCurrentAccount(null);
