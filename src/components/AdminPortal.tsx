@@ -595,6 +595,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     | 'username'
     | 'chips'
     | 'downlevelBalance'
+    | 'clientDownlineChips'
     | 'myPL'
     | 'uplinkPL'
     | 'settlementBalance'
@@ -609,6 +610,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       | 'username'
       | 'chips'
       | 'downlevelBalance'
+      | 'clientDownlineChips'
       | 'myPL'
       | 'uplinkPL'
       | 'settlementBalance'
@@ -2783,6 +2785,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             return Number(u.chips) || 0;
           case 'downlevelBalance':
             return Number(u.downlevelBalance) || 0;
+          case 'clientDownlineChips':
+            return u.role === 'CLIENT'
+              ? (Number(u.chips) || 0) + Math.max(0, Number(u.exposure) || 0) + Math.max(0, Number(u.pendingCasinoExposure) || 0)
+              : Number(u.clientDownlineChips) || 0;
           case 'myPL':
             return Number(u.myPL) || 0;
           case 'uplinkPL':
@@ -2825,6 +2831,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       'Branch',
       'Available Bal',
       'Downlevel Bal',
+      ...(isAdminRoot ? ['Client Bal / CB'] : []),
       'Points W/L',
       'Upline P/L',
       'Settlement Bal',
@@ -2839,6 +2846,14 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       u.branchName,
       u.chips.toFixed(2),
       (u.downlevelBalance ?? 0).toFixed(2),
+      ...(isAdminRoot
+        ? [
+            (u.role === 'CLIENT'
+              ? u.chips + Math.max(0, u.exposure || 0) + Math.max(0, u.pendingCasinoExposure || 0)
+              : u.clientDownlineChips ?? 0
+            ).toFixed(2),
+          ]
+        : []),
       u.myPL.toFixed(2),
       u.uplinkPL.toFixed(2),
       u.settlementBalance.toFixed(2),
@@ -7349,8 +7364,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               </div>
             </div>
 
-            {/* 5 Gold-Header Summary KPI Cards */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+            {/* Gold-Header Summary KPI Cards (SDM gets dedicated 6th Client Balance card) */}
+            <div className={`grid grid-cols-1 sm:grid-cols-2 ${isAdminRoot ? 'lg:grid-cols-6' : 'lg:grid-cols-5'} gap-3`}>
               {[
                 {
                   label: 'Available Balance',
@@ -7382,18 +7397,39 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                       0
                     )
                     .toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
-                  sub: `${
-                    inspectedAccount ? `${inspectedAccount.username} · ` : ''
-                  }Client IDs: ${scopedDownlineAccounts
-                    .filter((a) => a.role === 'CLIENT')
-                    .reduce(
-                      (s, a) =>
-                        s + a.chips + Math.max(0, a.exposure || 0) + Math.max(0, a.pendingCasinoExposure || 0),
-                      0
-                    )
-                    .toLocaleString('en-IN', { maximumFractionDigits: 0 })}`,
+                  sub: isAdminRoot
+                    ? `${inspectedAccount ? `${inspectedAccount.username} · ` : ''}Total Downline Pool`
+                    : `${
+                        inspectedAccount ? `${inspectedAccount.username} · ` : ''
+                      }Client IDs: ${scopedDownlineAccounts
+                        .filter((a) => a.role === 'CLIENT')
+                        .reduce(
+                          (s, a) =>
+                            s + a.chips + Math.max(0, a.exposure || 0) + Math.max(0, a.pendingCasinoExposure || 0),
+                          0
+                        )
+                        .toLocaleString('en-IN', { maximumFractionDigits: 0 })}`,
                   color: 'text-slate-900',
                 },
+                ...(isAdminRoot
+                  ? [
+                      {
+                        label: 'Client Balance',
+                        value: scopedDownlineAccounts
+                          .filter((a) => a.role === 'CLIENT')
+                          .reduce(
+                            (s, a) =>
+                              s + a.chips + Math.max(0, a.exposure || 0) + Math.max(0, a.pendingCasinoExposure || 0),
+                            0
+                          )
+                          .toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
+                        sub: `${inspectedAccount ? `${inspectedAccount.username} · ` : ''}Clients: ${
+                          scopedDownlineAccounts.filter((a) => a.role === 'CLIENT').length
+                        }`,
+                        color: 'text-emerald-700',
+                      },
+                    ]
+                  : []),
                 (() => {
                   const sdmRootId = liveCaller?.id ?? account.id;
                   const directUplineSum = isAdminRoot
@@ -7577,15 +7613,18 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                       )}
                       {(
                         [
-                          { key: 'chips', label: 'Available Bal' },
-                          { key: 'downlevelBalance', label: 'Downlevel Bal' },
-                          { key: 'myPL', label: 'Points W/L' },
-                          { key: 'uplinkPL', label: 'Upline P/L' },
-                          { key: 'settlementBalance', label: 'Settlement Bal' },
-                          { key: 'bonusRedeemed', label: 'Bonus Redeemed' },
-                          { key: 'affComm', label: 'Aff Comm' },
-                          { key: 'exposure', label: 'Exposure' },
-                        ] as const
+                          { key: 'chips' as const, label: 'Available Bal' },
+                          { key: 'downlevelBalance' as const, label: 'Downlevel Bal' },
+                          ...(isAdminRoot
+                            ? [{ key: 'clientDownlineChips' as const, label: 'Client Bal / CB' }]
+                            : []),
+                          { key: 'myPL' as const, label: 'Points W/L' },
+                          { key: 'uplinkPL' as const, label: 'Upline P/L' },
+                          { key: 'settlementBalance' as const, label: 'Settlement Bal' },
+                          { key: 'bonusRedeemed' as const, label: 'Bonus Redeemed' },
+                          { key: 'affComm' as const, label: 'Aff Comm' },
+                          { key: 'exposure' as const, label: 'Exposure' },
+                        ]
                       ).map((col) => {
                         const isActive = userSortField === col.key;
                         return (
@@ -7616,7 +7655,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                   <tbody className="divide-y divide-slate-200 tabular-nums">
                     {filteredUsers.length === 0 ? (
                       <tr>
-                        <td colSpan={isAdminRoot ? 13 : 12} className="py-8 text-center text-slate-500">
+                        <td colSpan={isAdminRoot ? 14 : 12} className="py-8 text-center text-slate-500">
                           {isAdminRoot
                             ? 'No Masters or users found for the selected filter.'
                             : 'No client IDs assigned to your branch yet.'}
@@ -7764,12 +7803,40 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                                 maximumFractionDigits: 2,
                               })}
                             </div>
-                            {u.role !== 'CLIENT' && (
+                            {!isAdminRoot && u.role !== 'CLIENT' && (
                               <div className="text-[10px] font-bold text-slate-600">
                                 Clients ({u.clientCount ?? 0}): {(u.clientDownlineChips ?? 0).toLocaleString('en-IN')}
                               </div>
                             )}
                           </td>
+                          {isAdminRoot && (
+                            <td className="px-3 py-3 text-right font-mono font-bold text-emerald-700 whitespace-nowrap">
+                              {u.role === 'CLIENT' ? (
+                                <span className="text-slate-800">
+                                  {(
+                                    u.chips +
+                                    Math.max(0, u.exposure || 0) +
+                                    Math.max(0, u.pendingCasinoExposure || 0)
+                                  ).toLocaleString('en-IN', {
+                                    minimumFractionDigits: 2,
+                                    maximumFractionDigits: 2,
+                                  })}
+                                </span>
+                              ) : (
+                                <>
+                                  <div>
+                                    {(u.clientDownlineChips ?? 0).toLocaleString('en-IN', {
+                                      minimumFractionDigits: 2,
+                                      maximumFractionDigits: 2,
+                                    })}
+                                  </div>
+                                  <div className="text-[10px] font-semibold text-slate-500">
+                                    Clients: {u.clientCount ?? 0}
+                                  </div>
+                                </>
+                              )}
+                            </td>
+                          )}
                           <td
                             className={`px-3 py-3 text-right font-mono font-bold ${
                               u.myPL >= 0 ? 'text-emerald-700' : 'text-rose-600'
