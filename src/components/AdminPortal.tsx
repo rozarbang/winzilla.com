@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Bell,
@@ -325,7 +325,12 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const [withdrawPwResetUrlDraft, setWithdrawPwResetUrlDraft] = useState('');
   const [apkDownloadUrlDraft, setApkDownloadUrlDraft] = useState('');
   const [applySupportToAll, setApplySupportToAll] = useState(true);
-  const [supportDirty, setSupportDirty] = useState(false);
+  const supportDirtyRef = useRef(false);
+  const [supportDirty, setSupportDirtyState] = useState(false);
+  const setSupportDirty = (dirty: boolean) => {
+    supportDirtyRef.current = dirty;
+    setSupportDirtyState(dirty);
+  };
   const [supportBusy, setSupportBusy] = useState(false);
   const [supportError, setSupportError] = useState('');
   const [branchWhatsappDrafts, setBranchWhatsappDrafts] = useState<Record<string, string>>({});
@@ -348,7 +353,12 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     refillBonusEnabled: false,
     refillBonusPercent: 0,
   });
-  const [bonusDirty, setBonusDirty] = useState(false);
+  const bonusDirtyRef = useRef(false);
+  const [, setBonusDirtyState] = useState(false);
+  const setBonusDirty = (dirty: boolean) => {
+    bonusDirtyRef.current = dirty;
+    setBonusDirtyState(dirty);
+  };
   const [bonusBusy, setBonusBusy] = useState(false);
   const [bonusError, setBonusError] = useState('');
   const [bonusListSearch, setBonusListSearch] = useState('');
@@ -361,7 +371,12 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     activeDomainNote: '',
     shortLinks: [],
   });
-  const [domainDirty, setDomainDirty] = useState(false);
+  const domainDirtyRef = useRef(false);
+  const [domainDirty, setDomainDirtyState] = useState(false);
+  const setDomainDirty = (dirty: boolean) => {
+    domainDirtyRef.current = dirty;
+    setDomainDirtyState(dirty);
+  };
   const [domainBusy, setDomainBusy] = useState(false);
   const [domainError, setDomainError] = useState('');
   const [newBackupDomainInput, setNewBackupDomainInput] = useState('');
@@ -766,8 +781,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         const data = await res.json();
         setMustChangePasswordLocked(Boolean(data.mustChangePasswordLocked || data.caller?.mustChangePassword));
         setNewsTicker(data.newsTicker || '');
-        setNewsDraft(data.newsTicker || '');
-        if (!supportDirty) {
+        if (!silent) {
+          setNewsDraft(data.newsTicker || '');
+        }
+        if (!supportDirtyRef.current) {
           if (data.caller?.role === 'SDM') {
             setContactWhatsappUrlDraft(data.siteSupport?.contactWhatsappUrl || '');
             setSupportWhatsappDraft(data.siteSupport?.supportWhatsapp || '');
@@ -784,10 +801,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             setSupportWhatsappDraft(data.caller.supportWhatsapp || data.siteSupport?.supportWhatsapp || '');
           }
         }
-        if (data.bonusConfig && !bonusDirty) {
+        if (data.bonusConfig && !bonusDirtyRef.current) {
           setBonusConfigDraft(data.bonusConfig);
         }
-        if (data.domainConfig && !domainDirty) {
+        if (data.domainConfig && !domainDirtyRef.current) {
           setDomainConfigDraft(data.domainConfig);
         }
         setAccounts(data.accounts || []);
@@ -1269,13 +1286,16 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     );
   };
 
+  const loadOverviewRef = useRef(loadOverview);
+  loadOverviewRef.current = loadOverview;
+
   useEffect(() => {
     if (token && account && account.role !== 'CLIENT') {
-      loadOverview(token);
+      loadOverviewRef.current(token);
       setNewAccForm((prev) => ({ ...prev, parentId: account.id }));
       setMintTargetId(account.id);
       const pollId = setInterval(() => {
-        loadOverview(token, true);
+        loadOverviewRef.current(token, true);
       }, 5000);
       return () => clearInterval(pollId);
     }
