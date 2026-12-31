@@ -199,6 +199,9 @@ interface WinzillDatabase {
   apkDownloadUrl?: string;
   bonusConfig?: BonusConfig;
   domainConfig?: DomainConfig;
+  bonusRedeemedEnabled?: boolean;
+  affCommEnabled?: boolean;
+  bonusAndAffCommResetApplied?: boolean;
   lastAutoSettlementDate?: string;
   lastAutoSettlementSummary?: AutoSettlementSummary;
   accounts: StoredAccount[];
@@ -994,6 +997,9 @@ function createSeedDatabase(): WinzillDatabase {
     apkDownloadUrl: '',
     bonusConfig: createDefaultBonusConfig(),
     domainConfig: createDefaultDomainConfig(),
+    bonusRedeemedEnabled: false,
+    affCommEnabled: false,
+    bonusAndAffCommResetApplied: true,
     accounts: [
       {
         id: sdmId,
@@ -1087,6 +1093,7 @@ function normalizeLoadedDb(parsed: Partial<WinzillDatabase>): {
 } {
   const seed = createSeedDatabase();
   let migratedSdm = false;
+  const needsBonusAffCommReset = !parsed.bonusAndAffCommResetApplied;
   const accounts = (parsed.accounts && parsed.accounts.length > 0 ? parsed.accounts : seed.accounts).map((acc) => {
     let nextHash = acc.passwordHash;
     if (acc.role === 'SDM' && !nextHash) {
@@ -1095,6 +1102,7 @@ function normalizeLoadedDb(parsed: Partial<WinzillDatabase>): {
     }
     return {
       ...acc,
+      ...(needsBonusAffCommReset ? { bonusRedeemed: 0, affComm: 0 } : {}),
       passwordHash: nextHash,
       bucketStatus: acc.bucketStatus || 'CLOSED',
       sessionVersion: acc.sessionVersion ?? 1,
@@ -1224,6 +1232,9 @@ function normalizeLoadedDb(parsed: Partial<WinzillDatabase>): {
       const res = sanitizeDomainConfigInput(parsed.domainConfig, def);
       return res.ok ? res.value : def;
     })(),
+    bonusRedeemedEnabled: needsBonusAffCommReset ? false : Boolean(parsed.bonusRedeemedEnabled),
+    affCommEnabled: needsBonusAffCommReset ? false : Boolean(parsed.affCommEnabled),
+    bonusAndAffCommResetApplied: true,
     accounts,
     gameApis: mergedGameApis,
     casinoGames: mergedCasinoGames,
@@ -1277,7 +1288,7 @@ function normalizeLoadedDb(parsed: Partial<WinzillDatabase>): {
   };
   return {
     merged,
-    migratedSdm: migratedSdm || fixedLegacySettlement || purgedDemoCasino || purgedDemoMatches,
+    migratedSdm: migratedSdm || needsBonusAffCommReset || fixedLegacySettlement || purgedDemoCasino || purgedDemoMatches,
   };
 }
 
@@ -2486,13 +2497,13 @@ function toPublicAccount(acc: StoredAccount): AccountPublic {
     clientDownlineChips: clientStats.clientDownlineChips,
     clientCount: clientStats.clientCount,
     depositCount: acc.role === 'CLIENT' ? computeClientDepositCount(acc.id) : 0,
-    bonusRedeemed: rest.bonusRedeemed ?? 0,
+    bonusRedeemed: db?.bonusRedeemedEnabled ? (rest.bonusRedeemed ?? 0) : 0,
     bonusLocked: rest.bonusLocked ?? 0,
     bonusWagerRequired: rest.bonusWagerRequired ?? 0,
     bonusWagerProgress: rest.bonusWagerProgress ?? 0,
     activeBonusCode: rest.activeBonusCode,
     claimedBonusCodes: Array.isArray(rest.claimedBonusCodes) ? rest.claimedBonusCodes : [],
-    affComm: rest.affComm ?? 0,
+    affComm: db?.affCommEnabled ? (rest.affComm ?? 0) : 0,
     twoFactorEnabled: Boolean(twoFactorSecret),
     sessionExpiryMinutes: rest.sessionExpiryMinutes,
     sessionVersion: rest.sessionVersion ?? 1,
@@ -2676,7 +2687,7 @@ function applyUplinePLFlow(
     parent.myPL = Math.round((parent.myPL + houseDelta) * 100) / 100;
     parent.uplinkPL = Math.round((parent.uplinkPL + houseDelta) * 100) / 100;
     parent.settlementBalance = Math.round((parent.settlementBalance + houseDelta) * 100) / 100;
-    if (isMatchOddsNetProfit && parent.commissionPct > 0) {
+    if (db.affCommEnabled === true && isMatchOddsNetProfit && parent.commissionPct > 0) {
       const commDelta = Math.round(clientNetDelta * (parent.commissionPct / 100) * 100) / 100;
       parent.affComm = Math.round(((parent.affComm ?? 0) + commDelta) * 100) / 100;
     }
@@ -2991,7 +3002,9 @@ function trackRealMoneyWagerAndUnlockBonus(
     const codeLabel = acc.activeBonusCode || 'BONUS';
     const now = new Date().toISOString();
     acc.chips = Math.round((acc.chips + locked) * 100) / 100;
-    acc.bonusRedeemed = Math.round(((acc.bonusRedeemed ?? 0) + locked) * 100) / 100;
+    if (db.bonusRedeemedEnabled === true) {
+      acc.bonusRedeemed = Math.round(((acc.bonusRedeemed ?? 0) + locked) * 100) / 100;
+    }
     acc.bonusLocked = 0;
     acc.bonusWagerRequired = 0;
     acc.bonusWagerProgress = 0;
@@ -5939,6 +5952,8 @@ async function startServer(): Promise<void> {
         newsTicker: db.newsTicker,
         siteSupport,
         domainConfig: db.domainConfig || createDefaultDomainConfig(),
+        bonusRedeemedEnabled: Boolean(db.bonusRedeemedEnabled),
+        affCommEnabled: Boolean(db.affCommEnabled),
         accounts: [],
         gameApis: [],
         casinoGames: [],
@@ -6018,6 +6033,8 @@ async function startServer(): Promise<void> {
       siteSupport,
       bonusConfig: db.bonusConfig || createDefaultBonusConfig(),
       domainConfig: db.domainConfig || createDefaultDomainConfig(),
+      bonusRedeemedEnabled: Boolean(db.bonusRedeemedEnabled),
+      affCommEnabled: Boolean(db.affCommEnabled),
       accounts: visibleAccounts,
       gameApis: db.gameApis.map(toPublicGameApi),
       casinoGames: db.casinoGames,
@@ -7083,7 +7100,9 @@ async function startServer(): Promise<void> {
       if (locked <= 0) continue;
       const codeLabel = acc.activeBonusCode || 'BONUS';
       acc.chips = Math.round((acc.chips + locked) * 100) / 100;
-      acc.bonusRedeemed = Math.round(((acc.bonusRedeemed ?? 0) + locked) * 100) / 100;
+      if (db.bonusRedeemedEnabled === true) {
+        acc.bonusRedeemed = Math.round(((acc.bonusRedeemed ?? 0) + locked) * 100) / 100;
+      }
       acc.bonusLocked = 0;
       acc.bonusWagerRequired = 0;
       acc.bonusWagerProgress = 0;
@@ -7118,6 +7137,59 @@ async function startServer(): Promise<void> {
       ok: true,
       settledCount: targets.length,
       settledAmount: totalSettledAmount,
+    });
+  });
+
+  // Main Admin (SDM ONLY): Enable/Disable & Zero Bonus Redeemed and Aff Comm Counters
+  app.put('/api/admin/metrics-toggles', requireAuth, requireAdminRole, (req: AuthedRequest, res) => {
+    if (req.auth?.role !== 'SDM') {
+      res.status(403).json({ error: 'Only Main Admin (SDM) can toggle Bonus Redeemed or Aff Comm counting.' });
+      return;
+    }
+    const caller = db.accounts.find((a) => a.id === req.auth?.sub);
+    if (!caller) {
+      res.status(404).json({ error: 'Caller account not found.' });
+      return;
+    }
+    if (!requirePasswordChangeComplete(caller, res)) return;
+
+    const prevBonusEnabled = Boolean(db.bonusRedeemedEnabled);
+    const prevAffCommEnabled = Boolean(db.affCommEnabled);
+    const nextBonusEnabled =
+      typeof req.body?.bonusRedeemedEnabled === 'boolean'
+        ? req.body.bonusRedeemedEnabled
+        : prevBonusEnabled;
+    const nextAffCommEnabled =
+      typeof req.body?.affCommEnabled === 'boolean'
+        ? req.body.affCommEnabled
+        : prevAffCommEnabled;
+    const resetBonus = req.body?.resetBonusRedeemed === true || (!nextBonusEnabled && prevBonusEnabled !== nextBonusEnabled) || !nextBonusEnabled;
+    const resetAff = req.body?.resetAffComm === true || (!nextAffCommEnabled && prevAffCommEnabled !== nextAffCommEnabled) || !nextAffCommEnabled;
+
+    db.bonusRedeemedEnabled = nextBonusEnabled;
+    db.affCommEnabled = nextAffCommEnabled;
+    db.bonusAndAffCommResetApplied = true;
+
+    for (const acc of db.accounts) {
+      if (resetBonus) acc.bonusRedeemed = 0;
+      if (resetAff) acc.affComm = 0;
+    }
+
+    const now = new Date().toISOString();
+    db.history.unshift({
+      id: `hist-${Date.now()}-mtoggle`,
+      accountId: caller.id,
+      username: caller.username,
+      action: 'METRICS_COUNTER_TOGGLED',
+      detail: `SDM ${caller.username} set Bonus Redeemed: ${nextBonusEnabled ? 'ON (Active)' : 'OFF (0.00)'}, Aff Comm: ${nextAffCommEnabled ? 'ON (Active)' : 'OFF (0.00)'}`,
+      ip: req.ip || '127.0.0.1',
+      createdAt: now,
+    });
+    saveDatabase();
+    res.json({
+      ok: true,
+      bonusRedeemedEnabled: nextBonusEnabled,
+      affCommEnabled: nextAffCommEnabled,
     });
   });
 
@@ -8806,6 +8878,10 @@ async function startServer(): Promise<void> {
       res.status(403).json({ error: 'Dashboard desk only processes client Deposit/Withdraw requests.' });
       return;
     }
+    if (!db.affCommEnabled) {
+      res.status(400).json({ error: 'Affiliate Commission (Aff Comm) counting is currently OFF.' });
+      return;
+    }
     const pending = caller.affComm ?? 0;
     if (pending <= 0) {
       res.json({ claimed: 0, account: toPublicAccount(caller) });
@@ -8892,11 +8968,18 @@ async function startServer(): Promise<void> {
       return;
     }
 
+    const withdrawToSdm =
+      caller.role === 'SDM' &&
+      target.role === 'DASHBOARD' &&
+      action === 'WITHDRAW' &&
+      req.body?.withdrawTo === 'SDM';
     const targetParent = target.parentId ? db.accounts.find((a) => a.id === target.parentId) : undefined;
     const poolAccount =
       target.role === 'DASHBOARD'
         ? caller.role === 'SDM'
-          ? resolveEffectiveOwnerAccount(target)
+          ? withdrawToSdm
+            ? resolvePrimarySdm(caller)
+            : resolveEffectiveOwnerAccount(target)
           : caller
         : target.role === 'CLIENT'
         ? resolveClientPoolAccount(caller, targetParent || caller)

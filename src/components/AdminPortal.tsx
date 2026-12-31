@@ -369,6 +369,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const [bonusSettleNote, setBonusSettleNote] = useState('');
   const [bonusSettleConfirmOpen, setBonusSettleConfirmOpen] = useState(false);
   const [bonusSettleBusyKey, setBonusSettleBusyKey] = useState<string | null>(null);
+  const [bonusRedeemedEnabled, setBonusRedeemedEnabled] = useState(false);
+  const [affCommEnabled, setAffCommEnabled] = useState(false);
+  const [metricsToggleBusy, setMetricsToggleBusy] = useState<'bonus' | 'aff' | null>(null);
 
   // Main Admin (SDM) Live Domain, Backup Mirrors & Short Link Manager state
   const [domainConfigDraft, setDomainConfigDraft] = useState<DomainConfig>({
@@ -456,6 +459,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   // Chip Transfer Modal (D / W)
   const [chipModalTarget, setChipModalTarget] = useState<AccountPublic | null>(null);
   const [chipAction, setChipAction] = useState<'DEPOSIT' | 'WITHDRAW'>('DEPOSIT');
+  const [chipWithdrawTo, setChipWithdrawTo] = useState<'OWNER' | 'SDM'>('OWNER');
   const [chipAmount, setChipAmount] = useState(0);
   const [chipRemark, setChipRemark] = useState('');
   const [chipCallerPw, setChipCallerPw] = useState('');
@@ -811,6 +815,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         if (data.bonusConfig && !bonusDirtyRef.current) {
           setBonusConfigDraft(data.bonusConfig);
         }
+        setBonusRedeemedEnabled(Boolean(data.bonusRedeemedEnabled));
+        setAffCommEnabled(Boolean(data.affCommEnabled));
         if (data.domainConfig && !domainDirtyRef.current) {
           setDomainConfigDraft(data.domainConfig);
         }
@@ -1221,6 +1227,42 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       setBonusError('Network error while settling promo bonus.');
     } finally {
       setBonusSettleBusyKey(null);
+    }
+  };
+
+  const handleToggleMetricCounter = async (
+    metric: 'bonusRedeemedEnabled' | 'affCommEnabled',
+    nextVal: boolean
+  ) => {
+    if (!token || !isAdminRoot) return;
+    setMetricsToggleBusy(metric === 'bonusRedeemedEnabled' ? 'bonus' : 'aff');
+    try {
+      const res = await fetch('/api/admin/metrics-toggles', {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ [metric]: nextVal }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setAdminToast(data.error || 'Unable to update counter status.');
+      } else {
+        setBonusRedeemedEnabled(Boolean(data.bonusRedeemedEnabled));
+        setAffCommEnabled(Boolean(data.affCommEnabled));
+        await loadOverview(token);
+        cloudSync?.syncNow();
+        setAdminToast(
+          metric === 'bonusRedeemedEnabled'
+            ? `Bonus Redeemed ${data.bonusRedeemedEnabled ? 'ON (Active · Counting Started)' : 'OFF (Reset to 0.00)'}.`
+            : `Aff Comm ${data.affCommEnabled ? 'ON (Active · Counting Started)' : 'OFF (Reset to 0.00)'}.`
+        );
+      }
+    } catch {
+      setAdminToast('Network error while toggling counter.');
+    } finally {
+      setMetricsToggleBusy(null);
     }
   };
 
@@ -2220,6 +2262,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         amount: chipAmount,
         remark: chipRemark,
         callerPassword: chipCallerPw,
+        ...(isAdminRoot && chipModalTarget.role === 'DASHBOARD' && chipAction === 'WITHDRAW'
+          ? { withdrawTo: chipWithdrawTo }
+          : {}),
       }),
     });
     const data = await res.json();
@@ -6326,6 +6371,83 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                 )}
               </section>
 
+              {/* SDM Bonus Redeemed & Aff Comm Counter ON/OFF Controls */}
+              {isAdminRoot && (
+                <section className="rounded-lg bg-white border border-amber-300 shadow-sm overflow-hidden">
+                  <div className="bg-[#1a1508] text-white px-5 py-3 flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <h2 className="font-display font-bold text-sm text-[#f5cc2e]">
+                        Bonus Redeemed &amp; Aff Comm Counting Control (SDM Only)
+                      </h2>
+                      <p className="text-[11px] text-amber-100/80">
+                        Keep OFF for 0.00 display; turn ON whenever you want live counting to start.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="p-4 flex flex-wrap items-center justify-between gap-4 text-xs">
+                    <div className="flex flex-wrap items-center gap-3">
+                      <div className="flex items-center gap-2.5 px-3 py-2 rounded-md border border-slate-200 bg-slate-50">
+                        <span className="font-bold text-slate-800">Bonus Redeemed:</span>
+                        <span
+                          className={`px-2 py-0.5 rounded font-extrabold text-[11px] ${
+                            bonusRedeemedEnabled
+                              ? 'bg-emerald-100 text-emerald-800'
+                              : 'bg-slate-200 text-slate-700'
+                          }`}
+                        >
+                          {bonusRedeemedEnabled ? 'ON · ACTIVE' : 'OFF · 0.00'}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={metricsToggleBusy === 'bonus'}
+                          onClick={() => handleToggleMetricCounter('bonusRedeemedEnabled', !bonusRedeemedEnabled)}
+                          className={`px-3 py-1 rounded font-bold text-[11px] transition-colors disabled:opacity-60 ${
+                            bonusRedeemedEnabled
+                              ? 'bg-rose-600 hover:bg-rose-700 text-white'
+                              : 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                          }`}
+                        >
+                          {metricsToggleBusy === 'bonus'
+                            ? 'Saving...'
+                            : bonusRedeemedEnabled
+                            ? 'Turn OFF & Zero'
+                            : 'Activate ON'}
+                        </button>
+                      </div>
+
+                      <div className="flex items-center gap-2.5 px-3 py-2 rounded-md border border-slate-200 bg-slate-50">
+                        <span className="font-bold text-slate-800">Aff Comm:</span>
+                        <span
+                          className={`px-2 py-0.5 rounded font-extrabold text-[11px] ${
+                            affCommEnabled
+                              ? 'bg-emerald-100 text-emerald-800'
+                              : 'bg-slate-200 text-slate-700'
+                          }`}
+                        >
+                          {affCommEnabled ? 'ON · ACTIVE' : 'OFF · 0.00'}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={metricsToggleBusy === 'aff'}
+                          onClick={() => handleToggleMetricCounter('affCommEnabled', !affCommEnabled)}
+                          className={`px-3 py-1 rounded font-bold text-[11px] transition-colors disabled:opacity-60 ${
+                            affCommEnabled
+                              ? 'bg-rose-600 hover:bg-rose-700 text-white'
+                              : 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                          }`}
+                        >
+                          {metricsToggleBusy === 'aff'
+                            ? 'Saving...'
+                            : affCommEnabled
+                            ? 'Turn OFF & Zero'
+                            : 'Activate ON'}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </section>
+              )}
+
               {/* Date Selector & Filter Bar (Works for both Master & SDM to see date-wise bonus total) */}
               <section className="rounded-lg bg-white border border-slate-200 p-4 shadow-sm space-y-3 text-xs">
                 <div className="flex flex-wrap items-end justify-between gap-3">
@@ -7020,13 +7142,15 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                   <RefreshCw className={`w-3.5 h-3.5 ${loadingOverview ? 'animate-spin' : ''}`} />
                   Refresh
                 </button>
-                <button
-                  type="button"
-                  onClick={handleClaimCommission}
-                  className="px-3 py-1.5 rounded-md bg-[#b78828] hover:bg-[#a07620] text-white text-xs font-bold"
-                >
-                  Claim Commission ({(account.affComm ?? 0).toFixed(2)})
-                </button>
+                {affCommEnabled && (
+                  <button
+                    type="button"
+                    onClick={handleClaimCommission}
+                    className="px-3 py-1.5 rounded-md bg-[#b78828] hover:bg-[#a07620] text-white text-xs font-bold"
+                  >
+                    Claim Commission ({(account.affComm ?? 0).toFixed(2)})
+                  </button>
+                )}
                 {isAdminRoot && (
                   <>
                     {isPrimarySdm && (
@@ -7184,33 +7308,76 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                 })(),
                 {
                   label: 'Bonus Redeemed',
-                  value: downlineAccounts
-                    .reduce((s, a) => s + (a.bonusRedeemed ?? 0), 0)
-                    .toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
-                  sub: 'Welcome / Promo Credits',
-                  color: 'text-slate-900',
+                  value: bonusRedeemedEnabled
+                    ? downlineAccounts
+                        .reduce((s, a) => s + (a.bonusRedeemed ?? 0), 0)
+                        .toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+                    : '0.00',
+                  sub: bonusRedeemedEnabled
+                    ? 'Welcome / Promo Credits (ACTIVE)'
+                    : 'Welcome / Promo Credits (OFF)',
+                  color: bonusRedeemedEnabled ? 'text-slate-900' : 'text-slate-400',
+                  toggleKey: 'bonusRedeemedEnabled' as const,
+                  toggleActive: bonusRedeemedEnabled,
+                  toggleBusy: metricsToggleBusy === 'bonus',
                 },
                 {
                   label: 'Aff Comm',
-                  value: (
-                    (liveCaller?.affComm ?? account.affComm ?? 0) +
-                    downlineAccounts.reduce((s, a) => s + (a.affComm ?? 0), 0)
-                  ).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
-                  sub: 'Commission Pool',
-                  color: 'text-slate-900',
+                  value: affCommEnabled
+                    ? (
+                        (liveCaller?.affComm ?? account.affComm ?? 0) +
+                        downlineAccounts.reduce((s, a) => s + (a.affComm ?? 0), 0)
+                      ).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+                    : '0.00',
+                  sub: affCommEnabled ? 'Commission Pool (ACTIVE)' : 'Commission Pool (OFF)',
+                  color: affCommEnabled ? 'text-slate-900' : 'text-slate-400',
+                  toggleKey: 'affCommEnabled' as const,
+                  toggleActive: affCommEnabled,
+                  toggleBusy: metricsToggleBusy === 'aff',
                 },
               ].map((card) => (
                 <div
                   key={card.label}
-                  className="rounded-lg overflow-hidden bg-white border border-slate-200 shadow-sm text-center"
+                  className="rounded-lg overflow-hidden bg-white border border-slate-200 shadow-sm text-center flex flex-col justify-between"
                 >
-                  <div className="bg-gradient-to-r from-[#d49617] to-[#f5cc2e] px-3 py-2 text-xs font-bold text-[#14120a]">
-                    {card.label}
+                  <div className="bg-gradient-to-r from-[#d49617] to-[#f5cc2e] px-3 py-2 text-xs font-bold text-[#14120a] flex items-center justify-center gap-1.5">
+                    <span>{card.label}</span>
+                    {'toggleKey' in card && card.toggleKey && (
+                      <span
+                        className={`px-1.5 py-0.2 rounded text-[9px] font-extrabold ${
+                          card.toggleActive
+                            ? 'bg-emerald-700 text-white'
+                            : 'bg-slate-800/80 text-white'
+                        }`}
+                      >
+                        {card.toggleActive ? 'ON' : 'OFF'}
+                      </span>
+                    )}
                   </div>
                   <div className={`px-3 pt-2.5 pb-1 text-base sm:text-lg font-mono font-bold tabular-nums ${card.color}`}>
                     {card.value}
                   </div>
-                  <div className="pb-2 text-[10px] font-semibold text-slate-500">{card.sub}</div>
+                  <div className="pb-2 px-2 text-[10px] font-semibold text-slate-500 flex flex-col items-center gap-1">
+                    <span>{card.sub}</span>
+                    {'toggleKey' in card && card.toggleKey && isAdminRoot && (
+                      <button
+                        type="button"
+                        disabled={card.toggleBusy}
+                        onClick={() => handleToggleMetricCounter(card.toggleKey!, !card.toggleActive)}
+                        className={`px-2 py-0.5 rounded text-[10px] font-bold transition-colors disabled:opacity-60 ${
+                          card.toggleActive
+                            ? 'bg-rose-100 hover:bg-rose-200 text-rose-700'
+                            : 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                        }`}
+                      >
+                        {card.toggleBusy
+                          ? 'Updating...'
+                          : card.toggleActive
+                          ? 'Turn OFF (Zero)'
+                          : 'Activate ON'}
+                      </button>
+                    )}
+                  </div>
                 </div>
               ))}
             </div>
@@ -7468,10 +7635,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                             })}
                           </td>
                           <td className="px-3 py-3 text-right font-mono font-bold text-slate-900">
-                            {(u.bonusRedeemed ?? 0).toFixed(2)}
+                            {(bonusRedeemedEnabled ? (u.bonusRedeemed ?? 0) : 0).toFixed(2)}
                           </td>
                           <td className="px-3 py-3 text-right font-mono font-bold text-slate-900">
-                            {(u.affComm ?? 0).toFixed(2)}
+                            {(affCommEnabled ? (u.affComm ?? 0) : 0).toFixed(2)}
                           </td>
                           <td className="px-3 py-3 text-right font-mono font-bold text-slate-900">
                             {u.exposure.toFixed(2)}
@@ -7487,6 +7654,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                                     onClick={() => {
                                       setChipModalTarget(u);
                                       setChipAction('DEPOSIT');
+                                      setChipWithdrawTo('OWNER');
                                       setChipAmount(0);
                                       setChipRemark(u.branchCode || '');
                                       setChipCallerPw('');
@@ -7503,6 +7671,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                                     onClick={() => {
                                       setChipModalTarget(u);
                                       setChipAction('WITHDRAW');
+                                      setChipWithdrawTo('OWNER');
                                       setChipAmount(0);
                                       setChipRemark(u.branchCode || '');
                                       setChipCallerPw('');
@@ -7514,6 +7683,25 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                                     W
                                   </button>
                                 </>
+                              )}
+                              {isAdminRoot && hasSdmPerm('deposit_withdraw') && u.role === 'DASHBOARD' && !u.isMultiLogin && (
+                                <button
+                                  type="button"
+                                  title="W - Withdraw Dashboard Available Points"
+                                  onClick={() => {
+                                    setChipModalTarget(u);
+                                    setChipAction('WITHDRAW');
+                                    setChipWithdrawTo('OWNER');
+                                    setChipAmount(0);
+                                    setChipRemark(u.branchCode || '');
+                                    setChipCallerPw('');
+                                    setChipShowPw(false);
+                                    setChipError('');
+                                  }}
+                                  className="w-7 h-7 rounded bg-[#ef4444] hover:bg-[#dc2626] text-white font-bold text-xs flex items-center justify-center"
+                                >
+                                  W
+                                </button>
                               )}
                               {!isAdminRoot && u.role === 'DASHBOARD' && (
                                 <button
@@ -11439,6 +11627,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             </div>
             {(() => {
               const callerUser = liveCaller || account;
+              const primarySdmAcc =
+                accounts.find((a) => a.role === 'SDM' && !a.isMultiLogin) || callerUser;
               const parentMaster =
                 callerUser.role === 'SDM' && chipModalTarget.role === 'DASHBOARD'
                   ? accounts.find(
@@ -11458,9 +11648,20 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                         (a.ownerMasterId === parentMaster.id || a.parentId === parentMaster.id)
                     )
                   : undefined;
+              const canPickSdmDest =
+                callerUser.role === 'SDM' &&
+                chipModalTarget.role === 'DASHBOARD' &&
+                chipAction === 'WITHDRAW' &&
+                Boolean(parentMaster && parentMaster.role !== 'SDM');
               const poolUser =
-                connectedDashForClient ||
-                (parentMaster && parentMaster.role !== 'SDM' ? parentMaster : callerUser);
+                canPickSdmDest && chipWithdrawTo === 'SDM'
+                  ? primarySdmAcc
+                  : connectedDashForClient ||
+                    (parentMaster && parentMaster.role !== 'SDM'
+                      ? parentMaster
+                      : callerUser.role === 'SDM'
+                      ? primarySdmAcc
+                      : callerUser);
               const poolCurr = poolUser?.chips ?? 0;
               const targetCurr = chipModalTarget.chips;
               const amt = Number.isFinite(chipAmount) && chipAmount > 0 ? chipAmount : 0;
@@ -11474,6 +11675,38 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
 
               return (
                 <form onSubmit={handleChipTransfer} className="p-5 space-y-3.5 text-sm">
+                  {canPickSdmDest && parentMaster && (
+                    <div className="p-2.5 rounded bg-slate-50 border border-slate-200 space-y-1.5">
+                      <label className="block text-xs font-bold text-slate-800">
+                        Return Dashboard Available Points To
+                      </label>
+                      <div className="grid grid-cols-2 gap-2 text-xs">
+                        <button
+                          type="button"
+                          onClick={() => setChipWithdrawTo('OWNER')}
+                          className={`px-2.5 py-2 rounded border font-bold text-left transition-colors ${
+                            chipWithdrawTo === 'OWNER'
+                              ? 'bg-[#4d82e3] text-white border-[#4d82e3]'
+                              : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                          }`}
+                        >
+                          Connected Master ({parentMaster.username})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setChipWithdrawTo('SDM')}
+                          className={`px-2.5 py-2 rounded border font-bold text-left transition-colors ${
+                            chipWithdrawTo === 'SDM'
+                              ? 'bg-[#4d82e3] text-white border-[#4d82e3]'
+                              : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                          }`}
+                        >
+                          Main Admin SDM ({primarySdmAcc.username})
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
                   <div className="grid grid-cols-2 gap-4">
                     <div>
                       <label className="block text-xs font-bold text-slate-800 mb-1">From User</label>
@@ -11523,10 +11756,21 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                   </div>
 
                   <div>
-                    <label className="block text-xs font-bold text-slate-800 mb-1">Points</label>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="block text-xs font-bold text-slate-800">Points</label>
+                      {!isDep && targetCurr > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setChipAmount(Math.round(targetCurr * 100) / 100)}
+                          className="text-[11px] font-bold text-[#4d82e3] hover:underline"
+                        >
+                          Fill All Available ({targetCurr.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })})
+                        </button>
+                      )}
+                    </div>
                     <input
                       type="number"
-                      min={1}
+                      min={0.01}
                       step="any"
                       required
                       value={chipAmount || ''}
