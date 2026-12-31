@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowDown,
   ArrowLeft,
+  ArrowUp,
   Bell,
   Building2,
   Calendar,
@@ -589,6 +591,38 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const [clientSignupFilter, setClientSignupFilter] = useState<'ALL' | 'SIGNUP' | 'MANUAL'>('ALL');
   const [betStatusFilter, setBetStatusFilter] = useState<'ALL' | BetRecord['status']>('ALL');
   const [selectedBranchFilter, setSelectedBranchFilter] = useState<string>('ALL');
+  const [userSortField, setUserSortField] = useState<
+    | 'username'
+    | 'chips'
+    | 'downlevelBalance'
+    | 'myPL'
+    | 'uplinkPL'
+    | 'settlementBalance'
+    | 'bonusRedeemed'
+    | 'affComm'
+    | 'exposure'
+  >('chips');
+  const [userSortDir, setUserSortDir] = useState<'asc' | 'desc'>('desc');
+
+  const toggleUserSort = (
+    field:
+      | 'username'
+      | 'chips'
+      | 'downlevelBalance'
+      | 'myPL'
+      | 'uplinkPL'
+      | 'settlementBalance'
+      | 'bonusRedeemed'
+      | 'affComm'
+      | 'exposure'
+  ) => {
+    if (userSortField === field) {
+      setUserSortDir((d) => (d === 'desc' ? 'asc' : 'desc'));
+    } else {
+      setUserSortField(field);
+      setUserSortDir(field === 'username' ? 'asc' : 'desc');
+    }
+  };
 
   // Google Authenticator (2FA) Setup Modal & SDM Session / Recovery Modals
   const [twoFaModalOpen, setTwoFaModalOpen] = useState(false);
@@ -2587,7 +2621,13 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   );
 
   const downlineAccounts = useMemo(
-    () => accounts.filter((a) => a.id !== account?.id),
+    () =>
+      accounts.filter(
+        (a) =>
+          a.id !== account?.id &&
+          !(account?.role === 'DASHBOARD' && a.role !== 'CLIENT' && a.role !== 'DASHBOARD') &&
+          !(account?.role === 'SDM' && account?.isMultiLogin && a.role === 'SDM' && !a.isMultiLogin)
+      ),
     [accounts, account]
   );
 
@@ -2651,14 +2691,58 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     return map;
   }, [accounts, uplineNodes]);
 
+  const inspectedAccount = useMemo(
+    () => (inspectParentId ? allKnownAccountsMap.get(inspectParentId) || null : null),
+    [inspectParentId, allKnownAccountsMap]
+  );
+
+  const scopedDownlineAccounts = useMemo(() => {
+    if (!inspectParentId || !inspectedAccount) {
+      return downlineAccounts;
+    }
+    if (inspectedAccount.role === 'DASHBOARD') {
+      const targetOwnerMasterId = inspectedAccount.ownerMasterId || inspectedAccount.parentId;
+      return downlineAccounts.filter(
+        (u) =>
+          u.role === 'CLIENT' &&
+          (u.parentId === targetOwnerMasterId || u.parentId === inspectedAccount.id)
+      );
+    }
+    const subtreeIds = new Set<string>([inspectedAccount.id]);
+    let added = true;
+    while (added) {
+      added = false;
+      for (const acc of downlineAccounts) {
+        if (subtreeIds.has(acc.id)) continue;
+        const belongsByParent = Boolean(acc.parentId && subtreeIds.has(acc.parentId));
+        const belongsByOwner = Boolean(
+          acc.role === 'DASHBOARD' && acc.ownerMasterId && subtreeIds.has(acc.ownerMasterId)
+        );
+        if (belongsByParent || belongsByOwner) {
+          subtreeIds.add(acc.id);
+          added = true;
+        }
+      }
+    }
+    subtreeIds.delete(inspectedAccount.id);
+    return downlineAccounts.filter((u) => subtreeIds.has(u.id));
+  }, [inspectParentId, inspectedAccount, downlineAccounts]);
+
   const filteredUsers = useMemo(() => {
-    const inspectedAcc = inspectParentId ? allKnownAccountsMap.get(inspectParentId) : undefined;
-    return downlineAccounts.filter((u) => {
+    const filtered = downlineAccounts.filter((u) => {
       if (inspectParentId) {
-        if (inspectedAcc?.role === 'DASHBOARD') {
-          const targetOwnerMasterId = inspectedAcc.ownerMasterId || inspectedAcc.parentId;
-          if (u.role !== 'CLIENT' || u.parentId !== targetOwnerMasterId) return false;
-        } else if (u.parentId !== inspectParentId) {
+        if (inspectedAccount?.role === 'DASHBOARD') {
+          const targetOwnerMasterId = inspectedAccount.ownerMasterId || inspectedAccount.parentId;
+          if (
+            u.role !== 'CLIENT' ||
+            (u.parentId !== targetOwnerMasterId && u.parentId !== inspectedAccount.id)
+          ) {
+            return false;
+          }
+        } else if (
+          u.parentId !== inspectParentId &&
+          !(u.role === 'DASHBOARD' && u.ownerMasterId === inspectParentId)
+        ) {
           return false;
         }
       }
@@ -2687,15 +2771,51 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       }
       return true;
     });
+
+    const dir = userSortDir === 'asc' ? 1 : -1;
+    return [...filtered].sort((a, b) => {
+      if (userSortField === 'username') {
+        return a.username.localeCompare(b.username, undefined, { numeric: true, sensitivity: 'base' }) * dir;
+      }
+      const getNumericValue = (u: AccountPublic): number => {
+        switch (userSortField) {
+          case 'chips':
+            return Number(u.chips) || 0;
+          case 'downlevelBalance':
+            return Number(u.downlevelBalance) || 0;
+          case 'myPL':
+            return Number(u.myPL) || 0;
+          case 'uplinkPL':
+            return Number(u.uplinkPL) || 0;
+          case 'settlementBalance':
+            return Number(u.settlementBalance) || 0;
+          case 'bonusRedeemed':
+            return bonusRedeemedEnabled ? Number(u.bonusRedeemed) || 0 : 0;
+          case 'affComm':
+            return affCommEnabled ? Number(u.affComm) || 0 : 0;
+          case 'exposure':
+            return Number(u.exposure) || 0;
+          default:
+            return 0;
+        }
+      };
+      const diff = getNumericValue(a) - getNumericValue(b);
+      if (diff !== 0) return diff * dir;
+      return a.username.localeCompare(b.username, undefined, { numeric: true, sensitivity: 'base' });
+    });
   }, [
     downlineAccounts,
     inspectParentId,
-    allKnownAccountsMap,
+    inspectedAccount,
     roleFilter,
     clientSignupFilter,
     selectedBranchFilter,
     userSearch,
     isAdminRoot,
+    userSortField,
+    userSortDir,
+    bonusRedeemedEnabled,
+    affCommEnabled,
   ]);
 
   const handleExportUserCsv = () => {
@@ -7103,7 +7223,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                     </button>
                   </div>
                 )}
-                {(roleFilter === 'CLIENT' || (!isAdminRoot && !inspectParentId && roleFilter === 'ALL')) && (
+                {(roleFilter === 'CLIENT' ||
+                  (!isAdminRoot && roleFilter === 'ALL') ||
+                  Boolean(inspectParentId && inspectedAccount?.role === 'DASHBOARD')) && (
                   <div className="inline-flex rounded-md bg-slate-100 p-0.5 border border-slate-200 text-[11px]">
                     <button
                       type="button"
@@ -7249,7 +7371,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                 },
                 {
                   label: 'Down Level Balance',
-                  value: downlineAccounts
+                  value: scopedDownlineAccounts
                     .reduce(
                       (s, a) =>
                         s +
@@ -7260,7 +7382,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                       0
                     )
                     .toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
-                  sub: `Client IDs: ${downlineAccounts
+                  sub: `${
+                    inspectedAccount ? `${inspectedAccount.username} · ` : ''
+                  }Client IDs: ${scopedDownlineAccounts
                     .filter((a) => a.role === 'CLIENT')
                     .reduce(
                       (s, a) =>
@@ -7309,7 +7433,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                 {
                   label: 'Bonus Redeemed',
                   value: bonusRedeemedEnabled
-                    ? downlineAccounts
+                    ? scopedDownlineAccounts
                         .reduce((s, a) => s + (a.bonusRedeemed ?? 0), 0)
                         .toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
                     : '0.00',
@@ -7325,8 +7449,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                   label: 'Aff Comm',
                   value: affCommEnabled
                     ? (
-                        (liveCaller?.affComm ?? account.affComm ?? 0) +
-                        downlineAccounts.reduce((s, a) => s + (a.affComm ?? 0), 0)
+                        (inspectedAccount
+                          ? inspectedAccount.affComm ?? 0
+                          : liveCaller?.affComm ?? account.affComm ?? 0) +
+                        scopedDownlineAccounts.reduce((s, a) => s + (a.affComm ?? 0), 0)
                       ).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
                     : '0.00',
                   sub: affCommEnabled ? 'Commission Pool (ACTIVE)' : 'Commission Pool (OFF)',
@@ -7424,21 +7550,66 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs border-collapse">
                   <thead>
-                    <tr className="bg-[#0b0b0b] text-white whitespace-nowrap">
+                    <tr className="bg-[#0b0b0b] text-white whitespace-nowrap select-none">
                       <th className="px-3 py-3">#</th>
-                      <th className="px-3 py-3">Username</th>
+                      <th className="px-3 py-3">
+                        <button
+                          type="button"
+                          onClick={() => toggleUserSort('username')}
+                          title="Sort by Username (A-Z / Z-A)"
+                          className="inline-flex items-center gap-1 font-bold hover:text-[#f5cc2e] transition-colors cursor-pointer"
+                        >
+                          <span>Username</span>
+                          {userSortField === 'username' && userSortDir === 'desc' ? (
+                            <ArrowDown className="w-3.5 h-3.5 text-[#f5cc2e]" />
+                          ) : (
+                            <ArrowUp
+                              className={`w-3.5 h-3.5 ${
+                                userSortField === 'username' ? 'text-[#f5cc2e]' : 'text-white/75'
+                              }`}
+                            />
+                          )}
+                        </button>
+                      </th>
                       <th className="px-3 py-3">Type</th>
                       {isAdminRoot && (
                         <th className="px-3 py-3 text-center">Client New ID Bucket</th>
                       )}
-                      <th className="px-3 py-3 text-right">Available Bal</th>
-                      <th className="px-3 py-3 text-right">Downlevel Bal</th>
-                      <th className="px-3 py-3 text-right">Points W/L</th>
-                      <th className="px-3 py-3 text-right">Upline P/L</th>
-                      <th className="px-3 py-3 text-right">Settlement Bal</th>
-                      <th className="px-3 py-3 text-right">Bonus Redeemed</th>
-                      <th className="px-3 py-3 text-right">Aff Comm</th>
-                      <th className="px-3 py-3 text-right">Exposure</th>
+                      {(
+                        [
+                          { key: 'chips', label: 'Available Bal' },
+                          { key: 'downlevelBalance', label: 'Downlevel Bal' },
+                          { key: 'myPL', label: 'Points W/L' },
+                          { key: 'uplinkPL', label: 'Upline P/L' },
+                          { key: 'settlementBalance', label: 'Settlement Bal' },
+                          { key: 'bonusRedeemed', label: 'Bonus Redeemed' },
+                          { key: 'affComm', label: 'Aff Comm' },
+                          { key: 'exposure', label: 'Exposure' },
+                        ] as const
+                      ).map((col) => {
+                        const isActive = userSortField === col.key;
+                        return (
+                          <th key={col.key} className="px-3 py-3 text-right">
+                            <button
+                              type="button"
+                              onClick={() => toggleUserSort(col.key)}
+                              title={`Sort by ${col.label} (Highest / Smallest)`}
+                              className="inline-flex items-center justify-end gap-1 font-bold hover:text-[#f5cc2e] transition-colors cursor-pointer"
+                            >
+                              <span>{col.label}</span>
+                              {isActive && userSortDir === 'desc' ? (
+                                <ArrowDown className="w-3.5 h-3.5 text-[#f5cc2e]" />
+                              ) : (
+                                <ArrowUp
+                                  className={`w-3.5 h-3.5 ${
+                                    isActive ? 'text-[#f5cc2e]' : 'text-white/75'
+                                  }`}
+                                />
+                              )}
+                            </button>
+                          </th>
+                        );
+                      })}
                       <th className="px-3 py-3 text-center">Actions</th>
                     </tr>
                   </thead>
