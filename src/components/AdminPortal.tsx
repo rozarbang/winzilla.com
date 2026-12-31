@@ -315,9 +315,13 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const [loadingOverview, setLoadingOverview] = useState(false);
   const [mustChangePasswordLocked, setMustChangePasswordLocked] = useState(false);
 
-  // Master & SDM Support Phone / WhatsApp & APK URL state
-  const [supportPhoneDraft, setSupportPhoneDraft] = useState('');
+  // Master & SDM Support Phone / WhatsApp, Social & APK URL state
+  const [contactWhatsappUrlDraft, setContactWhatsappUrlDraft] = useState('');
   const [supportWhatsappDraft, setSupportWhatsappDraft] = useState('');
+  const [followWhatsappUrlDraft, setFollowWhatsappUrlDraft] = useState('');
+  const [needHelpWhatsappUrlDraft, setNeedHelpWhatsappUrlDraft] = useState('');
+  const [instagramUrlDraft, setInstagramUrlDraft] = useState('');
+  const [telegramUrlDraft, setTelegramUrlDraft] = useState('');
   const [withdrawPwResetUrlDraft, setWithdrawPwResetUrlDraft] = useState('');
   const [apkDownloadUrlDraft, setApkDownloadUrlDraft] = useState('');
   const [applySupportToAll, setApplySupportToAll] = useState(true);
@@ -765,12 +769,18 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         setNewsDraft(data.newsTicker || '');
         if (!supportDirty) {
           if (data.caller?.role === 'SDM') {
-            setSupportPhoneDraft(data.siteSupport?.supportPhone || '');
+            setContactWhatsappUrlDraft(data.siteSupport?.contactWhatsappUrl || '');
             setSupportWhatsappDraft(data.siteSupport?.supportWhatsapp || '');
+            setFollowWhatsappUrlDraft(data.siteSupport?.followWhatsappUrl || '');
+            setNeedHelpWhatsappUrlDraft(data.siteSupport?.needHelpWhatsappUrl || '');
+            setInstagramUrlDraft(data.siteSupport?.instagramUrl || '');
+            setTelegramUrlDraft(data.siteSupport?.telegramUrl || '');
             setWithdrawPwResetUrlDraft(data.siteSupport?.withdrawPasswordResetUrl || '');
             setApkDownloadUrlDraft(data.siteSupport?.apkDownloadUrl || '');
           } else if (data.caller) {
-            setSupportPhoneDraft(data.caller.supportPhone || data.siteSupport?.supportPhone || '');
+            setContactWhatsappUrlDraft(
+              data.siteSupport?.contactWhatsappUrl || data.caller.supportPhone || data.siteSupport?.supportPhone || ''
+            );
             setSupportWhatsappDraft(data.caller.supportWhatsapp || data.siteSupport?.supportWhatsapp || '');
           }
         }
@@ -989,10 +999,14 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify({
-          supportPhone: supportPhoneDraft.trim(),
+          contactWhatsappUrl: contactWhatsappUrlDraft.trim(),
           supportWhatsapp: supportWhatsappDraft.trim(),
           ...(isAdminRoot
             ? {
+                followWhatsappUrl: followWhatsappUrlDraft.trim(),
+                needHelpWhatsappUrl: needHelpWhatsappUrlDraft.trim(),
+                instagramUrl: instagramUrlDraft.trim(),
+                telegramUrl: telegramUrlDraft.trim(),
                 withdrawPasswordResetUrl: withdrawPwResetUrlDraft.trim(),
                 apkDownloadUrl: apkDownloadUrlDraft.trim(),
                 applyToAllClients: applySupportToAll,
@@ -1006,9 +1020,13 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       } else {
         setSupportDirty(false);
         if (data.siteSupport) {
-          setSupportPhoneDraft(data.siteSupport.supportPhone || '');
+          setContactWhatsappUrlDraft(data.siteSupport.contactWhatsappUrl || '');
           setSupportWhatsappDraft(data.siteSupport.supportWhatsapp || '');
           if (isAdminRoot) {
+            setFollowWhatsappUrlDraft(data.siteSupport.followWhatsappUrl || '');
+            setNeedHelpWhatsappUrlDraft(data.siteSupport.needHelpWhatsappUrl || '');
+            setInstagramUrlDraft(data.siteSupport.instagramUrl || '');
+            setTelegramUrlDraft(data.siteSupport.telegramUrl || '');
             setWithdrawPwResetUrlDraft(data.siteSupport.withdrawPasswordResetUrl || '');
             setApkDownloadUrlDraft(data.siteSupport.apkDownloadUrl || '');
           }
@@ -1030,8 +1048,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         cloudSync?.syncNow();
         setAdminToast(
           isAdminRoot
-            ? 'Site Support Number, WhatsApp Link & APK Download settings are LIVE now on the Client page!'
-            : 'Branch Customer Support Number & WhatsApp Link updated for your clients.'
+            ? 'All WhatsApp, Social & Withdraw PW Reset links are LIVE now on the Client page!'
+            : 'Branch Customer Support Link updated for your clients.'
         );
       }
     } catch {
@@ -5664,16 +5682,25 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               );
             })
             .sort((a, b) => a.username.localeCompare(b.username));
-          const toSafeWaHref = (raw: string) => {
+          const toSafeWaHref = (raw: string, platform?: 'instagram' | 'telegram') => {
             const v = raw.trim();
             if (!v) return '';
-            const candidate = /^(https?:\/\/)/i.test(v)
-              ? v
-              : /^(wa\.me|api\.whatsapp\.com|chat\.whatsapp\.com|whatsapp\.com)\//i.test(v)
-              ? `https://${v}`
-              : /^[+\d\s()-]{8,24}$/.test(v)
-              ? `https://wa.me/${v.replace(/\D/g, '')}`
-              : '';
+            let candidate = '';
+            if (/^(https?:\/\/)/i.test(v)) {
+              candidate = v;
+            } else if (
+              /^(wa\.me|api\.whatsapp\.com|chat\.whatsapp\.com|whatsapp\.com|walink\.me|wa\.link|t\.me|telegram\.me|telegram\.dog|instagram\.com|www\.instagram\.com|bit\.ly|www\.)\//i.test(
+                v
+              )
+            ) {
+              candidate = `https://${v}`;
+            } else if (/^[+\d\s()-]{8,24}$/.test(v) && !platform) {
+              const digits = v.replace(/\D/g, '');
+              candidate = `https://wa.me/${digits.length === 10 ? `91${digits}` : digits}`;
+            } else if (platform && /^@?[a-zA-Z0-9._]{2,64}$/.test(v)) {
+              const handle = v.replace(/^@+/, '');
+              candidate = platform === 'instagram' ? `https://instagram.com/${handle}` : `https://t.me/${handle}`;
+            }
             if (!candidate) return '';
             try {
               const p = new URL(candidate);
@@ -5684,16 +5711,16 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           };
           return (
             <div className="space-y-5">
-              {/* Site Support (WhatsApp / Mobile) & Android APK Download */}
+              {/* Site Support (WhatsApp / Social Links) & Android APK Download */}
               <section className="rounded-lg bg-white border border-amber-300 shadow-sm overflow-hidden">
                 <div className="bg-[#14120a] text-white px-5 py-3 flex flex-wrap items-center justify-between gap-3">
                   <div>
                     <h2 className="font-display font-bold text-base text-[#f5cc2e] flex items-center gap-2">
                       <Smartphone className="w-4 h-4 text-[#f5cc2e]" />
-                      <span>Site Support (WhatsApp / Mobile) &amp; Android APK Download</span>
+                      <span>Manual WhatsApp, Instagram, Telegram &amp; APK Links (SDM)</span>
                     </h2>
                     <p className="text-[11px] text-neutral-300">
-                      Update global Customer Support / Branch Support fallback number, WhatsApp Link, Withdraw PW Reset link, and direct Android APK URL.
+                      Update manual links for Contact On WhatsApp, Follow On WhatsApp, 24/7 Need Help (WhatsApp / Instagram / Telegram), Withdraw Password Reset &amp; APK Download.
                     </p>
                   </div>
                 </div>
@@ -5701,18 +5728,18 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                   <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
                     <div>
                       <label className="block font-bold text-slate-700 mb-1 flex items-center gap-1.5">
-                        <Phone className="w-3.5 h-3.5 text-amber-700" />
-                        Site Support Mobile Number
+                        <MessageCircle className="w-3.5 h-3.5 text-amber-700" />
+                        Contact On WhatsApp Link
                       </label>
                       <input
                         type="text"
-                        value={supportPhoneDraft}
+                        value={contactWhatsappUrlDraft}
                         onChange={(e) => {
                           setSupportDirty(true);
-                          setSupportPhoneDraft(e.target.value);
+                          setContactWhatsappUrlDraft(e.target.value);
                         }}
-                        placeholder="+919876543210"
-                        className="w-full px-3 py-2 rounded-md border border-slate-300 font-mono text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500"
+                        placeholder="https://walink.me/... or https://wa.me/91..."
+                        className="w-full px-3 py-2 rounded-md border border-amber-300 bg-amber-50/40 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500"
                       />
                     </div>
                     <div>
@@ -5743,7 +5770,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                           setSupportDirty(true);
                           setWithdrawPwResetUrlDraft(e.target.value);
                         }}
-                        placeholder="https://wa.me/919876543210 (blank = Site WhatsApp)"
+                        placeholder="https://walink.me/... (blank = Site WhatsApp)"
                         className="w-full px-3 py-2 rounded-md border border-amber-300 bg-amber-50/40 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500"
                       />
                     </div>
@@ -5763,10 +5790,74 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                         className="w-full px-3 py-2 rounded-md border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500"
                       />
                     </div>
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1 flex items-center gap-1.5">
+                        <MessageCircle className="w-3.5 h-3.5 text-emerald-700" />
+                        Follow On WhatsApp Link
+                      </label>
+                      <input
+                        type="text"
+                        value={followWhatsappUrlDraft}
+                        onChange={(e) => {
+                          setSupportDirty(true);
+                          setFollowWhatsappUrlDraft(e.target.value);
+                        }}
+                        placeholder="https://walink.me/... (FOLLOW ON WHATSAPP)"
+                        className="w-full px-3 py-2 rounded-md border border-emerald-300 bg-emerald-50/30 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1 flex items-center gap-1.5">
+                        <MessageCircle className="w-3.5 h-3.5 text-emerald-700" />
+                        Need Help (24/7 Banner) WhatsApp Link
+                      </label>
+                      <input
+                        type="text"
+                        value={needHelpWhatsappUrlDraft}
+                        onChange={(e) => {
+                          setSupportDirty(true);
+                          setNeedHelpWhatsappUrlDraft(e.target.value);
+                        }}
+                        placeholder="https://walink.me/... (24/7 support banner)"
+                        className="w-full px-3 py-2 rounded-md border border-emerald-300 bg-emerald-50/30 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1 flex items-center gap-1.5">
+                        <Link2 className="w-3.5 h-3.5 text-pink-600" />
+                        Instagram Link (24/7 Banner)
+                      </label>
+                      <input
+                        type="text"
+                        value={instagramUrlDraft}
+                        onChange={(e) => {
+                          setSupportDirty(true);
+                          setInstagramUrlDraft(e.target.value);
+                        }}
+                        placeholder="https://instagram.com/yourhandle"
+                        className="w-full px-3 py-2 rounded-md border border-pink-300 bg-pink-50/30 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-pink-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1 flex items-center gap-1.5">
+                        <Link2 className="w-3.5 h-3.5 text-sky-600" />
+                        Telegram Link (24/7 Banner)
+                      </label>
+                      <input
+                        type="text"
+                        value={telegramUrlDraft}
+                        onChange={(e) => {
+                          setSupportDirty(true);
+                          setTelegramUrlDraft(e.target.value);
+                        }}
+                        placeholder="https://t.me/yourchannel"
+                        className="w-full px-3 py-2 rounded-md border border-sky-300 bg-sky-50/30 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-sky-500"
+                      />
+                    </div>
                   </div>
                   <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-                    <div className="flex flex-wrap items-center gap-3">
-                      <label className="inline-flex items-center gap-2 font-semibold text-slate-700 cursor-pointer">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <label className="inline-flex items-center gap-2 font-semibold text-slate-700 cursor-pointer mr-2">
                         <input
                           type="checkbox"
                           checked={applySupportToAll}
@@ -5775,15 +5866,59 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                         />
                         <span>Apply to all Masters &amp; Clients right now (uncheck to keep custom per-branch links)</span>
                       </label>
-                      {toSafeWaHref(supportWhatsappDraft) && (
+                      {toSafeWaHref(contactWhatsappUrlDraft) && (
                         <a
-                          href={toSafeWaHref(supportWhatsappDraft)}
+                          href={toSafeWaHref(contactWhatsappUrlDraft)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-amber-100 text-amber-900 font-bold hover:bg-amber-200"
+                        >
+                          <MessageCircle className="w-3.5 h-3.5" />
+                          <span>Test Contact WA</span>
+                        </a>
+                      )}
+                      {toSafeWaHref(followWhatsappUrlDraft) && (
+                        <a
+                          href={toSafeWaHref(followWhatsappUrlDraft)}
                           target="_blank"
                           rel="noopener noreferrer"
                           className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-100 text-emerald-800 font-bold hover:bg-emerald-200"
                         >
                           <MessageCircle className="w-3.5 h-3.5" />
-                          <span>Test WhatsApp Link</span>
+                          <span>Test Follow WA</span>
+                        </a>
+                      )}
+                      {toSafeWaHref(needHelpWhatsappUrlDraft || supportWhatsappDraft) && (
+                        <a
+                          href={toSafeWaHref(needHelpWhatsappUrlDraft || supportWhatsappDraft)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-100 text-emerald-800 font-bold hover:bg-emerald-200"
+                        >
+                          <MessageCircle className="w-3.5 h-3.5" />
+                          <span>Test 24/7 WA</span>
+                        </a>
+                      )}
+                      {toSafeWaHref(instagramUrlDraft, 'instagram') && (
+                        <a
+                          href={toSafeWaHref(instagramUrlDraft, 'instagram')}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-pink-100 text-pink-800 font-bold hover:bg-pink-200"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" />
+                          <span>Test Instagram</span>
+                        </a>
+                      )}
+                      {toSafeWaHref(telegramUrlDraft, 'telegram') && (
+                        <a
+                          href={toSafeWaHref(telegramUrlDraft, 'telegram')}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-sky-100 text-sky-800 font-bold hover:bg-sky-200"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" />
+                          <span>Test Telegram</span>
                         </a>
                       )}
                       {toSafeWaHref(withdrawPwResetUrlDraft) && (
@@ -5794,7 +5929,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                           className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-amber-100 text-amber-900 font-bold hover:bg-amber-200"
                         >
                           <MessageCircle className="w-3.5 h-3.5" />
-                          <span>Test W-PW Reset Link</span>
+                          <span>Test W-PW Reset</span>
                         </a>
                       )}
                     </div>

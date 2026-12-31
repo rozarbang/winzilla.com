@@ -90,7 +90,13 @@ function sanitizeExternalHref(raw?: string | null, allowRelative = false): strin
   if (!val) return '';
   if (allowRelative && val.startsWith('/') && !val.startsWith('//')) return val;
   if (/^https?:\/\//i.test(val)) return val;
-  if (/^wa\.me\//i.test(val)) return `https://${val}`;
+  if (
+    /^(wa\.me|api\.whatsapp\.com|chat\.whatsapp\.com|whatsapp\.com|walink\.me|wa\.link|t\.me|telegram\.me|telegram\.dog|instagram\.com|www\.instagram\.com|bit\.ly|www\.)\//i.test(
+      val
+    )
+  ) {
+    return `https://${val}`;
+  }
   return '';
 }
 
@@ -1626,6 +1632,29 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
     }
     return 'https://whatsapp.com';
   }, [supportContact?.whatsappUrl, bootstrap.supportWhatsapp, effectiveSupportPhone]);
+  const effectiveContactWhatsappHref = useMemo(() => {
+    const custom = sanitizeExternalHref(bootstrap.contactWhatsappUrl, false);
+    if (custom) return custom;
+    return effectiveSupportWhatsappHref;
+  }, [bootstrap.contactWhatsappUrl, effectiveSupportWhatsappHref]);
+  const effectiveFollowWhatsappHref = useMemo(() => {
+    const custom = sanitizeExternalHref(bootstrap.followWhatsappUrl, false);
+    if (custom) return custom;
+    return effectiveSupportWhatsappHref;
+  }, [bootstrap.followWhatsappUrl, effectiveSupportWhatsappHref]);
+  const effectiveNeedHelpWhatsappHref = useMemo(() => {
+    const custom = sanitizeExternalHref(bootstrap.needHelpWhatsappUrl, false);
+    if (custom) return custom;
+    return effectiveSupportWhatsappHref;
+  }, [bootstrap.needHelpWhatsappUrl, effectiveSupportWhatsappHref]);
+  const effectiveInstagramHref = useMemo(() => {
+    const custom = sanitizeExternalHref(bootstrap.instagramUrl, false);
+    return custom || 'https://instagram.com';
+  }, [bootstrap.instagramUrl]);
+  const effectiveTelegramHref = useMemo(() => {
+    const custom = sanitizeExternalHref(bootstrap.telegramUrl, false);
+    return custom || 'https://t.me';
+  }, [bootstrap.telegramUrl]);
   const effectiveSupportTelHref = useMemo(
     () => sanitizeTelHref(effectiveSupportPhone),
     [effectiveSupportPhone]
@@ -1644,6 +1673,12 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
     if (configured) return configured.replace(/\/+$/, '');
     return typeof window !== 'undefined' ? window.location.origin.replace(/\/+$/, '') : '';
   }, [bootstrap.domainConfig?.primaryClientUrl]);
+
+  useEffect(() => {
+    if (dwModalOpen || authModalMode) {
+      void onRefreshBootstrap?.();
+    }
+  }, [dwModalOpen, authModalMode, onRefreshBootstrap]);
 
   // Global Double-Finger Back Handler across Client Exchange
   const handleClientBack = () => {
@@ -9913,15 +9948,45 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                         <br />
                         is here for you anytime!
                       </p>
-                      <a
-                        href="https://whatsapp.com"
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center justify-center w-10 h-10 rounded-full bg-white text-[#15803d] shadow-md hover:scale-105 transition-transform"
-                        aria-label="WhatsApp Support"
-                      >
-                        <MessageCircle className="w-5 h-5 fill-current" />
-                      </a>
+                      <div className="flex flex-col items-center gap-3">
+                        <a
+                          href={effectiveNeedHelpWhatsappHref}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center justify-center w-10 h-10 rounded-full bg-white text-[#15803d] shadow-md hover:scale-105 transition-transform"
+                          aria-label="WhatsApp Support"
+                        >
+                          <MessageCircle className="w-5 h-5 fill-current" />
+                        </a>
+                        <div className="flex items-center justify-center gap-3">
+                          <a
+                            href={effectiveInstagramHref}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center justify-center w-9 h-9 rounded-full bg-white text-[#E4405F] shadow-md hover:scale-105 transition-transform"
+                            aria-label="Instagram"
+                            title="Instagram"
+                          >
+                            <svg viewBox="0 0 24 24" className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                              <rect x="2" y="2" width="20" height="20" rx="5" ry="5" />
+                              <path d="M16 11.37A4 4 0 1 1 12.63 8 4 4 0 0 1 16 11.37z" />
+                              <line x1="17.5" y1="6.5" x2="17.51" y2="6.5" />
+                            </svg>
+                          </a>
+                          <a
+                            href={effectiveTelegramHref}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center justify-center w-9 h-9 rounded-full bg-white text-[#0088cc] shadow-md hover:scale-105 transition-transform"
+                            aria-label="Telegram"
+                            title="Telegram"
+                          >
+                            <svg viewBox="0 0 24 24" className="w-5 h-5" fill="currentColor" aria-hidden="true">
+                              <path d="M21.9 4.6a1 1 0 0 0-1.07-.17L2.68 11.6a1 1 0 0 0 .06 1.88l4.53 1.49 1.75 5.4a1 1 0 0 0 1.69.36l2.58-2.67 4.44 3.25a1 1 0 0 0 1.56-.6l2.9-14.94a1 1 0 0 0-.29-1.17ZM9.7 14.37l-.72 3.1-.95-2.94 8.92-6.5-7.25 6.34Z" />
+                            </svg>
+                          </a>
+                        </div>
+                      </div>
                     </div>
 
                     <div className="rounded-xl bg-[#121008] border border-white/10 p-4 flex items-center gap-4">
@@ -10655,7 +10720,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
             <div className="text-center space-y-3 pt-1">
               <div className="flex flex-wrap items-center justify-center gap-4">
                 <a
-                  href={effectiveSupportWhatsappHref}
+                  href={effectiveFollowWhatsappHref}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="inline-flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-white hover:text-[#22c55e] transition-colors"
@@ -10871,7 +10936,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                 )}
 
                 <a
-                  href={effectiveSupportWhatsappHref}
+                  href={effectiveContactWhatsappHref}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="w-full py-2.5 px-4 rounded-md bg-[#a68b2d] hover:bg-[#b89b34] text-white font-bold text-sm flex items-center justify-center gap-2 shadow transition-colors"
@@ -10895,7 +10960,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
               <div className="text-center space-y-2 pt-1">
                 <div className="flex flex-wrap items-center justify-center gap-4">
                   <a
-                    href={effectiveSupportWhatsappHref}
+                    href={effectiveFollowWhatsappHref}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="inline-flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-white hover:text-[#22c55e] transition-colors"

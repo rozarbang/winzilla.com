@@ -23,6 +23,11 @@ const INITIAL_BOOTSTRAP: ClientExchangeBootstrap = {
   newsTicker: 'WELCOME TO WINZILLA BOOK · INSTANT DEPOSIT & WITHDRAW · FREE LIVE CASINO & SPORTS EXCHANGE',
   supportPhone: '',
   supportWhatsapp: 'https://wa.me/919999999999',
+  contactWhatsappUrl: '',
+  followWhatsappUrl: '',
+  needHelpWhatsappUrl: '',
+  instagramUrl: '',
+  telegramUrl: '',
   withdrawPasswordResetUrl: '',
   apkDownloadUrl: '',
   sports: [],
@@ -234,6 +239,21 @@ export default function App() {
         );
         if (data.supportContact) {
           setBranchSupportContact(data.supportContact);
+        }
+        if (data.siteSupport && typeof data.siteSupport === 'object') {
+          setBootstrap((prev) => ({
+            ...prev,
+            supportPhone: data.siteSupport.supportPhone ?? prev.supportPhone,
+            supportWhatsapp: data.siteSupport.supportWhatsapp ?? prev.supportWhatsapp,
+            contactWhatsappUrl: data.siteSupport.contactWhatsappUrl ?? prev.contactWhatsappUrl,
+            followWhatsappUrl: data.siteSupport.followWhatsappUrl ?? prev.followWhatsappUrl,
+            needHelpWhatsappUrl: data.siteSupport.needHelpWhatsappUrl ?? prev.needHelpWhatsappUrl,
+            instagramUrl: data.siteSupport.instagramUrl ?? prev.instagramUrl,
+            telegramUrl: data.siteSupport.telegramUrl ?? prev.telegramUrl,
+            withdrawPasswordResetUrl:
+              data.siteSupport.withdrawPasswordResetUrl ?? prev.withdrawPasswordResetUrl,
+            apkDownloadUrl: data.siteSupport.apkDownloadUrl ?? prev.apkDownloadUrl,
+          }));
         }
       }
     } catch {

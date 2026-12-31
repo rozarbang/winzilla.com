@@ -92,6 +92,36 @@
           "description": "Global site WhatsApp support link.",
           "maxLength": 500
         },
+        "contactWhatsappUrl": {
+          "type": "string",
+          "description": "Manual WhatsApp link for Contact On WhatsApp button configured by SDM.",
+          "maxLength": 500
+        },
+        "followWhatsappUrl": {
+          "type": "string",
+          "description": "Manual WhatsApp link for FOLLOW ON WHATSAPP footer link configured by SDM.",
+          "maxLength": 500
+        },
+        "needHelpWhatsappUrl": {
+          "type": "string",
+          "description": "Manual WhatsApp link for 24/7 Need Help support banner configured by SDM.",
+          "maxLength": 500
+        },
+        "instagramUrl": {
+          "type": "string",
+          "description": "Manual Instagram link for 24/7 Need Help support banner configured by SDM.",
+          "maxLength": 500
+        },
+        "telegramUrl": {
+          "type": "string",
+          "description": "Manual Telegram link for 24/7 Need Help support banner configured by SDM.",
+          "maxLength": 500
+        },
+        "withdrawPasswordResetUrl": {
+          "type": "string",
+          "description": "Manual link for Withdraw Password reset issues configured by SDM.",
+          "maxLength": 500
+        },
         "apkDownloadUrl": {
           "type": "string",
           "description": "Direct Android APK download URL configured by SDM.",

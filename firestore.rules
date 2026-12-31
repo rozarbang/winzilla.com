@@ -76,7 +76,9 @@ service cloud.firestore {
         data.keys().hasOnly([
           'ownerUid', 'ownerEmail', 'siteName', 'newsTicker', 'sdmClaimed',
           'openBucketCursor', 'defaultSessionExpiryMinutes', 'sdmRecoveryHash',
-          'accountCount', 'dwCount', 'supportPhone', 'supportWhatsapp', 'apkDownloadUrl',
+          'accountCount', 'dwCount', 'supportPhone', 'supportWhatsapp',
+          'contactWhatsappUrl', 'followWhatsappUrl', 'needHelpWhatsappUrl',
+          'instagramUrl', 'telegramUrl', 'withdrawPasswordResetUrl', 'apkDownloadUrl',
           'fbCreatedAt', 'fbUpdatedAt'
         ]) &&
         isValidId(data.ownerUid) &&
@@ -92,6 +94,12 @@ service cloud.firestore {
         data.dwCount is number && data.dwCount >= 0 &&
         optStr(data, 'supportPhone', 32) &&
         optStr(data, 'supportWhatsapp', 500) &&
+        optStr(data, 'contactWhatsappUrl', 500) &&
+        optStr(data, 'followWhatsappUrl', 500) &&
+        optStr(data, 'needHelpWhatsappUrl', 500) &&
+        optStr(data, 'instagramUrl', 500) &&
+        optStr(data, 'telegramUrl', 500) &&
+        optStr(data, 'withdrawPasswordResetUrl', 500) &&
         optStr(data, 'apkDownloadUrl', 500) &&
         data.fbCreatedAt is timestamp &&
         data.fbUpdatedAt is timestamp;
@@ -526,7 +534,9 @@ service cloud.firestore {
           incoming().diff(existing()).affectedKeys().hasOnly([
             'ownerEmail', 'siteName', 'newsTicker', 'sdmClaimed',
             'openBucketCursor', 'defaultSessionExpiryMinutes', 'sdmRecoveryHash',
-            'accountCount', 'dwCount', 'supportPhone', 'supportWhatsapp', 'apkDownloadUrl', 'fbUpdatedAt'
+            'accountCount', 'dwCount', 'supportPhone', 'supportWhatsapp',
+            'contactWhatsappUrl', 'followWhatsappUrl', 'needHelpWhatsappUrl',
+            'instagramUrl', 'telegramUrl', 'withdrawPasswordResetUrl', 'apkDownloadUrl', 'fbUpdatedAt'
           ])
         );
       allow delete: if isValidId(workspaceId) && isBootstrappedOwner() &&

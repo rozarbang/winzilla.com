@@ -411,6 +411,11 @@ export interface ClientExchangeBootstrap {
   newsTicker: string;
   supportPhone?: string;
   supportWhatsapp?: string;
+  contactWhatsappUrl?: string;
+  followWhatsappUrl?: string;
+  needHelpWhatsappUrl?: string;
+  instagramUrl?: string;
+  telegramUrl?: string;
   withdrawPasswordResetUrl?: string;
   apkDownloadUrl?: string;
   bonusConfig?: BonusConfig;

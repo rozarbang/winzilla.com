@@ -146,6 +146,11 @@ export interface CloudSnapshotPayload {
   sdmRecoveryHash?: string;
   supportPhone?: string;
   supportWhatsapp?: string;
+  contactWhatsappUrl?: string;
+  followWhatsappUrl?: string;
+  needHelpWhatsappUrl?: string;
+  instagramUrl?: string;
+  telegramUrl?: string;
   withdrawPasswordResetUrl?: string;
   apkDownloadUrl?: string;
   accounts: Record<string, any>[];
@@ -254,6 +259,17 @@ function buildWorkspaceMetaDoc(user: User, snapshot: CloudSnapshotPayload) {
     sdmRecoveryHash: snapshot.sdmRecoveryHash ? clipStr(snapshot.sdmRecoveryHash, 512) : undefined,
     supportPhone: snapshot.supportPhone ? clipStr(snapshot.supportPhone, 32) : undefined,
     supportWhatsapp: snapshot.supportWhatsapp ? clipStr(snapshot.supportWhatsapp, 500) : undefined,
+    contactWhatsappUrl: snapshot.contactWhatsappUrl
+      ? clipStr(snapshot.contactWhatsappUrl, 500)
+      : undefined,
+    followWhatsappUrl: snapshot.followWhatsappUrl
+      ? clipStr(snapshot.followWhatsappUrl, 500)
+      : undefined,
+    needHelpWhatsappUrl: snapshot.needHelpWhatsappUrl
+      ? clipStr(snapshot.needHelpWhatsappUrl, 500)
+      : undefined,
+    instagramUrl: snapshot.instagramUrl ? clipStr(snapshot.instagramUrl, 500) : undefined,
+    telegramUrl: snapshot.telegramUrl ? clipStr(snapshot.telegramUrl, 500) : undefined,
     withdrawPasswordResetUrl: snapshot.withdrawPasswordResetUrl
       ? clipStr(snapshot.withdrawPasswordResetUrl, 500)
       : undefined,
@@ -736,6 +752,15 @@ export async function loadWorkspaceFromFirestore(
     ...(cleanMeta.sdmRecoveryHash ? { sdmRecoveryHash: String(cleanMeta.sdmRecoveryHash) } : {}),
     ...(cleanMeta.supportPhone ? { supportPhone: String(cleanMeta.supportPhone) } : {}),
     ...(cleanMeta.supportWhatsapp ? { supportWhatsapp: String(cleanMeta.supportWhatsapp) } : {}),
+    ...(cleanMeta.contactWhatsappUrl
+      ? { contactWhatsappUrl: String(cleanMeta.contactWhatsappUrl) }
+      : {}),
+    ...(cleanMeta.followWhatsappUrl ? { followWhatsappUrl: String(cleanMeta.followWhatsappUrl) } : {}),
+    ...(cleanMeta.needHelpWhatsappUrl
+      ? { needHelpWhatsappUrl: String(cleanMeta.needHelpWhatsappUrl) }
+      : {}),
+    ...(cleanMeta.instagramUrl ? { instagramUrl: String(cleanMeta.instagramUrl) } : {}),
+    ...(cleanMeta.telegramUrl ? { telegramUrl: String(cleanMeta.telegramUrl) } : {}),
     ...(cleanMeta.withdrawPasswordResetUrl
       ? { withdrawPasswordResetUrl: String(cleanMeta.withdrawPasswordResetUrl) }
       : {}),

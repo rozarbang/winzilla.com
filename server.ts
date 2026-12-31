@@ -190,6 +190,11 @@ interface WinzillDatabase {
   sdmRecoveryHash?: string;
   supportPhone?: string;
   supportWhatsapp?: string;
+  contactWhatsappUrl?: string;
+  followWhatsappUrl?: string;
+  needHelpWhatsappUrl?: string;
+  instagramUrl?: string;
+  telegramUrl?: string;
   withdrawPasswordResetUrl?: string;
   apkDownloadUrl?: string;
   bonusConfig?: BonusConfig;
@@ -331,16 +336,46 @@ function sanitizeWhatsappOrPhoneLink(raw: unknown, fallbackPhone?: string): { ok
   let trimmed = String(raw ?? '').trim();
   if (!trimmed) {
     const digits = sanitizePhoneValue(fallbackPhone).replace(/\D/g, '');
-    return { ok: true, value: digits.length >= 8 ? `https://wa.me/${digits}` : '' };
+    return {
+      ok: true,
+      value: digits.length >= 8 ? `https://wa.me/${digits.length === 10 ? `91${digits}` : digits}` : '',
+    };
   }
   if (/^[+\d\s()-]{8,24}$/.test(trimmed)) {
     const digits = trimmed.replace(/\D/g, '');
     if (digits.length < 8 || digits.length > 15) {
       return { ok: false, error: 'Enter a valid WhatsApp link (https://...) or 8-15 digit phone number.' };
     }
-    return { ok: true, value: `https://wa.me/${digits}` };
+    return { ok: true, value: `https://wa.me/${digits.length === 10 ? `91${digits}` : digits}` };
   }
-  if (/^(wa\.me|api\.whatsapp\.com|chat\.whatsapp\.com|whatsapp\.com)\//i.test(trimmed)) {
+  if (
+    /^(wa\.me|api\.whatsapp\.com|chat\.whatsapp\.com|whatsapp\.com|walink\.me|wa\.link|t\.me|telegram\.me|telegram\.dog|instagram\.com|www\.instagram\.com|bit\.ly|www\.)\//i.test(
+      trimmed
+    )
+  ) {
+    trimmed = `https://${trimmed}`;
+  }
+  return sanitizeSafeLink(trimmed, false);
+}
+
+function sanitizeSocialLink(
+  raw: unknown,
+  platform: 'instagram' | 'telegram'
+): { ok: true; value: string } | { ok: false; error: string } {
+  let trimmed = String(raw ?? '').trim();
+  if (!trimmed) return { ok: true, value: '' };
+  if (/^@?[a-zA-Z0-9_]{2,64}$/.test(trimmed) || (platform === 'instagram' && /^@?[a-zA-Z0-9._]{2,64}$/.test(trimmed) && !/\.(com|me|in|org|net|link)$/i.test(trimmed))) {
+    const handle = trimmed.replace(/^@+/, '');
+    return {
+      ok: true,
+      value: platform === 'instagram' ? `https://instagram.com/${handle}` : `https://t.me/${handle}`,
+    };
+  }
+  if (
+    /^(www\.)?(instagram\.com|instagr\.am|t\.me|telegram\.me|telegram\.dog|walink\.me|wa\.link|bit\.ly)\//i.test(
+      trimmed
+    )
+  ) {
     trimmed = `https://${trimmed}`;
   }
   return sanitizeSafeLink(trimmed, false);
@@ -950,6 +985,11 @@ function createSeedDatabase(): WinzillDatabase {
     defaultSessionExpiryMinutes: 720,
     supportPhone: '',
     supportWhatsapp: 'https://wa.me/919999999999',
+    contactWhatsappUrl: '',
+    followWhatsappUrl: '',
+    needHelpWhatsappUrl: '',
+    instagramUrl: '',
+    telegramUrl: '',
     withdrawPasswordResetUrl: '',
     apkDownloadUrl: '',
     bonusConfig: createDefaultBonusConfig(),
@@ -1155,6 +1195,11 @@ function normalizeLoadedDb(parsed: Partial<WinzillDatabase>): {
     sdmRecoveryHash: parsed.sdmRecoveryHash,
     supportPhone: typeof parsed.supportPhone === 'string' ? parsed.supportPhone : '',
     supportWhatsapp: typeof parsed.supportWhatsapp === 'string' ? parsed.supportWhatsapp : seed.supportWhatsapp,
+    contactWhatsappUrl: typeof parsed.contactWhatsappUrl === 'string' ? parsed.contactWhatsappUrl : '',
+    followWhatsappUrl: typeof parsed.followWhatsappUrl === 'string' ? parsed.followWhatsappUrl : '',
+    needHelpWhatsappUrl: typeof parsed.needHelpWhatsappUrl === 'string' ? parsed.needHelpWhatsappUrl : '',
+    instagramUrl: typeof parsed.instagramUrl === 'string' ? parsed.instagramUrl : '',
+    telegramUrl: typeof parsed.telegramUrl === 'string' ? parsed.telegramUrl : '',
     withdrawPasswordResetUrl:
       typeof parsed.withdrawPasswordResetUrl === 'string' ? parsed.withdrawPasswordResetUrl : '',
     apkDownloadUrl: typeof parsed.apkDownloadUrl === 'string' ? parsed.apkDownloadUrl : '',
@@ -3522,6 +3567,11 @@ async function startServer(): Promise<void> {
       newsTicker: db.newsTicker,
       supportPhone: db.supportPhone || '',
       supportWhatsapp: db.supportWhatsapp || '',
+      contactWhatsappUrl: db.contactWhatsappUrl || '',
+      followWhatsappUrl: db.followWhatsappUrl || '',
+      needHelpWhatsappUrl: db.needHelpWhatsappUrl || '',
+      instagramUrl: db.instagramUrl || '',
+      telegramUrl: db.telegramUrl || '',
       withdrawPasswordResetUrl: db.withdrawPasswordResetUrl || '',
       apkDownloadUrl: db.apkDownloadUrl || '',
       bonusConfig: db.bonusConfig || createDefaultBonusConfig(),
@@ -4353,6 +4403,17 @@ async function startServer(): Promise<void> {
       phone: owningMaster?.supportPhone || db.supportPhone || '',
       whatsappUrl: owningMaster?.supportWhatsapp || db.supportWhatsapp || '',
     };
+    const siteSupport = {
+      supportPhone: db.supportPhone || '',
+      supportWhatsapp: db.supportWhatsapp || '',
+      contactWhatsappUrl: db.contactWhatsappUrl || '',
+      followWhatsappUrl: db.followWhatsappUrl || '',
+      needHelpWhatsappUrl: db.needHelpWhatsappUrl || '',
+      instagramUrl: db.instagramUrl || '',
+      telegramUrl: db.telegramUrl || '',
+      withdrawPasswordResetUrl: db.withdrawPasswordResetUrl || '',
+      apkDownloadUrl: db.apkDownloadUrl || '',
+    };
     if (acc.mustChangePassword) {
       res.json({
         account: toPublicAccount(acc),
@@ -4363,6 +4424,7 @@ async function startServer(): Promise<void> {
         branchPaymentDetails: null,
         branchPaymentAccounts: [],
         supportContact,
+        siteSupport,
       });
       return;
     }
@@ -4375,6 +4437,7 @@ async function startServer(): Promise<void> {
       branchPaymentDetails: activePaymentAccounts[0] || null,
       branchPaymentAccounts: activePaymentAccounts,
       supportContact,
+      siteSupport,
       bonusConfig: db.bonusConfig || createDefaultBonusConfig(),
     });
   });
@@ -5625,6 +5688,11 @@ async function startServer(): Promise<void> {
     const siteSupport = {
       supportPhone: db.supportPhone || '',
       supportWhatsapp: db.supportWhatsapp || '',
+      contactWhatsappUrl: db.contactWhatsappUrl || '',
+      followWhatsappUrl: db.followWhatsappUrl || '',
+      needHelpWhatsappUrl: db.needHelpWhatsappUrl || '',
+      instagramUrl: db.instagramUrl || '',
+      telegramUrl: db.telegramUrl || '',
       withdrawPasswordResetUrl: db.withdrawPasswordResetUrl || '',
       apkDownloadUrl: db.apkDownloadUrl || '',
     };
@@ -7479,77 +7547,116 @@ async function startServer(): Promise<void> {
       return;
     }
 
-    const phone = sanitizePhoneValue(req.body?.supportPhone);
-    const waParsed = sanitizeWhatsappOrPhoneLink(req.body?.supportWhatsapp, phone);
-    if (!waParsed.ok) {
-      res.status(400).json({ error: waParsed.error });
+    const contactWhatsappRaw =
+      req.body?.contactWhatsappUrl !== undefined
+        ? req.body.contactWhatsappUrl
+        : req.body?.supportPhone !== undefined
+        ? req.body.supportPhone
+        : db.contactWhatsappUrl || '';
+    const contactWaParsed = sanitizeWhatsappOrPhoneLink(contactWhatsappRaw);
+    if (!contactWaParsed.ok) {
+      res.status(400).json({ error: `Contact On WhatsApp Link: ${contactWaParsed.error}` });
       return;
     }
 
-    if (caller.role === 'SDM') {
-      const apkParsed =
-        req.body?.apkDownloadUrl !== undefined
-          ? sanitizeSafeLink(req.body.apkDownloadUrl, true)
-          : ({ ok: true, value: db.apkDownloadUrl || '' } as const);
-      if (!apkParsed.ok) {
-        res.status(400).json({ error: `APK URL: ${apkParsed.error}` });
-        return;
-      }
-      const withdrawPwResetParsed =
-        req.body?.withdrawPasswordResetUrl !== undefined
-          ? sanitizeWhatsappOrPhoneLink(req.body.withdrawPasswordResetUrl)
-          : ({ ok: true, value: db.withdrawPasswordResetUrl || '' } as const);
-      if (!withdrawPwResetParsed.ok) {
-        res.status(400).json({ error: `Withdraw Password Reset Link: ${withdrawPwResetParsed.error}` });
-        return;
-      }
-      db.supportPhone = phone;
-      db.supportWhatsapp = waParsed.value;
-      db.withdrawPasswordResetUrl = withdrawPwResetParsed.value;
-      db.apkDownloadUrl = apkParsed.value;
+    const phone =
+      req.body?.supportPhone !== undefined
+        ? sanitizePhoneValue(req.body.supportPhone)
+        : /^[+\d\s()-]{8,24}$/.test(String(contactWhatsappRaw ?? '').trim())
+        ? sanitizePhoneValue(contactWhatsappRaw)
+        : req.body?.contactWhatsappUrl !== undefined
+        ? ''
+        : db.supportPhone || '';
 
-      const applyToAll = req.body?.applyToAllClients !== false;
-      if (applyToAll) {
-        for (const acc of db.accounts) {
-          if (acc.role === 'SM' || acc.role === 'M' || acc.role === 'BR') {
-            acc.supportPhone = phone;
-            acc.supportWhatsapp = waParsed.value;
-          }
+    const waParsed =
+      req.body?.supportWhatsapp !== undefined
+        ? sanitizeWhatsappOrPhoneLink(req.body.supportWhatsapp)
+        : ({ ok: true, value: db.supportWhatsapp || '' } as const);
+    if (!waParsed.ok) {
+      res.status(400).json({ error: `Site WhatsApp Link: ${waParsed.error}` });
+      return;
+    }
+
+    const followWaParsed =
+      req.body?.followWhatsappUrl !== undefined
+        ? sanitizeWhatsappOrPhoneLink(req.body.followWhatsappUrl)
+        : ({ ok: true, value: db.followWhatsappUrl || '' } as const);
+    if (!followWaParsed.ok) {
+      res.status(400).json({ error: `Follow On WhatsApp Link: ${followWaParsed.error}` });
+      return;
+    }
+
+    const needHelpWaParsed =
+      req.body?.needHelpWhatsappUrl !== undefined
+        ? sanitizeWhatsappOrPhoneLink(req.body.needHelpWhatsappUrl)
+        : ({ ok: true, value: db.needHelpWhatsappUrl || '' } as const);
+    if (!needHelpWaParsed.ok) {
+      res.status(400).json({ error: `Need Help 24/7 WhatsApp Link: ${needHelpWaParsed.error}` });
+      return;
+    }
+
+    const instagramParsed =
+      req.body?.instagramUrl !== undefined
+        ? sanitizeSocialLink(req.body.instagramUrl, 'instagram')
+        : ({ ok: true, value: db.instagramUrl || '' } as const);
+    if (!instagramParsed.ok) {
+      res.status(400).json({ error: `Instagram Link: ${instagramParsed.error}` });
+      return;
+    }
+
+    const telegramParsed =
+      req.body?.telegramUrl !== undefined
+        ? sanitizeSocialLink(req.body.telegramUrl, 'telegram')
+        : ({ ok: true, value: db.telegramUrl || '' } as const);
+    if (!telegramParsed.ok) {
+      res.status(400).json({ error: `Telegram Link: ${telegramParsed.error}` });
+      return;
+    }
+
+    const apkParsed =
+      req.body?.apkDownloadUrl !== undefined
+        ? sanitizeSafeLink(req.body.apkDownloadUrl, true)
+        : ({ ok: true, value: db.apkDownloadUrl || '' } as const);
+    if (!apkParsed.ok) {
+      res.status(400).json({ error: `APK URL: ${apkParsed.error}` });
+      return;
+    }
+
+    const withdrawPwResetParsed =
+      req.body?.withdrawPasswordResetUrl !== undefined
+        ? sanitizeWhatsappOrPhoneLink(req.body.withdrawPasswordResetUrl)
+        : ({ ok: true, value: db.withdrawPasswordResetUrl || '' } as const);
+    if (!withdrawPwResetParsed.ok) {
+      res.status(400).json({ error: `Withdraw Password Reset Link: ${withdrawPwResetParsed.error}` });
+      return;
+    }
+
+    db.supportPhone = phone;
+    db.supportWhatsapp = waParsed.value;
+    db.contactWhatsappUrl = contactWaParsed.value;
+    db.followWhatsappUrl = followWaParsed.value;
+    db.needHelpWhatsappUrl = needHelpWaParsed.value;
+    db.instagramUrl = instagramParsed.value;
+    db.telegramUrl = telegramParsed.value;
+    db.withdrawPasswordResetUrl = withdrawPwResetParsed.value;
+    db.apkDownloadUrl = apkParsed.value;
+
+    const applyToAll = req.body?.applyToAllClients !== false;
+    if (applyToAll) {
+      for (const acc of db.accounts) {
+        if (acc.role === 'SM' || acc.role === 'M' || acc.role === 'BR') {
+          acc.supportPhone = phone;
+          acc.supportWhatsapp = waParsed.value;
         }
       }
-
-      db.history.unshift({
-        id: `hist-${Date.now()}`,
-        accountId: caller.id,
-        username: caller.username,
-        action: 'SDM_SUPPORT_UPDATED',
-        detail: `SDM updated site support (${phone || 'No Phone'} / ${waParsed.value || 'No WA'}${withdrawPwResetParsed.value ? ' + Withdraw PW Reset link' : ''}${applyToAll ? ' · applied directly to all branches/clients' : ''})${apkParsed.value ? ' + APK link' : ''}`,
-        ip: req.ip || '127.0.0.1',
-        createdAt: new Date().toISOString(),
-      });
-      saveDatabase();
-      res.json({
-        ok: true,
-        siteSupport: {
-          supportPhone: db.supportPhone || '',
-          supportWhatsapp: db.supportWhatsapp || '',
-          withdrawPasswordResetUrl: db.withdrawPasswordResetUrl || '',
-          apkDownloadUrl: db.apkDownloadUrl || '',
-        },
-        account: toPublicAccount(caller),
-      });
-      return;
     }
 
-    // Master (SM, M, BR) updates their own branch support mobile / WhatsApp link
-    caller.supportPhone = phone;
-    caller.supportWhatsapp = waParsed.value;
     db.history.unshift({
       id: `hist-${Date.now()}`,
       accountId: caller.id,
       username: caller.username,
-      action: 'MASTER_SUPPORT_UPDATED',
-      detail: `Master ${caller.username} updated customer support (${phone || 'Default'} / ${waParsed.value || 'Default'})`,
+      action: 'SDM_SUPPORT_UPDATED',
+      detail: `SDM updated manual support & social links (${contactWaParsed.value || 'No Contact WA'} / ${waParsed.value || 'No Site WA'}${followWaParsed.value ? ' + Follow WA' : ''}${needHelpWaParsed.value ? ' + Need Help WA' : ''}${instagramParsed.value ? ' + Instagram' : ''}${telegramParsed.value ? ' + Telegram' : ''}${withdrawPwResetParsed.value ? ' + Withdraw PW Reset' : ''}${applyToAll ? ' · applied to all branches/clients' : ''})${apkParsed.value ? ' + APK' : ''}`,
       ip: req.ip || '127.0.0.1',
       createdAt: new Date().toISOString(),
     });
@@ -7559,6 +7666,11 @@ async function startServer(): Promise<void> {
       siteSupport: {
         supportPhone: db.supportPhone || '',
         supportWhatsapp: db.supportWhatsapp || '',
+        contactWhatsappUrl: db.contactWhatsappUrl || '',
+        followWhatsappUrl: db.followWhatsappUrl || '',
+        needHelpWhatsappUrl: db.needHelpWhatsappUrl || '',
+        instagramUrl: db.instagramUrl || '',
+        telegramUrl: db.telegramUrl || '',
         withdrawPasswordResetUrl: db.withdrawPasswordResetUrl || '',
         apkDownloadUrl: db.apkDownloadUrl || '',
       },
