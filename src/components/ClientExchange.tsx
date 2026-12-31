@@ -10739,12 +10739,14 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                   href={effectiveFollowWhatsappHref}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-white hover:text-[#22c55e] transition-colors"
+                  className="inline-flex items-center gap-2.5 px-5 py-2.5 rounded-xl bg-gradient-to-b from-emerald-400 via-emerald-500 to-emerald-700 hover:from-emerald-300 hover:via-emerald-500 hover:to-emerald-600 text-white border border-emerald-300/60 border-b-4 border-b-emerald-950 shadow-[0_8px_20px_rgba(16,185,129,0.45),inset_0_1px_0_rgba(255,255,255,0.5)] active:translate-y-0.5 active:border-b-2 text-xs font-extrabold uppercase tracking-wider transition-all"
                 >
-                  <span className="w-6 h-6 rounded-full bg-white text-[#0b1322] flex items-center justify-center">
+                  <span className="w-6 h-6 rounded-full bg-white text-emerald-700 shadow-inner flex items-center justify-center shrink-0">
                     <MessageCircle className="w-3.5 h-3.5 fill-current" />
                   </span>
-                  <span>FOLLOW ON WHATSAPP</span>
+                  <span className="drop-shadow-[0_1px_1px_rgba(0,0,0,0.45)]">
+                    CONTACT FOR MANUAL NEW ID
+                  </span>
                 </a>
                 {effectiveSupportTelHref && (
                   <a
@@ -10979,12 +10981,14 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                     href={effectiveFollowWhatsappHref}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-white hover:text-[#22c55e] transition-colors"
+                    className="inline-flex items-center gap-2.5 px-5 py-2.5 rounded-xl bg-gradient-to-b from-emerald-400 via-emerald-500 to-emerald-700 hover:from-emerald-300 hover:via-emerald-500 hover:to-emerald-600 text-white border border-emerald-300/60 border-b-4 border-b-emerald-950 shadow-[0_8px_20px_rgba(16,185,129,0.45),inset_0_1px_0_rgba(255,255,255,0.5)] active:translate-y-0.5 active:border-b-2 text-xs font-extrabold uppercase tracking-wider transition-all"
                   >
-                    <span className="w-6 h-6 rounded-full bg-white text-[#140a24] flex items-center justify-center">
+                    <span className="w-6 h-6 rounded-full bg-white text-emerald-700 shadow-inner flex items-center justify-center shrink-0">
                       <MessageCircle className="w-3.5 h-3.5 fill-current" />
                     </span>
-                    <span>FOLLOW ON WHATSAPP</span>
+                    <span className="drop-shadow-[0_1px_1px_rgba(0,0,0,0.45)]">
+                      CONTACT FOR MANUAL NEW ID
+                    </span>
                   </a>
                   {effectiveSupportTelHref && (
                     <a

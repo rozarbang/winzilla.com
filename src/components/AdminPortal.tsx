@@ -362,6 +362,13 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const [bonusBusy, setBonusBusy] = useState(false);
   const [bonusError, setBonusError] = useState('');
   const [bonusListSearch, setBonusListSearch] = useState('');
+  const [bonusDateFrom, setBonusDateFrom] = useState('');
+  const [bonusDateTo, setBonusDateTo] = useState('');
+  const [bonusStatusFilter, setBonusStatusFilter] = useState<'ALL' | 'ACTIVE' | 'SETTLED'>('ALL');
+  const [bonusBranchFilter, setBonusBranchFilter] = useState('ALL');
+  const [bonusSettleNote, setBonusSettleNote] = useState('');
+  const [bonusSettleConfirmOpen, setBonusSettleConfirmOpen] = useState(false);
+  const [bonusSettleBusyKey, setBonusSettleBusyKey] = useState<string | null>(null);
 
   // Main Admin (SDM) Live Domain, Backup Mirrors & Short Link Manager state
   const [domainConfigDraft, setDomainConfigDraft] = useState<DomainConfig>({
@@ -1145,6 +1152,75 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       setBonusError('Network error while saving bonus campaign.');
     } finally {
       setBonusBusy(false);
+    }
+  };
+
+  const handleSettleRefillBonus = async (opts: { recordId?: string; recordIds?: string[]; key: string }) => {
+    if (!token || !isAdminRoot) return;
+    setBonusError('');
+    setBonusSettleBusyKey(opts.key);
+    try {
+      const res = await fetch('/api/admin/bonus/settle', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          ...(opts.recordId ? { recordId: opts.recordId } : {}),
+          ...(opts.recordIds ? { recordIds: opts.recordIds } : {}),
+          note: bonusSettleNote.trim(),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setBonusError(data.error || 'Unable to settle active bonus.');
+      } else {
+        setBonusSettleConfirmOpen(false);
+        setBonusSettleNote('');
+        if (Array.isArray(data.refillBonusRecords)) {
+          setRefillBonusRecords(data.refillBonusRecords);
+        }
+        await loadOverview(token);
+        cloudSync?.syncNow();
+        setAdminToast(
+          `Settled ${Number(data.settledCount || 0)} active bonus(es) totaling ₹${Number(data.settledAmount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}.`
+        );
+      }
+    } catch {
+      setBonusError('Network error while settling bonus.');
+    } finally {
+      setBonusSettleBusyKey(null);
+    }
+  };
+
+  const handleSettlePromoBonus = async (accountId?: string) => {
+    if (!token || !isAdminRoot) return;
+    setBonusError('');
+    setBonusSettleBusyKey(accountId ? `promo:${accountId}` : 'promo:ALL');
+    try {
+      const res = await fetch('/api/admin/bonus/settle-promo', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(accountId ? { accountId } : {}),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setBonusError(data.error || 'Unable to settle active promo bonus.');
+      } else {
+        await loadOverview(token);
+        cloudSync?.syncNow();
+        setAdminToast(
+          `Manually settled ${Number(data.settledCount || 0)} active promo bonus(es) (₹${Number(data.settledAmount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} credited).`
+        );
+      }
+    } catch {
+      setBonusError('Network error while settling promo bonus.');
+    } finally {
+      setBonusSettleBusyKey(null);
     }
   };
 
@@ -4793,6 +4869,14 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                       </div>
                       <button
                         type="button"
+                        onClick={() => setActiveView('bonus')}
+                        className="px-2.5 py-1 rounded bg-violet-600 hover:bg-violet-500 text-white text-xs font-bold inline-flex items-center gap-1"
+                      >
+                        <Gift className="w-3.5 h-3.5" />
+                        <span>Bonus by Date →</span>
+                      </button>
+                      <button
+                        type="button"
                         onClick={() => {
                           setInspectParentId(null);
                           setRoleFilter('CLIENT');
@@ -5813,7 +5897,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                     <div>
                       <label className="block font-bold text-slate-700 mb-1 flex items-center gap-1.5">
                         <MessageCircle className="w-3.5 h-3.5 text-emerald-700" />
-                        Follow On WhatsApp Link
+                        Contact For Manual New ID / Follow WA Link
                       </label>
                       <input
                         type="text"
@@ -5822,7 +5906,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                           setSupportDirty(true);
                           setFollowWhatsappUrlDraft(e.target.value);
                         }}
-                        placeholder="https://walink.me/... (FOLLOW ON WHATSAPP)"
+                        placeholder="https://walink.me/... (CONTACT FOR MANUAL NEW ID)"
                         className="w-full px-3 py-2 rounded-md border border-emerald-300 bg-emerald-50/30 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500"
                       />
                     </div>
@@ -6093,9 +6177,34 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           );
         })()}
 
-        {/* 1B. DEDICATED BONUS TAB (SDM: Settings + All List · Master: View Branch Status + Bonus List) */}
+        {/* 1B. DEDICATED BONUS TAB (SDM: Settings + Manual Bonus Settle · Master: Date-wise Read-Only Bonus View) */}
         {activeView === 'bonus' && (() => {
-          const filteredBonus = refillBonusRecords.filter((r) => {
+          const canSdmSettleBonus =
+            isAdminRoot && (hasSdmPerm('settlement') || hasSdmPerm('settlement_page'));
+          const toIstDateKey = (iso: string) => {
+            const d = new Date(iso);
+            if (Number.isNaN(d.getTime())) return '';
+            return d.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+          };
+          const todayIst = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+          const yesterdayIst = new Date(Date.now() - 86_400_000).toLocaleDateString('en-CA', {
+            timeZone: 'Asia/Kolkata',
+          });
+
+          const branchOptions = Array.from(
+            new Map(
+              refillBonusRecords.map((r) => [
+                r.branchId,
+                { id: r.branchId, label: `${r.branchUsername}${r.branchName ? ` (${r.branchName})` : ''}` },
+              ])
+            ).values()
+          );
+
+          const dateAndSearchMatched = refillBonusRecords.filter((r) => {
+            const dKey = toIstDateKey(r.createdAt);
+            if (bonusDateFrom && dKey && dKey < bonusDateFrom) return false;
+            if (bonusDateTo && dKey && dKey > bonusDateTo) return false;
+            if (isAdminRoot && bonusBranchFilter !== 'ALL' && r.branchId !== bonusBranchFilter) return false;
             const q = bonusListSearch.trim().toLowerCase();
             if (!q) return true;
             return (
@@ -6105,10 +6214,32 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               (r.reference || '').toLowerCase().includes(q)
             );
           });
-          const totalBonusGiven = filteredBonus.reduce((s, r) => s + Number(r.bonusAmount || 0), 0);
-          const totalRefillVolume = filteredBonus.reduce((s, r) => s + Number(r.refillAmount || 0), 0);
-          const uniqueClients = new Set(filteredBonus.map((r) => r.clientId)).size;
+
+          const activeMatched = dateAndSearchMatched.filter((r) => (r.status || 'ACTIVE') === 'ACTIVE');
+          const settledMatched = dateAndSearchMatched.filter((r) => r.status === 'SETTLED');
+          const filteredBonus = dateAndSearchMatched.filter((r) => {
+            if (bonusStatusFilter === 'ACTIVE') return (r.status || 'ACTIVE') === 'ACTIVE';
+            if (bonusStatusFilter === 'SETTLED') return r.status === 'SETTLED';
+            return true;
+          });
+
+          const totalBonusGiven = dateAndSearchMatched.reduce((s, r) => s + Number(r.bonusAmount || 0), 0);
+          const activeBonusTotal = activeMatched.reduce((s, r) => s + Number(r.bonusAmount || 0), 0);
+          const settledBonusTotal = settledMatched.reduce((s, r) => s + Number(r.bonusAmount || 0), 0);
+          const totalRefillVolume = dateAndSearchMatched.reduce((s, r) => s + Number(r.refillAmount || 0), 0);
+          const uniqueClients = new Set(dateAndSearchMatched.map((r) => r.clientId)).size;
           const activePct = Number(bonusConfigDraft.refillBonusPercent ?? 0);
+          const activePromoClients = accounts.filter(
+            (u) => u.role === 'CLIENT' && (u.bonusLocked ?? 0) > 0
+          );
+          const isSingleDateSelected = Boolean(bonusDateFrom && bonusDateFrom === bonusDateTo);
+          const hasDateFilter = Boolean(bonusDateFrom || bonusDateTo);
+          const periodLabel = isSingleDateSelected
+            ? `Bonus on ${bonusDateFrom}`
+            : hasDateFilter
+              ? `Bonus (${bonusDateFrom || '...'} to ${bonusDateTo || '...'})`
+              : 'Total Bonus Given';
+
           return (
             <div className="space-y-5">
               {/* Every-Refill Bonus Control Card (Manual ON/OFF — SDM controls, Master sees live status) */}
@@ -6124,15 +6255,22 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                       </span>
                     </h2>
                   </div>
-                  <span
-                    className={`px-3 py-1 rounded-full text-xs font-extrabold border ${
-                      bonusConfigDraft.refillBonusEnabled
-                        ? 'bg-emerald-500 text-white border-emerald-300'
-                        : 'bg-slate-700 text-slate-200 border-slate-500'
-                    }`}
-                  >
-                    {bonusConfigDraft.refillBonusEnabled ? `BONUS ON (${activePct}%)` : 'BONUS OFF'}
-                  </span>
+                  <div className="flex items-center gap-2">
+                    {!isAdminRoot && (
+                      <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-white/10 text-amber-200 border border-white/20">
+                        View Only · Bonus Settled by SDM Only
+                      </span>
+                    )}
+                    <span
+                      className={`px-3 py-1 rounded-full text-xs font-extrabold border ${
+                        bonusConfigDraft.refillBonusEnabled
+                          ? 'bg-emerald-500 text-white border-emerald-300'
+                          : 'bg-slate-700 text-slate-200 border-slate-500'
+                      }`}
+                    >
+                      {bonusConfigDraft.refillBonusEnabled ? `BONUS ON (${activePct}%)` : 'BONUS OFF'}
+                    </span>
+                  </div>
                 </div>
 
                 {isAdminRoot && (
@@ -6188,27 +6326,237 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                 )}
               </section>
 
+              {/* Date Selector & Filter Bar (Works for both Master & SDM to see date-wise bonus total) */}
+              <section className="rounded-lg bg-white border border-slate-200 p-4 shadow-sm space-y-3 text-xs">
+                <div className="flex flex-wrap items-end justify-between gap-3">
+                  <div className="flex flex-wrap items-end gap-3">
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                        Select Date (Single Day)
+                      </label>
+                      <input
+                        type="date"
+                        value={isSingleDateSelected ? bonusDateFrom : ''}
+                        onChange={(e) => {
+                          const d = e.target.value;
+                          setBonusDateFrom(d);
+                          setBonusDateTo(d);
+                        }}
+                        className="px-2.5 py-1.5 rounded border border-slate-300 bg-white text-slate-900 font-semibold focus:outline-none focus:ring-2 focus:ring-violet-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-700 mb-1">From Date</label>
+                      <input
+                        type="date"
+                        value={bonusDateFrom}
+                        onChange={(e) => setBonusDateFrom(e.target.value)}
+                        className="px-2.5 py-1.5 rounded border border-slate-300 bg-white text-slate-900 font-medium focus:outline-none focus:ring-2 focus:ring-violet-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-700 mb-1">To Date</label>
+                      <input
+                        type="date"
+                        value={bonusDateTo}
+                        onChange={(e) => setBonusDateTo(e.target.value)}
+                        className="px-2.5 py-1.5 rounded border border-slate-300 bg-white text-slate-900 font-medium focus:outline-none focus:ring-2 focus:ring-violet-500"
+                      />
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setBonusDateFrom(todayIst);
+                          setBonusDateTo(todayIst);
+                        }}
+                        className={`px-3 py-1.5 rounded font-bold border ${
+                          bonusDateFrom === todayIst && bonusDateTo === todayIst
+                            ? 'bg-violet-700 text-white border-violet-700'
+                            : 'bg-slate-100 text-slate-800 border-slate-300 hover:bg-slate-200'
+                        }`}
+                      >
+                        Today
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setBonusDateFrom(yesterdayIst);
+                          setBonusDateTo(yesterdayIst);
+                        }}
+                        className={`px-3 py-1.5 rounded font-bold border ${
+                          bonusDateFrom === yesterdayIst && bonusDateTo === yesterdayIst
+                            ? 'bg-violet-700 text-white border-violet-700'
+                            : 'bg-slate-100 text-slate-800 border-slate-300 hover:bg-slate-200'
+                        }`}
+                      >
+                        Yesterday
+                      </button>
+                      {hasDateFilter && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setBonusDateFrom('');
+                            setBonusDateTo('');
+                          }}
+                          className="px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-white font-bold"
+                        >
+                          All Dates
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-end gap-2.5">
+                    {isAdminRoot && branchOptions.length > 0 && (
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-700 mb-1">Master / Branch</label>
+                        <select
+                          value={bonusBranchFilter}
+                          onChange={(e) => setBonusBranchFilter(e.target.value)}
+                          className="px-2.5 py-1.5 rounded border border-slate-300 bg-white text-slate-900 font-semibold"
+                        >
+                          <option value="ALL">All Masters / Branches</option>
+                          {branchOptions.map((br) => (
+                            <option key={br.id} value={br.id}>
+                              {br.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-700 mb-1">Bonus Status</label>
+                      <div className="inline-flex rounded border border-slate-300 bg-slate-100 p-0.5">
+                        {(['ALL', 'ACTIVE', 'SETTLED'] as const).map((st) => (
+                          <button
+                            key={st}
+                            type="button"
+                            onClick={() => setBonusStatusFilter(st)}
+                            className={`px-2.5 py-1 rounded text-[11px] font-extrabold ${
+                              bonusStatusFilter === st
+                                ? st === 'ACTIVE'
+                                  ? 'bg-amber-500 text-slate-950'
+                                  : st === 'SETTLED'
+                                    ? 'bg-emerald-600 text-white'
+                                    : 'bg-slate-900 text-white'
+                                : 'text-slate-700 hover:bg-white'
+                            }`}
+                          >
+                            {st === 'ALL' ? 'All' : st === 'ACTIVE' ? `Active (${activeMatched.length})` : `Settled (${settledMatched.length})`}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </section>
+
               {/* Summary KPIs */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                 <div className="rounded-lg bg-white border border-slate-200 p-4 shadow-sm">
-                  <div className="text-[11px] font-bold text-slate-500 uppercase">Total Bonus Given</div>
+                  <div className="text-[11px] font-bold text-slate-500 uppercase">{periodLabel}</div>
                   <div className="text-2xl font-extrabold font-mono text-emerald-700 mt-1">
-                    ₹{totalBonusGiven.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    ₹{totalBonusGiven.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  </div>
+                  <div className="text-[11px] text-slate-500 mt-0.5">{dateAndSearchMatched.length} refill bonuses</div>
+                </div>
+                <div className="rounded-lg bg-amber-50/70 border border-amber-300 p-4 shadow-sm">
+                  <div className="text-[11px] font-bold text-amber-800 uppercase">Active Bonus (Unsettled)</div>
+                  <div className="text-2xl font-extrabold font-mono text-amber-700 mt-1">
+                    ₹{activeBonusTotal.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  </div>
+                  <div className="text-[11px] text-amber-700 font-semibold mt-0.5">
+                    {activeMatched.length} active record(s)
+                  </div>
+                </div>
+                <div className="rounded-lg bg-emerald-50/60 border border-emerald-200 p-4 shadow-sm">
+                  <div className="text-[11px] font-bold text-emerald-800 uppercase">Settled Bonus</div>
+                  <div className="text-2xl font-extrabold font-mono text-emerald-700 mt-1">
+                    ₹{settledBonusTotal.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  </div>
+                  <div className="text-[11px] text-emerald-700 font-semibold mt-0.5">
+                    {settledMatched.length} settled record(s)
                   </div>
                 </div>
                 <div className="rounded-lg bg-white border border-slate-200 p-4 shadow-sm">
-                  <div className="text-[11px] font-bold text-slate-500 uppercase">Total Qualifying Refills</div>
+                  <div className="text-[11px] font-bold text-slate-500 uppercase">Qualifying Refills &amp; Clients</div>
                   <div className="text-2xl font-extrabold font-mono text-slate-900 mt-1">
-                    ₹{totalRefillVolume.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    ₹{totalRefillVolume.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                   </div>
-                </div>
-                <div className="rounded-lg bg-white border border-slate-200 p-4 shadow-sm">
-                  <div className="text-[11px] font-bold text-slate-500 uppercase">Clients Who Received Bonus</div>
-                  <div className="text-2xl font-extrabold font-mono text-violet-700 mt-1">
-                    {uniqueClients} <span className="text-xs font-semibold text-slate-500">({filteredBonus.length} refills)</span>
+                  <div className="text-[11px] font-semibold text-violet-700 mt-0.5">
+                    {uniqueClients} unique clients
                   </div>
                 </div>
               </div>
+
+              {/* SDM-ONLY Manual Bonus Settlement Bar */}
+              {canSdmSettleBonus && (
+                <section className="rounded-lg bg-amber-50 border border-amber-300 p-4 shadow-sm flex flex-wrap items-center justify-between gap-3 text-xs">
+                  <div>
+                    <div className="font-extrabold text-amber-950 text-sm">
+                      SDM Manual Bonus Settlement
+                    </div>
+                    <div className="text-amber-800 mt-0.5">
+                      Only Main Admin (SDM) can settle active bonuses manually. Select date/branch above or settle any active row individually below.
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      type="text"
+                      value={bonusSettleNote}
+                      onChange={(e) => setBonusSettleNote(e.target.value)}
+                      placeholder="Optional settlement note..."
+                      className="px-3 py-2 rounded border border-amber-300 bg-white text-slate-900 text-xs w-48 focus:outline-none focus:ring-2 focus:ring-amber-500"
+                    />
+                    {!bonusSettleConfirmOpen ? (
+                      <button
+                        type="button"
+                        disabled={activeMatched.length === 0 || bonusSettleBusyKey !== null}
+                        onClick={() => setBonusSettleConfirmOpen(true)}
+                        className="px-4 py-2 rounded-md bg-[#f5cc2e] hover:bg-[#eab308] text-slate-950 font-extrabold text-xs shadow-sm border border-amber-500 disabled:opacity-50"
+                      >
+                        Settle Active Bonus ({activeMatched.length} · ₹
+                        {activeBonusTotal.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })})
+                      </button>
+                    ) : (
+                      <div className="inline-flex items-center gap-2 bg-white border border-amber-400 rounded-md px-3 py-1.5 shadow-sm">
+                        <span className="font-bold text-slate-900">
+                          Confirm settle {activeMatched.length} active (₹
+                          {activeBonusTotal.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })})?
+                        </span>
+                        <button
+                          type="button"
+                          disabled={bonusSettleBusyKey !== null}
+                          onClick={() =>
+                            handleSettleRefillBonus({
+                              recordIds: activeMatched.map((r) => r.id),
+                              key: 'BATCH',
+                            })
+                          }
+                          className="px-3 py-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs disabled:opacity-60"
+                        >
+                          {bonusSettleBusyKey === 'BATCH' ? 'Settling...' : 'Confirm'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={bonusSettleBusyKey !== null}
+                          onClick={() => setBonusSettleConfirmOpen(false)}
+                          className="px-2.5 py-1 rounded bg-slate-200 hover:bg-slate-300 text-slate-800 font-bold text-xs"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </section>
+              )}
+
+              {bonusError && (
+                <div className="p-3 rounded-md bg-rose-50 border border-rose-200 text-rose-700 text-xs font-bold">
+                  {bonusError}
+                </div>
+              )}
 
               {/* Refill Bonus History Table */}
               <section className="rounded-lg bg-white border border-slate-200 shadow-sm overflow-hidden">
@@ -6239,43 +6587,149 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                         <th className="px-4 py-3 text-right">Bonus Amount</th>
                         <th className="px-4 py-3">Deducted From Dashboard</th>
                         <th className="px-4 py-3">Ref / UTR</th>
+                        <th className="px-4 py-3 text-center">Status</th>
+                        {canSdmSettleBonus && <th className="px-4 py-3 text-center">Action</th>}
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-200 tabular-nums">
                       {filteredBonus.length === 0 ? (
                         <tr>
-                          <td colSpan={8} className="py-10 text-center text-slate-500 font-semibold">
-                            No refill bonus records yet. Turn Bonus ON to auto-credit on every approved refill.
+                          <td colSpan={canSdmSettleBonus ? 10 : 9} className="py-10 text-center text-slate-500 font-semibold">
+                            No bonus records match the selected date or filter.
                           </td>
                         </tr>
                       ) : (
-                        filteredBonus.map((rec) => (
-                          <tr key={rec.id} className="hover:bg-slate-50">
-                            <td className="px-4 py-3 whitespace-nowrap text-slate-600">
-                              {new Date(rec.createdAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })}
-                            </td>
-                            <td className="px-4 py-3 font-mono font-bold text-slate-900">{rec.clientUsername}</td>
-                            <td className="px-4 py-3 font-mono text-slate-700">{rec.branchUsername}</td>
-                            <td className="px-4 py-3 text-right font-mono font-bold text-slate-900">
-                              ₹{Number(rec.refillAmount).toLocaleString(undefined, { minimumFractionDigits: 2 })}
-                            </td>
-                            <td className="px-4 py-3 text-center">
-                              <span className="px-2 py-0.5 rounded bg-violet-100 text-violet-800 font-extrabold text-[11px]">
-                                {rec.bonusPercent}%
-                              </span>
-                            </td>
-                            <td className="px-4 py-3 text-right font-mono font-extrabold text-emerald-700">
-                              +₹{Number(rec.bonusAmount).toLocaleString(undefined, { minimumFractionDigits: 2 })}
-                            </td>
-                            <td className="px-4 py-3 font-mono text-rose-700 font-bold">{rec.dashboardUsername}</td>
-                            <td className="px-4 py-3 font-mono text-slate-600">{rec.reference || rec.method}</td>
-                          </tr>
-                        ))
+                        filteredBonus.map((rec) => {
+                          const isSettled = rec.status === 'SETTLED';
+                          return (
+                            <tr key={rec.id} className="hover:bg-slate-50">
+                              <td className="px-4 py-3 whitespace-nowrap text-slate-600">
+                                {new Date(rec.createdAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })}
+                              </td>
+                              <td className="px-4 py-3 font-mono font-bold text-slate-900">{rec.clientUsername}</td>
+                              <td className="px-4 py-3 font-mono text-slate-700">{rec.branchUsername}</td>
+                              <td className="px-4 py-3 text-right font-mono font-bold text-slate-900">
+                                ₹{Number(rec.refillAmount).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                              </td>
+                              <td className="px-4 py-3 text-center">
+                                <span className="px-2 py-0.5 rounded bg-violet-100 text-violet-800 font-extrabold text-[11px]">
+                                  {rec.bonusPercent}%
+                                </span>
+                              </td>
+                              <td className="px-4 py-3 text-right font-mono font-extrabold text-emerald-700">
+                                +₹{Number(rec.bonusAmount).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                              </td>
+                              <td className="px-4 py-3 font-mono text-rose-700 font-bold">{rec.dashboardUsername}</td>
+                              <td className="px-4 py-3 font-mono text-slate-600">{rec.reference || rec.method}</td>
+                              <td className="px-4 py-3 text-center whitespace-nowrap">
+                                {isSettled ? (
+                                  <div className="inline-flex flex-col items-center">
+                                    <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-extrabold text-[11px]">
+                                      SETTLED
+                                    </span>
+                                    {rec.settledAt && (
+                                      <span className="text-[10px] text-slate-500 mt-0.5">
+                                        {new Date(rec.settledAt).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' })}
+                                        {rec.settledBy ? ` · ${rec.settledBy}` : ''}
+                                      </span>
+                                    )}
+                                  </div>
+                                ) : (
+                                  <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-800 font-extrabold text-[11px]">
+                                    ACTIVE
+                                  </span>
+                                )}
+                              </td>
+                              {canSdmSettleBonus && (
+                                <td className="px-4 py-3 text-center whitespace-nowrap">
+                                  {isSettled ? (
+                                    <span className="text-[11px] font-bold text-emerald-700">Settled</span>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      disabled={bonusSettleBusyKey !== null}
+                                      onClick={() => handleSettleRefillBonus({ recordId: rec.id, key: rec.id })}
+                                      className="px-3 py-1 rounded bg-[#f5cc2e] hover:bg-[#eab308] text-slate-950 font-extrabold text-[11px] shadow-sm border border-amber-500 disabled:opacity-50"
+                                    >
+                                      {bonusSettleBusyKey === rec.id ? 'Settling...' : 'Settle Bonus'}
+                                    </button>
+                                  )}
+                                </td>
+                              )}
+                            </tr>
+                          );
+                        })
                       )}
                     </tbody>
                   </table>
                 </div>
               </section>
+
+              {/* SDM-ONLY Active Locked Client Promo Bonuses (if any client holds locked wager bonus) */}
+              {canSdmSettleBonus && activePromoClients.length > 0 && (
+                <section className="rounded-lg bg-white border border-amber-300 shadow-sm overflow-hidden">
+                  <div className="bg-amber-950 text-white px-5 py-3 flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <h3 className="font-display font-bold text-sm text-[#f5cc2e]">
+                        Active Client Locked Promo Bonuses ({activePromoClients.length})
+                      </h3>
+                      <p className="text-[11px] text-amber-200">
+                        Manually settle/unlock active client promo bonuses into playable balance (SDM only).
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={bonusSettleBusyKey !== null}
+                      onClick={() => handleSettlePromoBonus()}
+                      className="px-3.5 py-1.5 rounded bg-[#f5cc2e] hover:bg-[#eab308] text-slate-950 font-extrabold text-xs disabled:opacity-50"
+                    >
+                      {bonusSettleBusyKey === 'promo:ALL' ? 'Settling All...' : 'Settle All Active Promo'}
+                    </button>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs border-collapse">
+                      <thead>
+                        <tr className="bg-slate-50 border-b border-slate-200 text-slate-700 uppercase text-[11px]">
+                          <th className="px-4 py-2.5">Client</th>
+                          <th className="px-4 py-2.5">Branch / Master</th>
+                          <th className="px-4 py-2.5">Promo Code</th>
+                          <th className="px-4 py-2.5 text-right">Active Locked Bonus</th>
+                          <th className="px-4 py-2.5 text-right">Wager Progress</th>
+                          <th className="px-4 py-2.5 text-center">Action</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-200 tabular-nums">
+                        {activePromoClients.map((cl) => (
+                          <tr key={cl.id} className="hover:bg-slate-50">
+                            <td className="px-4 py-2.5 font-mono font-bold text-slate-900">{cl.username}</td>
+                            <td className="px-4 py-2.5 text-slate-700">{cl.branchName || cl.branchCode || '-'}</td>
+                            <td className="px-4 py-2.5 font-mono font-bold text-violet-700">
+                              {cl.activeBonusCode || 'BONUS'}
+                            </td>
+                            <td className="px-4 py-2.5 text-right font-mono font-extrabold text-amber-700">
+                              ₹{(cl.bonusLocked ?? 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                            </td>
+                            <td className="px-4 py-2.5 text-right font-mono text-slate-600">
+                              {(cl.bonusWagerProgress ?? 0).toLocaleString('en-IN')} /{' '}
+                              {(cl.bonusWagerRequired ?? 0).toLocaleString('en-IN')}
+                            </td>
+                            <td className="px-4 py-2.5 text-center">
+                              <button
+                                type="button"
+                                disabled={bonusSettleBusyKey !== null}
+                                onClick={() => handleSettlePromoBonus(cl.id)}
+                                className="px-3 py-1 rounded bg-[#f5cc2e] hover:bg-[#eab308] text-slate-950 font-extrabold text-[11px] border border-amber-500 disabled:opacity-50"
+                              >
+                                {bonusSettleBusyKey === `promo:${cl.id}` ? 'Settling...' : 'Settle Bonus'}
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </section>
+              )}
 
               {/* SDM Promo Code Campaign Editor */}
               {isAdminRoot && (

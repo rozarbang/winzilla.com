@@ -1420,6 +1420,15 @@ function trimDatabaseLogsIfOversized(): void {
   if (db.ledger.length > 100000) {
     db.ledger.length = 100000;
   }
+  if (Array.isArray(db.betnexCallbackLogs) && db.betnexCallbackLogs.length > 500) {
+    db.betnexCallbackLogs.length = 500;
+  }
+  if (Array.isArray(db.nexxCallbackLogs) && db.nexxCallbackLogs.length > 500) {
+    db.nexxCallbackLogs.length = 500;
+  }
+  if (Array.isArray(db.diamondCallbackLogs) && db.diamondCallbackLogs.length > 100) {
+    db.diamondCallbackLogs.length = 100;
+  }
 }
 
 function saveDatabaseSync(): void {
@@ -2000,15 +2009,41 @@ function hasDuplicateRequestId(userId: string, requestId: string): Record<string
   return null;
 }
 
+function setBoundedMapEntry<K, V>(
+  map: Map<K, V>,
+  key: K,
+  value: V,
+  maxSize: number,
+  isExpired?: (val: V) => boolean
+): void {
+  if (map.has(key)) {
+    map.delete(key);
+  }
+  if (map.size >= maxSize) {
+    if (isExpired) {
+      for (const [k, v] of map.entries()) {
+        if (isExpired(v)) map.delete(k);
+      }
+    }
+    while (map.size >= maxSize) {
+      const oldestKey = map.keys().next().value;
+      if (oldestKey === undefined) break;
+      map.delete(oldestKey);
+    }
+  }
+  map.set(key, value);
+}
+
 function recordProcessedRequestId(userId: string, requestId: string, payload: Record<string, unknown>): void {
   if (!requestId) return;
   const now = Date.now();
-  processedRequestIds.set(`${userId}:${requestId}`, { userId, createdAt: now, payload });
-  if (processedRequestIds.size > 5000) {
-    for (const [k, v] of processedRequestIds.entries()) {
-      if (now - v.createdAt > 15 * 60 * 1000) processedRequestIds.delete(k);
-    }
-  }
+  setBoundedMapEntry(
+    processedRequestIds,
+    `${userId}:${requestId}`,
+    { userId, createdAt: now, payload },
+    15000,
+    (v) => now - v.createdAt > 15 * 60 * 1000
+  );
 }
 
 function assertPositiveBalanceConstraint(acc: StoredAccount): void {
@@ -2328,6 +2363,7 @@ function applyRefillBonusIfEnabled(params: {
     method: params.dwRequest.method,
     processedBy: params.processedBy,
     createdAt: params.now,
+    status: 'ACTIVE',
   };
 
   if (!Array.isArray(db.refillBonusRecords)) db.refillBonusRecords = [];
@@ -3415,17 +3451,63 @@ function stripUnsafeObjectKeys(val: unknown, depth = 0): void {
 }
 
 const rateLimitBuckets = new Map<string, { count: number; resetAt: number }>();
+const ipStrikeTracker = new Map<string, { strikes: number; resetAt: number }>();
+const ipBlocklist = new Map<string, { blockedUntil: number; reason: string }>();
+
+function registerRateLimitStrike(ip: string, isAuthRoute: boolean): void {
+  const now = Date.now();
+  const windowMs = isAuthRoute ? 10 * 60_000 : 2 * 60_000;
+  const threshold = isAuthRoute ? 4 : 8;
+  const key = `${ip}:${isAuthRoute ? 'auth' : 'api'}`;
+  const existing = ipStrikeTracker.get(key);
+  if (!existing || existing.resetAt <= now) {
+    setBoundedMapEntry(
+      ipStrikeTracker,
+      key,
+      { strikes: 1, resetAt: now + windowMs },
+      15000,
+      (v) => v.resetAt <= now
+    );
+    return;
+  }
+  existing.strikes += 1;
+  if (existing.strikes >= threshold) {
+    setBoundedMapEntry(
+      ipBlocklist,
+      ip,
+      {
+        blockedUntil: now + (isAuthRoute ? 5 * 60_000 : 3 * 60_000),
+        reason: isAuthRoute ? 'auth_abuse' : 'api_flood',
+      },
+      10000,
+      (v) => v.blockedUntil <= now
+    );
+    ipStrikeTracker.delete(key);
+  }
+}
+
+function getIpBlockStatus(ip: string): { blocked: boolean; retryAfterSec: number } {
+  const entry = ipBlocklist.get(ip);
+  if (!entry) return { blocked: false, retryAfterSec: 0 };
+  const now = Date.now();
+  if (entry.blockedUntil <= now) {
+    ipBlocklist.delete(ip);
+    return { blocked: false, retryAfterSec: 0 };
+  }
+  return { blocked: true, retryAfterSec: Math.max(1, Math.ceil((entry.blockedUntil - now) / 1000)) };
+}
 
 function consumeRateLimit(key: string, maxRequests: number, windowMs: number): { allowed: boolean; retryAfterSec: number } {
   const now = Date.now();
-  if (rateLimitBuckets.size > 5000) {
-    for (const [k, v] of rateLimitBuckets.entries()) {
-      if (v.resetAt <= now) rateLimitBuckets.delete(k);
-    }
-  }
   const existing = rateLimitBuckets.get(key);
   if (!existing || existing.resetAt <= now) {
-    rateLimitBuckets.set(key, { count: 1, resetAt: now + windowMs });
+    setBoundedMapEntry(
+      rateLimitBuckets,
+      key,
+      { count: 1, resetAt: now + windowMs },
+      25000,
+      (v) => v.resetAt <= now
+    );
     return { allowed: true, retryAfterSec: 0 };
   }
   if (existing.count >= maxRequests) {
@@ -3440,13 +3522,38 @@ function getClientIpKey(req: Request): string {
   return req.ip || req.socket?.remoteAddress || 'unknown';
 }
 
+const securitySweepTimer = setInterval(() => {
+  const now = Date.now();
+  for (const [k, v] of rateLimitBuckets.entries()) {
+    if (v.resetAt <= now) rateLimitBuckets.delete(k);
+  }
+  for (const [k, v] of ipStrikeTracker.entries()) {
+    if (v.resetAt <= now) ipStrikeTracker.delete(k);
+  }
+  for (const [k, v] of ipBlocklist.entries()) {
+    if (v.blockedUntil <= now) ipBlocklist.delete(k);
+  }
+  for (const [k, v] of processedRequestIds.entries()) {
+    if (now - v.createdAt > 15 * 60 * 1000) processedRequestIds.delete(k);
+  }
+}, 60_000);
+securitySweepTimer.unref?.();
+
 async function startServer(): Promise<void> {
   const app = express();
   const httpServer = http.createServer(app);
-  // Protect against slowloris / stuck sockets under high concurrent traffic
+  // Protect against slowloris / stuck sockets / socket exhaustion under high concurrent traffic
   httpServer.keepAliveTimeout = 65_000;
   httpServer.headersTimeout = 66_000;
   httpServer.requestTimeout = 30_000;
+  httpServer.maxRequestsPerSocket = 200;
+  httpServer.maxHeadersCount = 100;
+  httpServer.setTimeout(35_000);
+  httpServer.on('clientError', (_err, socket) => {
+    if (!socket.destroyed) {
+      socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
+    }
+  });
 
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
@@ -3460,73 +3567,89 @@ async function startServer(): Promise<void> {
     }
     next();
   });
-  app.use('/api/v/stream-relay', express.raw({ type: '*/*', limit: '2mb' }));
-  const jsonBodyParser = express.json({ limit: '15mb' });
-  app.use((req, res, next) => {
-    if (req.path === '/api/v/stream-relay') {
-      next();
-      return;
-    }
-    jsonBodyParser(req, res, next);
-  });
-  app.use((err: unknown, _req: Request, res: Response, next: NextFunction) => {
-    if (err instanceof SyntaxError) {
-      res.status(400).json({ error: 'Malformed JSON request body.' });
-      return;
-    }
-    next(err);
-  });
-  const urlencodedBodyParser = express.urlencoded({ extended: true });
-  app.use((req, res, next) => {
-    if (req.path === '/api/v/stream-relay') {
-      next();
-      return;
-    }
-    urlencodedBodyParser(req, res, next);
-  });
-  app.use((req, _res, next) => {
-    stripUnsafeObjectKeys(req.body);
-    stripUnsafeObjectKeys(req.query);
-    if (req.url.startsWith('/api/apilx//') || req.url.startsWith('/api/betnex//')) {
-      req.url = req.url.replace(/\/{2,}/g, '/');
-    }
-    next();
-  });
 
-  // Healthcheck for load balancers / zero-downtime scaling
+  let activeApiRequests = 0;
+  const MAX_CONCURRENT_API_REQUESTS = 800;
+  const MAX_CONCURRENT_CALLBACK_REQUESTS = 1200;
+
+  // Healthcheck registered early so probes respond immediately even under load
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, uptimeSec: Math.round(process.uptime()) });
   });
 
-  // Anti-crash / anti-abuse rate limiter scaled for unlimited real clients
+  // Layer 1: Pre-parser overload shedding, temporary abusive-IP blocklist & API rate limiting
+  // Runs BEFORE express.json/urlencoded so abusive floods never waste RAM or JSON parsing CPU.
   app.use('/api', (req, res, next) => {
     const p = req.path || '';
-    if (
-      p.startsWith('/betnex/callback') ||
-      p.startsWith('/nexx/callback') ||
-      p.startsWith('/v1/diamond-callback') ||
-      p.startsWith('/apilx/') ||
-      p === '/health'
-    ) {
+    if (p === '/health') {
       next();
       return;
     }
+
+    const isCallback =
+      p.startsWith('/betnex/callback') ||
+      p.startsWith('/nexx/callback') ||
+      p.startsWith('/v1/diamond-callback') ||
+      p.startsWith('/apilx/');
+
+    if (
+      activeApiRequests >= (isCallback ? MAX_CONCURRENT_CALLBACK_REQUESTS : MAX_CONCURRENT_API_REQUESTS)
+    ) {
+      res.setHeader('Retry-After', '2');
+      res.status(503).json({ error: 'Server is handling high traffic right now. Please retry shortly.' });
+      return;
+    }
+
+    let released = false;
+    activeApiRequests += 1;
+    const releaseSlot = () => {
+      if (released) return;
+      released = true;
+      activeApiRequests = Math.max(0, activeApiRequests - 1);
+    };
+    res.once('finish', releaseSlot);
+    res.once('close', releaseSlot);
+
     const ip = getClientIpKey(req);
+
+    if (isCallback) {
+      // Generous safety cap on external webhooks so no single host can OOM the process
+      const cbRl = consumeRateLimit(`cb:${ip}`, 3000, 60_000);
+      if (!cbRl.allowed) {
+        res.setHeader('Retry-After', String(cbRl.retryAfterSec));
+        res.status(429).json({ error: 'Callback rate limit exceeded.' });
+        return;
+      }
+      next();
+      return;
+    }
+
+    const blocked = getIpBlockStatus(ip);
+    if (blocked.blocked) {
+      res.setHeader('Retry-After', String(blocked.retryAfterSec));
+      res.status(429).json({ error: 'Too many requests detected. Please wait before retrying.' });
+      return;
+    }
+
     const isAuth =
       p.includes('/auth/login') ||
       p.includes('/auth/register') ||
       p.includes('/auth/signup') ||
       p.includes('/auth/send-otp') ||
+      p.includes('/auth/claim-sdm') ||
+      p.includes('/auth/sdm-forgot-reset') ||
       p.includes('/auth/reset') ||
       p.includes('/forgot');
     const isBetMutation =
       req.method === 'POST' && (p === '/client/bets' || p.includes('/cashout'));
     const isLiveRead =
-      req.method === 'GET' &&
-      (p.startsWith('/diamond/sports/') || p.startsWith('/client/bootstrap') || p.startsWith('/client/me'));
+      (req.method === 'GET' &&
+        (p.startsWith('/diamond/sports/') || p.startsWith('/client/bootstrap') || p.startsWith('/client/me'))) ||
+      p === '/v/stream-relay';
     const limit = isAuth ? 25 : isLiveRead ? 800 : 240;
     const rl = consumeRateLimit(`${ip}:${isAuth ? 'auth' : isLiveRead ? 'read' : 'api'}`, limit, 60_000);
     if (!rl.allowed) {
+      registerRateLimitStrike(ip, isAuth);
       res.setHeader('Retry-After', String(rl.retryAfterSec));
       res.status(429).json({ error: 'Too many requests. Please slow down and try again shortly.' });
       return;
@@ -3539,6 +3662,84 @@ async function startServer(): Promise<void> {
         res.status(429).json({ error: 'Too many rapid bet actions. Please wait a moment.' });
         return;
       }
+    }
+    next();
+  });
+
+  // Lightweight flood guard on non-API dynamic routes (excludes normal JS/CSS/image assets)
+  app.use((req, res, next) => {
+    const p = req.path || '';
+    if (
+      p.startsWith('/api') ||
+      p.startsWith('/assets/') ||
+      p.startsWith('/@') ||
+      p.startsWith('/src/') ||
+      p.startsWith('/node_modules/') ||
+      /\.(?:js|mjs|css|png|jpe?g|webp|gif|svg|ico|woff2?|ttf|map|json)$/i.test(p)
+    ) {
+      next();
+      return;
+    }
+    const ip = getClientIpKey(req);
+    const pageRl = consumeRateLimit(`page:${ip}`, 600, 60_000);
+    if (!pageRl.allowed) {
+      res.setHeader('Retry-After', String(pageRl.retryAfterSec));
+      res.status(429).send('Too many requests. Please slow down.');
+      return;
+    }
+    next();
+  });
+
+  // Layer 2: Strict route-scoped payload limits (only upload/restore endpoints allow >512kb)
+  app.use('/api/v/stream-relay', express.raw({ type: '*/*', limit: '2mb' }));
+  const smallJsonParser = express.json({ limit: '512kb' });
+  const mediaJsonParser = express.json({ limit: '3mb' });
+  const restoreJsonParser = express.json({ limit: '15mb' });
+  const urlencodedBodyParser = express.urlencoded({ extended: true, limit: '256kb', parameterLimit: 200 });
+
+  app.use((req, res, next) => {
+    if (req.path === '/api/v/stream-relay') {
+      next();
+      return;
+    }
+    if (req.path === '/api/cloud/restore') {
+      restoreJsonParser(req, res, next);
+      return;
+    }
+    if (
+      req.path === '/api/client/dw-request' ||
+      req.path === '/api/admin/payment-details' ||
+      req.path === '/api/admin/payment-accounts'
+    ) {
+      mediaJsonParser(req, res, next);
+      return;
+    }
+    smallJsonParser(req, res, next);
+  });
+  app.use((req, res, next) => {
+    if (req.path === '/api/v/stream-relay') {
+      next();
+      return;
+    }
+    urlencodedBodyParser(req, res, next);
+  });
+  app.use((err: unknown, _req: Request, res: Response, next: NextFunction) => {
+    const e = err as { type?: string; status?: number; statusCode?: number };
+    if (e?.type === 'entity.too.large' || e?.status === 413 || e?.statusCode === 413) {
+      res.status(413).json({ error: 'Request payload is too large.' });
+      return;
+    }
+    if (err instanceof SyntaxError) {
+      res.status(400).json({ error: 'Malformed JSON request body.' });
+      return;
+    }
+    next(err);
+  });
+  app.use((req, _res, next) => {
+    stripUnsafeObjectKeys(req.body);
+    stripUnsafeObjectKeys(req.query);
+    if (req.url.startsWith('/api/apilx//') || req.url.startsWith('/api/betnex//')) {
+      req.url = req.url.replace(/\/{2,}/g, '/');
     }
     next();
   });
@@ -3603,6 +3804,12 @@ async function startServer(): Promise<void> {
 
   // One-time atomic Admin / Super Duper Master claim
   app.post('/api/auth/claim-sdm', (req, res) => {
+    const ipKey = getClientIpKey(req);
+    const claimRl = consumeRateLimit(`claim-sdm:${ipKey}`, 6, 15 * 60 * 1000);
+    if (!claimRl.allowed) {
+      res.status(429).json({ error: `Too many setup attempts. Wait ${claimRl.retryAfterSec}s.` });
+      return;
+    }
     if (db.sdmClaimed) {
       res.status(409).json({ error: 'Admin account is already configured. Please sign in.' });
       return;
@@ -3647,6 +3854,15 @@ async function startServer(): Promise<void> {
   // Login for Client, Admin, Master, or Dashboard Desk (supports Google Authenticator 2FA)
   app.post('/api/auth/login', (req, res) => {
     const ipKey = getClientIpKey(req);
+    const ipGlobalRl = consumeRateLimit(`login-ip:${ipKey}`, 30, 5 * 60 * 1000);
+    if (!ipGlobalRl.allowed) {
+      registerRateLimitStrike(ipKey, true);
+      res.setHeader('Retry-After', String(ipGlobalRl.retryAfterSec));
+      res.status(429).json({
+        error: `Too many login attempts from this network. Please wait ${ipGlobalRl.retryAfterSec}s.`,
+      });
+      return;
+    }
     const username = String(req.body?.username || '').trim().toLowerCase();
     const password = String(req.body?.password || '');
     const portal = String(req.body?.portal || 'any');
@@ -3654,6 +3870,8 @@ async function startServer(): Promise<void> {
 
     const rl = consumeRateLimit(`login:${ipKey}:${username}`, 12, 10 * 60 * 1000);
     if (!rl.allowed) {
+      registerRateLimitStrike(ipKey, true);
+      res.setHeader('Retry-After', String(rl.retryAfterSec));
       res.status(429).json({
         error: `Too many login attempts. Please wait ${rl.retryAfterSec}s before trying again.`,
       });
@@ -3910,6 +4128,12 @@ async function startServer(): Promise<void> {
 
   // One-click Demo User login for Client Exchange
   app.post('/api/client/auth/demo-login', (req, res) => {
+    const ipKey = getClientIpKey(req);
+    const demoRl = consumeRateLimit(`demo-login:${ipKey}`, 20, 5 * 60 * 1000);
+    if (!demoRl.allowed) {
+      res.status(429).json({ error: `Too many demo login requests. Wait ${demoRl.retryAfterSec}s.` });
+      return;
+    }
     let demoAcc = db.accounts.find((a) => a.username.toLowerCase() === 'demouser' && a.role === 'CLIENT');
 
     if (!demoAcc) {
@@ -4182,13 +4406,20 @@ async function startServer(): Promise<void> {
       return;
     }
 
-    pendingSignupOtps.set(fullPhone, {
-      code,
-      channel: 'SMS',
-      expiresAt: Date.now() + 10 * 60 * 1000,
-      attempts: 0,
-      lastSentAt: Date.now(),
-    });
+    const nowMs = Date.now();
+    setBoundedMapEntry(
+      pendingSignupOtps,
+      fullPhone,
+      {
+        code,
+        channel: 'SMS',
+        expiresAt: nowMs + 10 * 60 * 1000,
+        attempts: 0,
+        lastSentAt: nowMs,
+      },
+      10000,
+      (v) => v.expiresAt <= nowMs
+    );
 
     res.json({
       ok: true,
@@ -6720,6 +6951,174 @@ async function startServer(): Promise<void> {
     }
     saveDatabase();
     res.json({ ok: true, bonusConfig: updated });
+  });
+
+  // Main Admin (SDM ONLY): Manually Settle Active Refill Bonus Records (Master cannot settle bonus)
+  app.post('/api/admin/bonus/settle', requireAuth, requireAdminRole, (req: AuthedRequest, res) => {
+    const caller = db.accounts.find((a) => a.id === req.auth?.sub);
+    if (!caller || caller.role !== 'SDM') {
+      res.status(403).json({
+        error: 'Only Main Admin (SDM) can settle active bonus. Master cannot settle bonus.',
+      });
+      return;
+    }
+    if (!requirePasswordChangeComplete(caller, res)) return;
+    if (
+      caller.isMultiLogin &&
+      !hasSdmPermission(caller, 'settlement') &&
+      !hasSdmPermission(caller, 'settlement_page')
+    ) {
+      res.status(403).json({ error: 'Your Multi-Login account does not have Settlement permission.' });
+      return;
+    }
+
+    const recordId = typeof req.body?.recordId === 'string' ? req.body.recordId.trim() : '';
+    const recordIds = Array.isArray(req.body?.recordIds)
+      ? req.body.recordIds.map((id: unknown) => String(id || '').trim()).filter(Boolean)
+      : [];
+    const note = String(req.body?.note || '').trim().slice(0, 160);
+    const list = Array.isArray(db.refillBonusRecords) ? db.refillBonusRecords : [];
+
+    let targets: RefillBonusRecord[] = [];
+    if (recordId) {
+      const found = list.find((r) => r.id === recordId);
+      if (!found) {
+        res.status(404).json({ error: 'Bonus record not found.' });
+        return;
+      }
+      if ((found.status || 'ACTIVE') === 'SETTLED') {
+        res.status(400).json({ error: 'This bonus is already settled.' });
+        return;
+      }
+      targets = [found];
+    } else if (recordIds.length > 0) {
+      const wanted = new Set(recordIds);
+      targets = list.filter((r) => wanted.has(r.id) && (r.status || 'ACTIVE') === 'ACTIVE');
+    } else {
+      const branchId = typeof req.body?.branchId === 'string' ? req.body.branchId.trim() : '';
+      const dateFrom = typeof req.body?.dateFrom === 'string' ? req.body.dateFrom.trim() : '';
+      const dateTo = typeof req.body?.dateTo === 'string' ? req.body.dateTo.trim() : '';
+      const toIstDate = (iso: string) => {
+        const d = new Date(iso);
+        if (Number.isNaN(d.getTime())) return '';
+        return d.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+      };
+      targets = list.filter((r) => {
+        if ((r.status || 'ACTIVE') !== 'ACTIVE') return false;
+        if (branchId && branchId !== 'ALL' && r.branchId !== branchId) return false;
+        const dKey = toIstDate(r.createdAt);
+        if (dateFrom && dKey && dKey < dateFrom) return false;
+        if (dateTo && dKey && dKey > dateTo) return false;
+        return true;
+      });
+    }
+
+    if (targets.length === 0) {
+      res.status(400).json({ error: 'No active unsettled bonus records found to settle.' });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    let totalSettledAmount = 0;
+    for (const rec of targets) {
+      rec.status = 'SETTLED';
+      rec.settledAt = now;
+      rec.settledBy = caller.username;
+      if (note) rec.settlementNote = note;
+      totalSettledAmount = Math.round((totalSettledAmount + (Number(rec.bonusAmount) || 0)) * 100) / 100;
+    }
+
+    db.history.unshift({
+      id: `hist-${Date.now()}-bonset`,
+      accountId: caller.id,
+      username: caller.username,
+      action: 'BONUS_SETTLED',
+      detail: `SDM ${caller.username} manually settled ${targets.length} active refill bonus(es) totaling ₹${totalSettledAmount.toLocaleString('en-IN')}${note ? ` (${note})` : ''}`,
+      ip: req.ip || '127.0.0.1',
+      createdAt: now,
+    });
+    saveDatabase();
+
+    res.json({
+      ok: true,
+      settledCount: targets.length,
+      settledAmount: totalSettledAmount,
+      refillBonusRecords: db.refillBonusRecords || [],
+    });
+  });
+
+  // Main Admin (SDM ONLY): Manually Settle/Unlock Active Client Locked Promo Bonuses
+  app.post('/api/admin/bonus/settle-promo', requireAuth, requireAdminRole, (req: AuthedRequest, res) => {
+    const caller = db.accounts.find((a) => a.id === req.auth?.sub);
+    if (!caller || caller.role !== 'SDM') {
+      res.status(403).json({
+        error: 'Only Main Admin (SDM) can settle active client bonuses. Master cannot settle bonus.',
+      });
+      return;
+    }
+    if (!requirePasswordChangeComplete(caller, res)) return;
+    if (
+      caller.isMultiLogin &&
+      !hasSdmPermission(caller, 'settlement') &&
+      !hasSdmPermission(caller, 'settlement_page')
+    ) {
+      res.status(403).json({ error: 'Your Multi-Login account does not have Settlement permission.' });
+      return;
+    }
+
+    const accountId = typeof req.body?.accountId === 'string' ? req.body.accountId.trim() : '';
+    const targets = accountId
+      ? db.accounts.filter((a) => a.id === accountId && (a.bonusLocked ?? 0) > 0)
+      : db.accounts.filter((a) => a.role === 'CLIENT' && (a.bonusLocked ?? 0) > 0);
+
+    if (targets.length === 0) {
+      res.status(400).json({ error: 'No client accounts with active locked bonus found.' });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    let totalSettledAmount = 0;
+    for (const acc of targets) {
+      const locked = Math.round((acc.bonusLocked ?? 0) * 100) / 100;
+      if (locked <= 0) continue;
+      const codeLabel = acc.activeBonusCode || 'BONUS';
+      acc.chips = Math.round((acc.chips + locked) * 100) / 100;
+      acc.bonusRedeemed = Math.round(((acc.bonusRedeemed ?? 0) + locked) * 100) / 100;
+      acc.bonusLocked = 0;
+      acc.bonusWagerRequired = 0;
+      acc.bonusWagerProgress = 0;
+      acc.activeBonusCode = undefined;
+      totalSettledAmount = Math.round((totalSettledAmount + locked) * 100) / 100;
+
+      db.ledger.unshift({
+        id: `led-${Date.now()}-${crypto.randomBytes(2).toString('hex')}-bonsettle`,
+        accountId: acc.id,
+        username: acc.username,
+        type: 'BONUS_UNLOCKED',
+        credit: locked,
+        debit: 0,
+        balanceAfter: acc.chips,
+        remark: `${codeLabel} Manually Settled by SDM ${caller.username} (+${locked.toLocaleString('en-IN')} credited to playable balance)`,
+        counterparty: caller.username,
+        createdAt: now,
+      });
+      db.history.unshift({
+        id: `hist-${Date.now()}-${acc.id.slice(-4)}`,
+        accountId: acc.id,
+        username: acc.username,
+        action: 'BONUS_SETTLED',
+        detail: `SDM ${caller.username} manually settled active locked promo bonus (${codeLabel}: ₹${locked.toLocaleString('en-IN')}) for ${acc.username}`,
+        ip: req.ip || '127.0.0.1',
+        createdAt: now,
+      });
+    }
+
+    saveDatabase();
+    res.json({
+      ok: true,
+      settledCount: targets.length,
+      settledAmount: totalSettledAmount,
+    });
   });
 
   // Main Admin (SDM ONLY): Live Domain, Backup Mirrors & Short Link Manager
@@ -14346,7 +14745,13 @@ async function startServer(): Promise<void> {
       res.status(result.status).json({ error: result.error || 'Highlights unavailable.' });
       return;
     }
-    diamondHighlightsCache.set(etid, { data: result.data, fetchedAt: Date.now() });
+    setBoundedMapEntry(
+      diamondHighlightsCache,
+      etid,
+      { data: result.data, fetchedAt: Date.now() },
+      500,
+      (v) => Date.now() - v.fetchedAt > 60_000
+    );
     const sport = DIAMOND_ETID_TO_SPORT[etid];
     if (sport) {
       const lockedMap = new Map(db.matches.map((m) => [m.id, Boolean(m.betLocked)]));
@@ -14577,7 +14982,13 @@ async function startServer(): Promise<void> {
       res.status(result.status).json({ error: result.error || 'Match result unavailable.' });
       return;
     }
-    diamondResultCache.set(cacheKey, { data: result.data, fetchedAt: Date.now() });
+    setBoundedMapEntry(
+      diamondResultCache,
+      cacheKey,
+      { data: result.data, fetchedAt: Date.now() },
+      500,
+      (v) => Date.now() - v.fetchedAt > 60_000
+    );
     res.json(result.data);
   });
 
@@ -16912,7 +17323,13 @@ async function startServer(): Promise<void> {
         scorecard: null,
         message: 'Live markets are active.',
       };
-      diamondScoreboardCache.set(gmid, { data: emptyPayload, fetchedAt: Date.now() });
+      setBoundedMapEntry(
+        diamondScoreboardCache,
+        gmid,
+        { data: emptyPayload, fetchedAt: Date.now() },
+        500,
+        (v) => Date.now() - v.fetchedAt > 60_000
+      );
       res.status(200).json(emptyPayload);
       return;
     }
@@ -16922,7 +17339,13 @@ async function startServer(): Promise<void> {
         ? { ...bundle.primaryData, liveScoreAvailable: hasLiveScores, hasLiveTv: hasLiveTvHint, scorecard: bundle.scorecard }
         : { data: bundle.primaryData, liveScoreAvailable: hasLiveScores, hasLiveTv: hasLiveTvHint, scorecard: bundle.scorecard };
 
-    diamondScoreboardCache.set(gmid, { data: responsePayload, fetchedAt: Date.now() });
+    setBoundedMapEntry(
+      diamondScoreboardCache,
+      gmid,
+      { data: responsePayload, fetchedAt: Date.now() },
+      500,
+      (v) => Date.now() - v.fetchedAt > 60_000
+    );
     res.json(responsePayload);
   });
 
@@ -17294,7 +17717,13 @@ async function startServer(): Promise<void> {
           registerTvStreamHost(u, cfg.baseUrl);
         }
       }
-      diamondTvCandidatesCache.set(gmid, { urls: allUrls, iframeHtml: mergedIframeHtml, fetchedAt: Date.now() });
+      setBoundedMapEntry(
+        diamondTvCandidatesCache,
+        gmid,
+        { urls: allUrls, iframeHtml: mergedIframeHtml, fetchedAt: Date.now() },
+        500,
+        (v) => Date.now() - v.fetchedAt > 10 * 60_000
+      );
       const iframeInlineStream = iframeHtml
         ? iframeHtml.match(/(?:https?:)?\/\/[^"'\\\s<>]+\.(?:m3u8|mp4)[^"'\\\s<>]*/i)?.[0]
         : undefined;
@@ -17376,7 +17805,13 @@ async function startServer(): Promise<void> {
         diag: probeResult.reason || (isPublicDirectStream ? 'direct-stream' : `${preferredHit.ep.replace('/api/v/', '')}:proxy`),
         whitelistedOrigin: appOrigin || null,
       };
-      diamondTvCache.set(gmid, { data: tvPayload, fetchedAt: Date.now() });
+      setBoundedMapEntry(
+        diamondTvCache,
+        gmid,
+        { data: tvPayload, fetchedAt: Date.now() },
+        500,
+        (v) => Date.now() - v.fetchedAt > 10 * 60_000
+      );
       res.json(tvPayload);
       return;
     }
@@ -17433,13 +17868,25 @@ async function startServer(): Promise<void> {
           sourceHost: new URL(cfg.baseUrl).hostname.toLowerCase(),
           diag: 'mediaplayer:proxy',
         };
-        diamondTvCache.set(gmid, { data: tvPayload, fetchedAt: Date.now() });
+        setBoundedMapEntry(
+          diamondTvCache,
+          gmid,
+          { data: tvPayload, fetchedAt: Date.now() },
+          500,
+          (v) => Date.now() - v.fetchedAt > 10 * 60_000
+        );
         res.json(tvPayload);
         return;
       }
     }
 
-    diamondTvCache.set(gmid, { data: null, fetchedAt: Date.now() });
+    setBoundedMapEntry(
+      diamondTvCache,
+      gmid,
+      { data: null, fetchedAt: Date.now() },
+      500,
+      (v) => Date.now() - v.fetchedAt > 60_000
+    );
     const safeDiag = redact(lastError || `Provider returned no active TV stream (${statuses.slice(0, 6).join(', ')}).`);
     res.status(404).json({
       error: safeDiag,
@@ -18671,7 +19118,13 @@ async function startServer(): Promise<void> {
           if (!fallbackHtml && parsed.iframeHtml) fallbackHtml = parsed.iframeHtml;
         }
         if (candidateUrls.length > 0 || fallbackHtml) {
-          diamondTvCandidatesCache.set(gmid, { urls: [...candidateUrls], iframeHtml: fallbackHtml, fetchedAt: Date.now() });
+          setBoundedMapEntry(
+            diamondTvCandidatesCache,
+            gmid,
+            { urls: [...candidateUrls], iframeHtml: fallbackHtml, fetchedAt: Date.now() },
+            500,
+            (v) => Date.now() - v.fetchedAt > 10 * 60_000
+          );
         }
       }
       const matchTvJsonCand = `${cfg.baseUrl}/api/v/match-tv?gmid=${encodeURIComponent(gmid)}${cid ? `&cid=${encodeURIComponent(cid)}` : ''}&key=${encodeURIComponent(cfg.apiKey)}`;
@@ -18950,11 +19403,23 @@ async function startServer(): Promise<void> {
           results: ['W', 'L', 'W', 'W', 'L'],
         },
       };
-      diamondTableCache.set(gType, { data: fallbackData, fetchedAt: Date.now() });
+      setBoundedMapEntry(
+        diamondTableCache,
+        gType,
+        { data: fallbackData, fetchedAt: Date.now() },
+        500,
+        (v) => Date.now() - v.fetchedAt > 60_000
+      );
       res.json(fallbackData);
       return;
     }
-    diamondTableCache.set(gType, { data: result.data, fetchedAt: Date.now() });
+    setBoundedMapEntry(
+      diamondTableCache,
+      gType,
+      { data: result.data, fetchedAt: Date.now() },
+      500,
+      (v) => Date.now() - v.fetchedAt > 60_000
+    );
     res.json(result.data);
   });
 
@@ -22174,6 +22639,22 @@ async function startServer(): Promise<void> {
       });
     }
   }
+
+  // Catch-all Express error guard (catches malformed URL encoding, Vite/static errors, or payload limits)
+  app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    const e = err as { type?: string; status?: number; statusCode?: number; name?: string };
+    if (res.headersSent) return;
+    if (e?.type === 'entity.too.large' || e?.status === 413 || e?.statusCode === 413) {
+      res.status(413).send('Request payload is too large.');
+      return;
+    }
+    if (err instanceof URIError || err instanceof SyntaxError || e?.status === 400 || e?.statusCode === 400) {
+      res.status(400).send('Malformed request.');
+      return;
+    }
+    console.error('[SERVER ERROR]', err);
+    res.status(500).send('Server temporarily busy. Please try again.');
+  });
 
   checkAndRunMondayAutoSettlement();
   setInterval(checkAndRunMondayAutoSettlement, 15000);

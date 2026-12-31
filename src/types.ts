@@ -384,6 +384,10 @@ export interface RefillBonusRecord {
   method: 'UPI' | 'BANK' | 'CASH';
   processedBy: string;
   createdAt: string;
+  status?: 'ACTIVE' | 'SETTLED';
+  settledAt?: string;
+  settledBy?: string;
+  settlementNote?: string;
 }
 
 export interface ShortLinkItem {
