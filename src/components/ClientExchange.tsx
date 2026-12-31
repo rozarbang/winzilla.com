@@ -5370,7 +5370,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
 
               {clientAccount ? (
                 <>
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
                     <div className="p-3.5 rounded-lg bg-[#1a170c] border border-white/10">
                       <div className="text-xs text-[#b9b092]">Available Chips</div>
                       <div className="text-lg font-mono font-bold text-[#f5cc2e] tabular-nums mt-1">
@@ -5393,19 +5393,7 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                         {clientAccount.exposure.toLocaleString()}
                       </div>
                     </button>
-                    <div className="p-3.5 rounded-lg bg-[#1a170c] border border-white/10">
-                      <div className="text-xs text-[#b9b092]">My Net Profit / Loss</div>
-                      <div
-                        className={`text-lg font-mono font-bold tabular-nums mt-1 ${
-                          clientAccount.myPL >= 0 ? 'text-emerald-400' : 'text-rose-400'
-                        }`}
-                      >
-                        {clientAccount.myPL >= 0
-                          ? `+${clientAccount.myPL.toLocaleString()}`
-                          : clientAccount.myPL.toLocaleString()}
-                      </div>
-                    </div>
-                    <div className="p-3.5 rounded-lg bg-[#1a170c] border border-white/10">
+                    <div className="col-span-2 sm:col-span-1 p-3.5 rounded-lg bg-[#1a170c] border border-white/10">
                       <div className="text-xs text-[#b9b092]">Player Status</div>
                       <div className="text-sm font-semibold text-emerald-400 mt-1">Active</div>
                     </div>
