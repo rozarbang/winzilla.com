@@ -1497,14 +1497,22 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
         </div>
 
         {/* Pagination Footer */}
-        {statementTableData.totalPages > 1 && (
+        {statementTableData.totalRecords > 0 && (
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 pt-1">
             <span>
               Showing {statementTableData.startIdx + 1} to{' '}
               {Math.min(statementTableData.startIdx + statementPageSize, statementTableData.totalRecords)} of{' '}
               {statementTableData.totalRecords} entries
             </span>
-            <div className="flex items-center gap-1">
+            <div className="flex flex-wrap items-center gap-1">
+              <button
+                type="button"
+                disabled={statementTableData.safePage <= 1}
+                onClick={() => setStatementPage(1)}
+                className="px-2.5 py-1 rounded border border-slate-300 bg-white text-slate-700 disabled:opacity-40 hover:bg-slate-100"
+              >
+                First
+              </button>
               <button
                 type="button"
                 disabled={statementTableData.safePage <= 1}
@@ -1523,6 +1531,14 @@ export const ClientExchange: React.FC<ClientExchangeProps> = ({
                 className="px-2.5 py-1 rounded border border-slate-300 bg-white text-slate-700 disabled:opacity-40 hover:bg-slate-100"
               >
                 Next
+              </button>
+              <button
+                type="button"
+                disabled={statementTableData.safePage >= statementTableData.totalPages}
+                onClick={() => setStatementPage(statementTableData.totalPages)}
+                className="px-2.5 py-1 rounded border border-slate-300 bg-white text-slate-700 font-semibold disabled:opacity-40 hover:bg-slate-100"
+              >
+                Last
               </button>
             </div>
           </div>
