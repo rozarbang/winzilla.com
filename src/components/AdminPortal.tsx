@@ -498,6 +498,11 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     title: string;
     bets: BetRecord[];
   } | null>(null);
+  const [modalSettleSessionKey, setModalSettleSessionKey] = useState('');
+  const [modalSettleInput, setModalSettleInput] = useState('');
+  const [modalSettleWinner, setModalSettleWinner] = useState('');
+  const [modalSettleBusy, setModalSettleBusy] = useState(false);
+  const [modalSettleError, setModalSettleError] = useState('');
 
   const currentPanelScope: 'SDM' | 'MASTER' | 'DASHBOARD' =
     account?.role === 'DASHBOARD' ? 'DASHBOARD' : account?.role === 'SDM' ? 'SDM' : 'MASTER';
@@ -9381,7 +9386,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                       </div>
                       {cbLogs.length === 0 ? (
                         <div className="px-3 py-4 text-xs text-slate-500">
-                          No outbound webhook callbacks received at <span className="font-mono">/api/v1/diamond-callback</span> yet. Note: Diamond Sports feeds are pull-based and auto-checked every 25s (or immediately via <strong>Check Results Now</strong> / <strong>Clear Pending Exposures</strong>), while webhook payloads also log here whenever pushed.
+                          No outbound webhook callbacks received at <span className="font-mono">/api/v1/diamond-callback</span> yet. Note: Diamond Sports feeds are pull-based and auto-checked every 10s (or immediately via <strong>Check Results Now</strong> / <strong>Clear Pending Exposures</strong>), while webhook payloads also log here whenever pushed.
                         </div>
                       ) : (
                         <div className="overflow-x-auto max-h-60 overflow-y-auto">
@@ -9389,8 +9394,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                             <thead className="bg-slate-100 text-slate-700 border-b border-slate-200 sticky top-0">
                               <tr>
                                 <th className="px-2.5 py-1.5">Time</th>
-                                <th className="px-2.5 py-1.5">Market / GMID / Fancy</th>
-                                <th className="px-2.5 py-1.5">Result / Score</th>
+                                <th className="px-2.5 py-1.5">Market / GMID / Type</th>
+                                <th className="px-2.5 py-1.5">Status &amp; Result</th>
                                 <th className="px-2.5 py-1.5">Auth</th>
                                 <th className="px-2.5 py-1.5 text-right">Matched / Settled</th>
                                 <th className="px-2.5 py-1.5">Outcome &amp; Payload</th>
@@ -9400,16 +9405,40 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                               {cbLogs.slice(0, 20).map((cb) => (
                                 <tr key={cb.id} className="hover:bg-slate-50 align-top">
                                   <td className="px-2.5 py-1.5 text-slate-500 whitespace-nowrap">
-                                    {new Date(cb.receivedAt).toLocaleTimeString()}
+                                    {new Date(cb.receivedAt).toLocaleString('en-GB', {
+                                      day: '2-digit',
+                                      month: '2-digit',
+                                      hour: '2-digit',
+                                      minute: '2-digit',
+                                      second: '2-digit',
+                                      hour12: true,
+                                    })}
                                   </td>
                                   <td className="px-2.5 py-1.5">
                                     <div className="font-mono font-semibold text-slate-900">{cb.marketId}</div>
+                                    {(cb.gmid || cb.marketType) && (
+                                      <div className="flex flex-wrap items-center gap-1 mt-0.5">
+                                        {cb.gmid && (
+                                          <span className="font-mono text-[10px] text-slate-500">GMID: {cb.gmid}</span>
+                                        )}
+                                        {cb.marketType && (
+                                          <span className="px-1 py-0.2 rounded bg-slate-200 text-slate-700 text-[9px] font-bold uppercase">
+                                            {cb.marketType}
+                                          </span>
+                                        )}
+                                      </div>
+                                    )}
                                     {cb.marketName && (
                                       <div className="text-[10px] text-slate-600 truncate max-w-[180px]">{cb.marketName}</div>
                                     )}
                                   </td>
                                   <td className="px-2.5 py-1.5 font-mono font-bold text-slate-800">
-                                    {cb.winnerOrScore || cb.statusRaw || '-'}
+                                    {cb.statusRaw && (
+                                      <span className="inline-block mr-1 px-1 py-0.2 rounded bg-slate-100 border border-slate-300 text-[9px] text-slate-700 uppercase">
+                                        {cb.statusRaw}
+                                      </span>
+                                    )}
+                                    <span>{cb.winnerOrScore || (!cb.statusRaw ? '-' : '')}</span>
                                   </td>
                                   <td className="px-2.5 py-1.5">
                                     <span
@@ -14074,6 +14103,131 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       {/* BETS MODAL (Matches user screenshot image_36cae5f4.png) */}
       {betsModalMarket && (() => {
         const { match, title: marketTitle, bets: marketBets } = betsModalMarket;
+        const openModalBets = marketBets.filter((b) => b.status === 'MATCHED' || b.status === 'OPEN');
+        const isFancyModal =
+          marketTitle.toLowerCase().includes('fancy') ||
+          (openModalBets.length > 0 && openModalBets.every((b) => b.marketType === 'FANCY'));
+        const extractSessionKeyClient = (runnerName: string) => {
+          const raw = String(runnerName || '').replace(/\s+/g, ' ').trim();
+          const parenMatch = raw.match(/^(.*?)\s*[\(\[]\s*(YES|NO)\s*[:\-]?\s*(\d+(?:\.\d+)?)\s*[\)\]]\s*$/i);
+          if (parenMatch) return parenMatch[1].trim().toUpperCase();
+          const trailMatch = raw.match(/^(.*?)\s*[\(\[]\s*(YES|NO)\s*[\)\]]\s*$/i);
+          if (trailMatch) return trailMatch[1].trim().toUpperCase();
+          return raw.toUpperCase();
+        };
+        const fancySessionKeys = isFancyModal
+          ? Array.from(new Set(openModalBets.map((b) => extractSessionKeyClient(b.runnerName)).filter(Boolean)))
+          : [];
+        const activeSessionKey =
+          fancySessionKeys.includes(modalSettleSessionKey) ? modalSettleSessionKey : fancySessionKeys[0] || '';
+        const moRunnerChoices = Array.from(
+          new Set([
+            ...(match.runners || []).map((r) => r.name),
+            ...(match.bmRunners || []).map((r) => r.name),
+            ...openModalBets.map((b) => b.runnerName),
+          ].filter(Boolean))
+        );
+        const activeWinner =
+          modalSettleWinner && (modalSettleWinner === '__VOID__' || moRunnerChoices.includes(modalSettleWinner))
+            ? modalSettleWinner
+            : moRunnerChoices[0] || '__VOID__';
+
+        const closeModalClean = () => {
+          setBetsModalMarket(null);
+          setModalSettleError('');
+          setModalSettleInput('');
+          setModalSettleSessionKey('');
+          setModalSettleWinner('');
+        };
+
+        const runAutoCheckForMarket = async () => {
+          if (!token || modalSettleBusy) return;
+          setModalSettleBusy(true);
+          setModalSettleError('');
+          try {
+            const r = await fetch('/api/admin/diamond/check-results', {
+              method: 'POST',
+              headers: { Authorization: `Bearer ${token}` },
+            });
+            const j = await r.json().catch(() => ({}));
+            if (!r.ok) {
+              setModalSettleError(j.error || 'Auto result check failed.');
+            } else {
+              setAdminToast(
+                `Checked ${j.checked ?? 0} match(es) · Settled ${j.settledBets ?? 0} bet(s).`
+              );
+              await loadOverview(token);
+              await onBootstrapRefresh();
+              if ((j.settledBets ?? 0) > 0) closeModalClean();
+            }
+          } finally {
+            setModalSettleBusy(false);
+          }
+        };
+
+        const runFancySettleForSession = async (outcomeValue: string) => {
+          if (!token || !activeSessionKey || modalSettleBusy) return;
+          setModalSettleBusy(true);
+          setModalSettleError('');
+          try {
+            const res = await fetch(`/api/admin/matches/${match.id}/settle-fancy`, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${token}`,
+              },
+              body: JSON.stringify({
+                sessionKey: activeSessionKey,
+                outcome: outcomeValue,
+              }),
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) {
+              setModalSettleError(data.error || 'Fancy settlement failed.');
+            } else {
+              setAdminToast(
+                `Settled ${data.settledCount ?? 0} Fancy bet(s) on ${activeSessionKey} (${data.result}).`
+              );
+              await loadOverview(token);
+              await onBootstrapRefresh();
+              closeModalClean();
+            }
+          } finally {
+            setModalSettleBusy(false);
+          }
+        };
+
+        const runMoBmSettle = async (winnerValue: string) => {
+          if (!token || !winnerValue || modalSettleBusy) return;
+          setModalSettleBusy(true);
+          setModalSettleError('');
+          try {
+            const res = await fetch(`/api/admin/matches/${match.id}/settle-all`, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${token}`,
+              },
+              body: JSON.stringify({ winnerRunner: winnerValue }),
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) {
+              setModalSettleError(data.error || 'Market settlement failed.');
+            } else {
+              setAdminToast(
+                `Settled ${data.settledCount ?? 0} bet(s) on ${match.title} (${
+                  winnerValue === '__VOID__' ? 'VOID' : winnerValue
+                }).`
+              );
+              await loadOverview(token);
+              await onBootstrapRefresh();
+              closeModalClean();
+            }
+          } finally {
+            setModalSettleBusy(false);
+          }
+        };
+
         return (
           <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-3 sm:p-4">
             <div className="bg-white rounded-lg shadow-2xl max-w-4xl w-full overflow-hidden border border-slate-300 animate-in fade-in zoom-in-95 duration-150">
@@ -14088,7 +14242,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                 </div>
                 <button
                   type="button"
-                  onClick={() => setBetsModalMarket(null)}
+                  onClick={closeModalClean}
                   className="text-slate-400 hover:text-white p-1"
                 >
                   <X className="w-5 h-5" />
@@ -14161,10 +14315,111 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                 </table>
               </div>
 
+              {isAdminRoot && openModalBets.length > 0 && (
+                <div className="px-3 py-2.5 bg-slate-100 border-t border-slate-200 space-y-2 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-bold text-slate-800">
+                      Settle Market Exposure ({openModalBets.length} open)
+                    </span>
+                    <button
+                      type="button"
+                      disabled={modalSettleBusy}
+                      onClick={() => { void runAutoCheckForMarket(); }}
+                      className="px-2.5 py-1 rounded bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold disabled:opacity-60"
+                    >
+                      {modalSettleBusy ? 'Processing...' : 'Check Diamond Result'}
+                    </button>
+                  </div>
+                  {isFancyModal ? (
+                    <div className="flex flex-wrap items-center gap-2">
+                      {fancySessionKeys.length > 1 && (
+                        <select
+                          value={activeSessionKey}
+                          onChange={(e) => setModalSettleSessionKey(e.target.value)}
+                          className="px-2 py-1 rounded border border-slate-300 bg-white text-slate-900 font-semibold text-[11px]"
+                        >
+                          {fancySessionKeys.map((sk) => (
+                            <option key={sk} value={sk}>{sk}</option>
+                          ))}
+                        </select>
+                      )}
+                      {fancySessionKeys.length === 1 && (
+                        <span className="px-2 py-1 rounded bg-white border border-slate-300 font-mono text-[11px] font-bold text-slate-800">
+                          {activeSessionKey}
+                        </span>
+                      )}
+                      <input
+                        type="text"
+                        value={modalSettleInput}
+                        onChange={(e) => setModalSettleInput(e.target.value)}
+                        placeholder="Final score (e.g. 4)"
+                        className="px-2.5 py-1 rounded border border-slate-300 bg-white text-slate-900 font-mono text-[11px] w-36"
+                      />
+                      <button
+                        type="button"
+                        disabled={modalSettleBusy || !modalSettleInput.trim()}
+                        onClick={() => { void runFancySettleForSession(modalSettleInput.trim()); }}
+                        className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold disabled:opacity-60"
+                      >
+                        Settle Score
+                      </button>
+                      <button
+                        type="button"
+                        disabled={modalSettleBusy}
+                        onClick={() => { void runFancySettleForSession('YES'); }}
+                        className="px-2 py-1 rounded bg-sky-600 hover:bg-sky-700 text-white text-[11px] font-bold disabled:opacity-60"
+                      >
+                        YES
+                      </button>
+                      <button
+                        type="button"
+                        disabled={modalSettleBusy}
+                        onClick={() => { void runFancySettleForSession('NO'); }}
+                        className="px-2 py-1 rounded bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold disabled:opacity-60"
+                      >
+                        NO
+                      </button>
+                      <button
+                        type="button"
+                        disabled={modalSettleBusy}
+                        onClick={() => { void runFancySettleForSession('__VOID__'); }}
+                        className="px-2.5 py-1 rounded bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold disabled:opacity-60"
+                      >
+                        VOID Session
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <select
+                        value={activeWinner}
+                        onChange={(e) => setModalSettleWinner(e.target.value)}
+                        className="px-2.5 py-1 rounded border border-slate-300 bg-white text-slate-900 font-semibold text-[11px]"
+                      >
+                        {moRunnerChoices.map((rn) => (
+                          <option key={rn} value={rn}>{rn}</option>
+                        ))}
+                        <option value="__VOID__">VOID / Cancel Market</option>
+                      </select>
+                      <button
+                        type="button"
+                        disabled={modalSettleBusy || !activeWinner}
+                        onClick={() => { void runMoBmSettle(activeWinner); }}
+                        className="px-3 py-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold disabled:opacity-60"
+                      >
+                        Settle Market
+                      </button>
+                    </div>
+                  )}
+                  {modalSettleError && (
+                    <div className="text-[11px] font-semibold text-rose-700">{modalSettleError}</div>
+                  )}
+                </div>
+              )}
+
               <div className="p-3 bg-slate-50 border-t border-slate-200 flex justify-end">
                 <button
                   type="button"
-                  onClick={() => setBetsModalMarket(null)}
+                  onClick={closeModalClean}
                   className="px-4 py-2 rounded bg-slate-800 hover:bg-slate-900 text-white font-bold text-xs"
                 >
                   Close

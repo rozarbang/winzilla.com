@@ -155,6 +155,7 @@ export interface ExtraExchangeMarket {
 
 export interface FancyLine {
   id: string;
+  marketId?: string;
   title: string;
   noRun: number;
   noPrice: number;
