@@ -5503,6 +5503,9 @@ async function startServer(): Promise<void> {
         else if (slot === 2) candidates.push(hasThreeRunners ? 'The Draw' : titleTeams[1]);
         else if (slot === 3) candidates.push(titleTeams[1]);
       }
+      const normLow = normCmp(trimmed);
+      if (normLow === 'draw') candidates.push('the draw');
+      else if (normLow === 'the draw') candidates.push('draw');
       const normList = candidates.map((c) => normCmp(c)).filter(Boolean);
       const bare = stripEBracket(rawName);
       if (bare && bare !== normCmp(rawName) && bareNameIsUnique(rawName)) {
@@ -19971,7 +19974,19 @@ async function startServer(): Promise<void> {
       if (wonMatch) return wonMatch;
     }
 
-    // 2b. Secondary fallback stripping trailing "(e)" tag ONLY when unique across runners
+    // 2b. Normalize "Draw" <-> "The Draw" aliases cleanly
+    for (const raw of cleaned) {
+      const low = normalizeRunnerCmp(raw);
+      if (low === 'draw' || low === 'the draw') {
+        const drawMatch = allRunnerNames.find((rn) => {
+          const rl = normalizeRunnerCmp(rn);
+          return rl === 'draw' || rl === 'the draw';
+        });
+        if (drawMatch) return drawMatch;
+      }
+    }
+
+    // 2c. Secondary fallback stripping trailing "(e)" tag ONLY when unique across runners
     const stripE = (s: string) => normalizeRunnerCmp(s).replace(/\s*\(e\)\s*$/i, '').trim();
     for (const raw of cleaned) {
       const lowBare = stripE(raw);
@@ -21442,34 +21457,61 @@ async function startServer(): Promise<void> {
     return raw;
   };
 
+  const diamondResult404Cache = new Map<string, number>();
+  const clearDiamondResult404CacheForGmid = (gmid: string) => {
+    const clean = String(gmid || '').trim();
+    if (!clean) return;
+    for (const key of diamondResult404Cache.keys()) {
+      if (key.includes(`:${clean}:`)) {
+        diamondResult404Cache.delete(key);
+      }
+    }
+  };
+
   const fetchDiamondResultPayload = async (
     sid: string,
     gmid: string,
-    mid?: string
-  ): Promise<{ ok: boolean; data: any }> => {
+    mid?: string,
+    opts?: { bypassCache?: boolean; timeoutMs?: number }
+  ): Promise<{ ok: boolean; status: number; data: any }> => {
+    const cacheKey = `${sid}:${gmid}:${mid || ''}`;
+    const timeoutMs = opts?.timeoutMs ?? 3000;
+    if (!opts?.bypassCache) {
+      const cachedAt = diamondResult404Cache.get(cacheKey);
+      if (cachedAt && Date.now() - cachedAt < 12_000) {
+        return { ok: false, status: 404, data: null };
+      }
+    }
     const primaryQuery = { ep: '/api/v/get_result', q: { sid, gmid, ...(mid ? { mid } : {}) } };
-    const r0 = await diamondFetchJson(primaryQuery.ep, primaryQuery.q, 4500);
+    const r0 = await diamondFetchJson(primaryQuery.ep, primaryQuery.q, timeoutMs);
     const d0 = r0.ok && r0.data ? normalizeDiamondResultEnvelope(r0.data) : null;
     if (d0 && hasUsefulDiamondResultData(d0)) {
-      return { ok: true, data: d0 };
+      diamondResult404Cache.delete(cacheKey);
+      return { ok: true, status: r0.status, data: d0 };
     }
-    const fallbackQueries: Array<{ ep: string; q: Record<string, string | undefined> }> = [
-      { ep: '/api/v/get_result', q: { etId: sid, gmid, ...(mid ? { mid } : {}) } },
-      { ep: '/vazirexch/get_result', q: { gmid, ...(mid ? { mid } : {}) } },
-    ];
-    const settled = await Promise.allSettled(
-      fallbackQueries.map((item) => diamondFetchJson(item.ep, item.q, 4500))
-    );
-    let fallbackData: any = d0;
-    for (const s of settled) {
-      if (s.status !== 'fulfilled' || !s.value.ok || !s.value.data) continue;
-      const nd = normalizeDiamondResultEnvelope(s.value.data);
-      if (hasUsefulDiamondResultData(nd)) {
-        return { ok: true, data: nd };
+    // Clean upstream 404 ("Result data not created yet") should not be duplicated with ?etId= or HTML /vazirexch/get_result
+    if (r0.status === 404) {
+      diamondResult404Cache.set(cacheKey, Date.now());
+      if (diamondResult404Cache.size > 500) {
+        const nowTs = Date.now();
+        for (const [k, t] of diamondResult404Cache.entries()) {
+          if (nowTs - t > 15_000) diamondResult404Cache.delete(k);
+        }
       }
-      if (!fallbackData) fallbackData = nd;
+      return { ok: false, status: 404, data: null };
     }
-    return fallbackData ? { ok: true, data: fallbackData } : { ok: false, data: null };
+    // Retry once with etId param only on transient non-404 network/5xx errors
+    const r1 = await diamondFetchJson('/api/v/get_result', { etId: sid, gmid, ...(mid ? { mid } : {}) }, timeoutMs);
+    const d1 = r1.ok && r1.data ? normalizeDiamondResultEnvelope(r1.data) : null;
+    if (d1 && hasUsefulDiamondResultData(d1)) {
+      diamondResult404Cache.delete(cacheKey);
+      return { ok: true, status: r1.status, data: d1 };
+    }
+    if (r1.status === 404) {
+      diamondResult404Cache.set(cacheKey, Date.now());
+    }
+    const fallbackData = d0 || d1;
+    return fallbackData ? { ok: true, status: r0.ok ? r0.status : r1.status, data: fallbackData } : { ok: false, status: r0.status, data: null };
   };
 
   const extractCurrentCricketOver = (scoreText?: string, gdPayload?: any): number | null => {
@@ -21498,7 +21540,9 @@ async function startServer(): Promise<void> {
   };
 
   let autoResultCheckInFlight = false;
-  const autoCheckAndSettleDiamondMatches = async (): Promise<{
+  const autoCheckAndSettleDiamondMatches = async (opts?: {
+    bypassNegativeCache?: boolean;
+  }): Promise<{
     checked: number;
     settledMatches: number;
     settledBets: number;
@@ -21547,7 +21591,9 @@ async function startServer(): Promise<void> {
       }
 
       let dbDirty = sanitizedRunners;
-      for (const matchId of matchIdsWithOpenBets) {
+      const bypassNegCache = Boolean(opts?.bypassNegativeCache);
+      const matchIdList = Array.from(matchIdsWithOpenBets);
+      const processMatchForAutoSettle = async (matchId: string) => {
         const parts = matchId.split('-');
         let sport = 'cricket';
         let gmid = matchId;
@@ -21558,7 +21604,7 @@ async function startServer(): Promise<void> {
           gmid = parts[1];
         }
         const sid = DIAMOND_SPORT_TO_ETID[sport] || '4';
-        if (!isValidDiamondGmid(gmid, 48)) continue;
+        if (!isValidDiamondGmid(gmid, 48)) return;
 
         const match = db.matches.find((m) => m.id === matchId);
         const nowCheckMs = Date.now();
@@ -21581,16 +21627,19 @@ async function startServer(): Promise<void> {
             b.marketType === 'FANCY' &&
             isBetMatureForResultCheck(b)
         );
-        if (openMoBmBets.length === 0 && openFancyBets.length === 0) continue;
+        if (openMoBmBets.length === 0 && openFancyBets.length === 0) return;
 
         checked += 1;
-        const resObj = await fetchDiamondResultPayload(sid, gmid);
+        const resObj = await fetchDiamondResultPayload(sid, gmid, undefined, {
+          bypassCache: bypassNegCache,
+          timeoutMs: 3000,
+        });
         const resHasUseful = Boolean(resObj.ok && hasUsefulDiamondResultData(resObj.data));
         const gdObj =
           !resHasUseful ||
           openFancyBets.length > 0 ||
           (openMoBmBets.length > 0 && !(match?.runners?.some((r) => r.selectionId)))
-            ? await diamondFetchJson('/api/v/gamedataPrivate', { etId: sid, gmid })
+            ? await diamondFetchJson('/api/v/gamedataPrivate', { etId: sid, gmid }, 3000)
             : null;
         // Never feed live odds (/api/v/gamedataPrivate) into result parsers — only official /api/v/get_result payloads!
         const officialResultPayload = resHasUseful ? resObj.data : null;
@@ -21687,7 +21736,10 @@ async function startServer(): Promise<void> {
 
         // If get_result didn't return MO result under match gmid alone, try querying with primaryMoId too
         if (!effectiveDecision.decided && mainMoBmBets.length > 0 && primaryMoId && primaryMoId !== gmid) {
-          const moMidRes = await fetchDiamondResultPayload(sid, gmid, primaryMoId);
+          const moMidRes = await fetchDiamondResultPayload(sid, gmid, primaryMoId, {
+            bypassCache: bypassNegCache,
+            timeoutMs: 3000,
+          });
           if (moMidRes.ok && hasUsefulDiamondResultData(moMidRes.data)) {
             const midParsed = parseDiamondOfficialResult(moMidRes.data, runnersList, [...openMoBmBets, ...openFancyBets]);
             if (midParsed.decided) {
@@ -21750,7 +21802,10 @@ async function startServer(): Promise<void> {
               : { decided: false, isVoid: false, winnerRunner: undefined };
 
             if (!subDecision.decided && subKey && !subKey.startsWith('ex-') && subKey !== gmid) {
-              const subRes = await fetchDiamondResultPayload(sid, gmid, subKey);
+              const subRes = await fetchDiamondResultPayload(sid, gmid, subKey, {
+                bypassCache: bypassNegCache,
+                timeoutMs: 3000,
+              });
               if (subRes.ok && hasUsefulDiamondResultData(subRes.data)) {
                 subDecision = parseDiamondSubMarketResultByMid(subRes.data, subKey, subRunners, subBets, subTitles);
                 if (!subDecision.decided) {
@@ -21787,20 +21842,26 @@ async function startServer(): Promise<void> {
 
         // Auto-check Fancy sessions from officialResultPayload
         if (openFancyBets.length > 0) {
-          const bySession = new Map<string, BetRecord[]>();
+          const bySession = new Map<string, { sessionKey: string; bets: BetRecord[] }>();
           for (const fb of openFancyBets) {
             const sk = extractFancySessionInfo(fb.runnerName).sessionKey;
-            let list = bySession.get(sk);
-            if (!list) {
-              list = [];
-              bySession.set(sk, list);
+            const grpKey =
+              (sk === 'UNDER' || sk === 'OVER') && fb.marketId
+                ? `${sk}::MID::${String(fb.marketId).trim()}`
+                : sk;
+            let entry = bySession.get(grpKey);
+            if (!entry) {
+              entry = { sessionKey: sk, bets: [] };
+              bySession.set(grpKey, entry);
             }
-            list.push(fb);
+            entry.bets.push(fb);
           }
 
-          for (const [sKey, sBets] of bySession.entries()) {
-            const fSettleKey = `${matchId}::FANCY::${sKey}`;
-            if (settlementInFlight.has(fSettleKey) || db.settledMarkets?.[fSettleKey]) continue;
+          for (const [grpKey, entry] of bySession.entries()) {
+            const sKey = entry.sessionKey;
+            const sBets = entry.bets;
+            const fSettleKey = `${matchId}::FANCY::${grpKey}`;
+            if (settlementInFlight.has(fSettleKey) || db.settledMarkets?.[fSettleKey] || db.settledMarkets?.[`${matchId}::FANCY::${sKey}`]) continue;
 
             const looseSk = normalizeFancyKeyLoose(sKey);
             const matchingMatchFancyIds = [...(match?.fancyLines || []), ...(parsedGd?.fancyLines || [])]
@@ -21826,11 +21887,14 @@ async function startServer(): Promise<void> {
               fRes = parseDiamondFancyResult(gdObj.data, sKey, fancyIds, false);
             }
 
-            if (!fRes.decided) {
-              for (const rawMid of fancyIds.slice(0, 4)) {
+            if (!fRes.decided && !resHasUseful) {
+              for (const rawMid of fancyIds.slice(0, 2)) {
                 const fMid = rawMid.startsWith('dm-f-') ? rawMid.slice(5) : rawMid;
                 if (!fMid || fMid === gmid || fMid.startsWith('dm-f-')) continue;
-                const midRes = await fetchDiamondResultPayload(sid, gmid, fMid);
+                const midRes = await fetchDiamondResultPayload(sid, gmid, fMid, {
+                  bypassCache: bypassNegCache,
+                  timeoutMs: 3000,
+                });
                 if (midRes.ok && hasUsefulDiamondResultData(midRes.data)) {
                   fRes = parseDiamondFancyResult(midRes.data, sKey, fancyIds, false);
                   if (fRes.decided) break;
@@ -21850,7 +21914,7 @@ async function startServer(): Promise<void> {
               try {
                 const cnt = settleMatchFancySessionInternal(
                   matchId,
-                  sKey,
+                  grpKey === sKey ? sKey : grpKey,
                   sBets,
                   fRes.isVoid,
                   resolvedFancyScore,
@@ -21868,8 +21932,6 @@ async function startServer(): Promise<void> {
           }
         }
 
-
-
         const deadSince = diamondMatchDeadSince.get(autoSettleKey);
         if (deadSince && Date.now() - deadSince > 5 * 60_000) {
           const lastLogged = diamondUnsettledLogAt.get(autoSettleKey) || 0;
@@ -21880,6 +21942,13 @@ async function startServer(): Promise<void> {
             );
           }
         }
+      };
+
+      // Check matches in parallel batches so stuck/404 matches never delay live over-end or match-end settlements
+      const settleBatchSize = 6;
+      for (let i = 0; i < matchIdList.length; i += settleBatchSize) {
+        const batch = matchIdList.slice(i, i + settleBatchSize);
+        await Promise.allSettled(batch.map((mId) => processMatchForAutoSettle(mId)));
       }
 
       if (dbDirty) {
@@ -21912,7 +21981,7 @@ async function startServer(): Promise<void> {
     const forceVoidStale = Boolean(opts?.forceVoidStale);
 
     const flushedCasinoEntries = flushPendingCasinoUplinePL(forceVoidStale);
-    const autoSummary = await autoCheckAndSettleDiamondMatches();
+    const autoSummary = await autoCheckAndSettleDiamondMatches({ bypassNegativeCache: true });
     const postCleanup = cleanupAlreadySettledAndStaleExposures();
 
     let voidedStaleBets = postCleanup.voidedOpenOrders;
@@ -22313,7 +22382,7 @@ async function startServer(): Promise<void> {
       if (Array.isArray(rawInput)) {
         return flattenCallbackMarketItems(rawInput);
       }
-      for (const arrKey of ['markets', 'results', 'events', 'settlements', 'data', 't1', 't2', 't3']) {
+      for (const arrKey of ['markets', 'results', 'result', 'events', 'settlements', 'fancy', 'sessions', 'items', 'data', 't1', 't2', 't3']) {
         if (Array.isArray(rootObj[arrKey])) {
           if (arrKey === 't1' && isRunnerArrayForSingleMarket(rootObj[arrKey] as any[], rootObj)) {
             return flattenCallbackMarketItems([rootObj]);
@@ -22322,7 +22391,7 @@ async function startServer(): Promise<void> {
         }
       }
       if (rootObj.data && typeof rootObj.data === 'object' && !Array.isArray(rootObj.data)) {
-        for (const arrKey of ['markets', 'results', 'events', 'settlements', 't1', 't2', 't3']) {
+        for (const arrKey of ['markets', 'results', 'result', 'events', 'settlements', 'fancy', 'sessions', 'items', 't1', 't2', 't3']) {
           if (Array.isArray(rootObj.data[arrKey])) {
             if (arrKey === 't1' && isRunnerArrayForSingleMarket(rootObj.data[arrKey] as any[], { ...rootObj, ...rootObj.data })) {
               return flattenCallbackMarketItems([rootObj]);
@@ -22961,14 +23030,15 @@ async function startServer(): Promise<void> {
           const gmid = parts.slice(2).join('-');
           const sid = DIAMOND_SPORT_TO_ETID[sport];
           if (sid && isValidDiamondGmid(gmid, 48)) {
-            const resObj = await fetchDiamondResultPayload(sid, gmid);
+            clearDiamondResult404CacheForGmid(gmid);
+            const resObj = await fetchDiamondResultPayload(sid, gmid, undefined, { bypassCache: true, timeoutMs: 4000 });
             const resUseful = Boolean(resObj.ok && hasUsefulDiamondResultData(resObj.data));
             const resMidObj =
               !resUseful &&
               primaryMarketId &&
               primaryMarketId !== gmid &&
               /^[a-zA-Z0-9._-]{1,48}$/.test(primaryMarketId)
-                ? await fetchDiamondResultPayload(sid, gmid, primaryMarketId)
+                ? await fetchDiamondResultPayload(sid, gmid, primaryMarketId, { bypassCache: true, timeoutMs: 4000 })
                 : null;
             const resMidUseful = Boolean(resMidObj?.ok && hasUsefulDiamondResultData(resMidObj.data));
             // Never verify settlement against live odds (/api/v/gamedataPrivate) — only official /api/v/get_result!
@@ -23089,8 +23159,8 @@ async function startServer(): Promise<void> {
       if (!upstreamVerified && !hasResolvedCallbackOutcome) {
         // Provider sent match/market end or notification callback slightly before upstream /api/v/get_result updated;
         // NEVER guess runners[0] blindly — schedule fast non-blocking retries (2.5s & 7s) to settle accurately.
-        setTimeout(() => void autoCheckAndSettleDiamondMatches().catch(() => {}), 2500);
-        setTimeout(() => void autoCheckAndSettleDiamondMatches().catch(() => {}), 7000);
+        setTimeout(() => void autoCheckAndSettleDiamondMatches({ bypassNegativeCache: true }).catch(() => {}), 2500);
+        setTimeout(() => void autoCheckAndSettleDiamondMatches({ bypassNegativeCache: true }).catch(() => {}), 7000);
         recordDiamondCallbackLog({
           method: req.method,
           marketId: primaryMarketId.slice(0, 64),
@@ -23557,7 +23627,7 @@ async function startServer(): Promise<void> {
 
       // If match ended via callback and Fancy bets still remain pending, kick off a non-blocking auto-settlement sweep
       if (isMatchEndSignal) {
-        void autoCheckAndSettleDiamondMatches().catch(() => {});
+        void autoCheckAndSettleDiamondMatches({ bypassNegativeCache: true }).catch(() => {});
       }
 
       recordDiamondCallbackLog({
@@ -23668,7 +23738,7 @@ async function startServer(): Promise<void> {
       res.status(403).json({ error: 'SDM access required.' });
       return;
     }
-    const summary = await autoCheckAndSettleDiamondMatches();
+    const summary = await autoCheckAndSettleDiamondMatches({ bypassNegativeCache: true });
     res.json({ ok: true, ...summary });
   });
 
@@ -23840,7 +23910,7 @@ async function startServer(): Promise<void> {
   setInterval(checkAndRunMondayAutoSettlement, 15000);
   setInterval(() => {
     void autoCheckAndSettleDiamondMatches();
-  }, 10000);
+  }, 5000);
 
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`WINZILLA BOOK server running on http://0.0.0.0:${PORT} (Data: ${DB_PATH})`);
